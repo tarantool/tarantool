@@ -45,6 +45,26 @@
 __thread struct tuple_format **tuple_formats;
 __thread bool tuple_formats_inherited;
 
+/**
+ * Global table of tuple formats indexed by field map format id.
+ * Unlike the thread-local tuple_formats table, it is shared by all
+ * threads, so that a tuple format stored in a field map can be
+ * resolved from any thread.
+ */
+struct tuple_format *field_map_formats[UINT16_MAX + 1];
+
+/** Next free field map format id in the recycled list, -1 if last. */
+static int32_t field_map_formats_next[UINT16_MAX + 1];
+
+/** Head of the recycled field map format ids list, -1 if empty. */
+static int32_t recycled_field_map_format_ids = -1;
+
+/** Number of allocated entries of field_map_formats. */
+static uint32_t field_map_formats_size = 0;
+
+/** Protects the field map format id allocator. */
+static pthread_mutex_t field_map_formats_mutex = PTHREAD_MUTEX_INITIALIZER;
+
 /** Head index of tuple format free list. -1 if the list is empty. */
 static __thread intptr_t recycled_format_ids = -1;
 static __thread uint32_t formats_size = 0;
@@ -692,6 +712,50 @@ tuple_format_deregister(struct tuple_format *format)
 	format->id = FORMAT_ID_NIL;
 }
 
+/**
+ * Registers a tuple format in the global field map format table and
+ * assigns a field map format id to it.
+ */
+static int
+field_map_format_register(struct tuple_format *format)
+{
+	int rc = 0;
+	(void)tt_pthread_mutex_lock(&field_map_formats_mutex);
+	if (recycled_field_map_format_ids >= 0) {
+		field_map_format_id_t id =
+			(field_map_format_id_t)recycled_field_map_format_ids;
+		recycled_field_map_format_ids = field_map_formats_next[id];
+		format->field_map_id = id;
+	} else {
+		if (field_map_formats_size > UINT16_MAX) {
+			diag_set(ClientError, ER_TUPLE_FORMAT_LIMIT,
+				 (unsigned)UINT16_MAX + 1);
+			rc = -1;
+			goto out;
+		}
+		format->field_map_id =
+			(field_map_format_id_t)field_map_formats_size;
+		field_map_formats_size++;
+	}
+	__atomic_store_n(&field_map_formats[format->field_map_id], format,
+			 __ATOMIC_RELEASE);
+out:
+	(void)tt_pthread_mutex_unlock(&field_map_formats_mutex);
+	return rc;
+}
+
+/** Removes a tuple format from the global field map format table. */
+static void
+field_map_format_deregister(struct tuple_format *format)
+{
+	field_map_format_id_t id = format->field_map_id;
+	(void)tt_pthread_mutex_lock(&field_map_formats_mutex);
+	__atomic_store_n(&field_map_formats[id], NULL, __ATOMIC_RELEASE);
+	field_map_formats_next[id] = recycled_field_map_format_ids;
+	recycled_field_map_format_ids = id;
+	(void)tt_pthread_mutex_unlock(&field_map_formats_mutex);
+}
+
 /*
  * Dismantle the tuple field tree attached to the format and free
  * memory occupied by tuple fields.
@@ -844,6 +908,7 @@ tuple_format_delete(struct tuple_format *format)
 {
 	assert(!tuple_formats_inherited);
 	tuple_format_remove_from_hash(format);
+	field_map_format_deregister(format);
 	tuple_format_deregister(format);
 	tuple_format_destroy(format);
 	free(format);
@@ -891,6 +956,10 @@ tuple_format_new(struct tuple_format_vtab *vtab, void *engine,
 		return format;
 	if (tuple_format_register(format) < 0)
 		goto err;
+	if (field_map_format_register(format) < 0) {
+		tuple_format_deregister(format);
+		goto err;
+	}
 	if (is_reusable)
 		tuple_format_add_to_hash(format);
 	return format;
@@ -1246,8 +1315,9 @@ tuple_format_free()
 	}
 	for (struct tuple_format **format = tuple_formats;
 	     format < tuple_formats + formats_size; format++) {
-		/* Do not unregister. Only free resources. */
+		/* Do not unregister from the thread-local table. */
 		if (*format != NULL) {
+			field_map_format_deregister(*format);
 			tuple_format_destroy(*format);
 			free(*format);
 		}

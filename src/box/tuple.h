@@ -811,6 +811,38 @@ tuple_format(struct tuple *tuple)
 	return format;
 }
 
+/**
+ * Return the tuple format the tuple field map was built with.
+ *
+ * The format is resolved from the global field map format table, so it
+ * can be done from any thread. If the field map is empty, returns the
+ * runtime tuple format.
+ */
+static inline struct tuple_format *
+tuple_field_map_format(const char *tuple_data)
+{
+	if ((intptr_t)tuple_data % 4 == 2)
+		return tuple_format_runtime;
+	field_map_format_id_t fmf_id;
+	memcpy(&fmf_id, tuple_data - sizeof(fmf_id), sizeof(fmf_id));
+	return tuple_format_by_field_map_id(fmf_id);
+}
+
+/**
+ * Release the tuple format referenced by the tuple field map, if any.
+ */
+static inline void
+tuple_field_map_destroy(struct tuple *tuple)
+{
+	uint16_t offset = tuple_data_offset(tuple);
+	if (offset % 4 == 2)
+		return;
+	const char *data = (const char *)tuple + offset;
+	field_map_format_id_t fmf_id;
+	memcpy(&fmf_id, data - sizeof(fmf_id), sizeof(fmf_id));
+	tuple_format_unref(tuple_format_by_field_map_id(fmf_id));
+}
+
 /** Check that some fields in tuple are compressed */
 static inline bool
 tuple_is_compressed(struct tuple *tuple)

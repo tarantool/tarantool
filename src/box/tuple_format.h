@@ -220,6 +220,8 @@ struct tuple_format {
 	void *engine;
 	/** Identifier */
 	uint32_t id;
+	/** Identifier in the global field map format table. */
+	field_map_format_id_t field_map_id;
 	/**
 	 * Hash computed from this format. Does not include the
 	 * tuple dictionary. Used only for sharing formats among
@@ -374,6 +376,26 @@ extern __thread struct tuple_format **tuple_formats;
 
 /** Set if the tuple format table was inherited from another thread. */
 extern __thread bool tuple_formats_inherited;
+
+/**
+ * Global table of tuple formats indexed by field map format id.
+ * Shared by all threads, so that a tuple format stored in a field map
+ * can be resolved from any thread.
+ */
+extern struct tuple_format *field_map_formats[];
+
+/**
+ * Return the tuple format registered with the given field map format id.
+ */
+static inline struct tuple_format *
+tuple_format_by_field_map_id(field_map_format_id_t field_map_id)
+{
+	struct tuple_format *format =
+		__atomic_load_n(&field_map_formats[field_map_id],
+				__ATOMIC_ACQUIRE);
+	assert(format != NULL);
+	return format;
+}
 
 static inline uint32_t
 tuple_format_id(struct tuple_format *format)

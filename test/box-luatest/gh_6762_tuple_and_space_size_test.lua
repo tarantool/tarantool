@@ -70,23 +70,23 @@ g1.test_tuple_info_memtx = function(cg)
         t.assert_equals(s:insert{string.rep('c', 251), 0}:info(),
                         { data_size = 255,
                           header_size = 10,
-                          field_map_size = 4,
-                          waste_size = 243,
+                          field_map_size = 6,
+                          waste_size = 241,
                           arena = "memtx" }
         )
         -- Bulky form of a tuple.
         t.assert_equals(s:insert{string.rep('b', 252), 1}:info(),
                         { data_size = 256,
                           header_size = 14,
-                          field_map_size = 4,
-                          waste_size = 238,
+                          field_map_size = 6,
+                          waste_size = 236,
                           arena = "memtx" }
         )
         -- malloc'ed tuple.
         t.assert_equals(s:insert{string.rep('m', 1100*1000), 2}:info(),
                         { data_size = 1100007,
                           header_size = 14,
-                          field_map_size = 4,
+                          field_map_size = 6,
                           waste_size = 0,
                           arena = "malloc" }
         )
@@ -105,7 +105,7 @@ g1.test_tuple_info_vinyl = function(cg)
         t.assert_equals(s:insert{'v', 0}:info(),
                         { data_size = 4,
                           header_size = 22,
-                          field_map_size = 4,
+                          field_map_size = 6,
                           waste_size = 0,
                           arena = "malloc" }
         )
@@ -169,20 +169,20 @@ g2.test_space_stat_memtx = function(cg)
 
         local old_stat = { tuple = {  memtx = { data_size = 511,
                                                 header_size = 24,
-                                                field_map_size = 8,
-                                                waste_size = 481 },
+                                                field_map_size = 12,
+                                                waste_size = 477 },
                                      malloc = { data_size = 2200014,
                                                 header_size = 28,
-                                                field_map_size = 8,
+                                                field_map_size = 12,
                                                 waste_size = 0 } }
                          }
         local new_stat = { tuple = {  memtx = { data_size = 517,
                                                 header_size = 34,
-                                                field_map_size = 12,
-                                                waste_size = 525 },
+                                                field_map_size = 18,
+                                                waste_size = 519 },
                                      malloc = { data_size = 1100007,
                                                 header_size = 14,
-                                                field_map_size = 4,
+                                                field_map_size = 6,
                                                 waste_size = 0 } }
                          }
         t.assert_equals(s:stat(), old_stat)

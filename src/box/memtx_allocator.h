@@ -382,6 +382,7 @@ public:
 	static void free(struct memtx_block *block, bool is_temporary = false)
 	{
 		if (!in_read_view(block, is_temporary)) {
+			tuple_field_map_destroy(&block->header);
 			free_impl(block);
 		} else {
 			size_t size = memtx_block_size(block);
@@ -403,6 +404,7 @@ public:
 			size_t size = memtx_block_size(block);
 			assert(stats.used_gc >= size);
 			stats.used_gc -= size;
+			tuple_field_map_destroy(&block->header);
 			free_impl(block);
 		}
 		return !stailq_empty(&gc);
