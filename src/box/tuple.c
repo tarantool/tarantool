@@ -360,6 +360,8 @@ tuple_init(void)
 							/*names_only=*/false);
 	if (tuple_format_runtime == NULL)
 		panic("failed to create runtime tuple format");
+	if (tuple_format_runtime->id != FORMAT_ID_RUNTIME)
+		panic("tuple_format_runtime must have id == FORMAT_ID_RUNTIME");
 
 	/* Make sure this one stays around. */
 	tuple_format_ref(tuple_format_runtime);

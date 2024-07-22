@@ -45,7 +45,8 @@
 __thread struct tuple_format **tuple_formats;
 __thread bool tuple_formats_inherited;
 
-static __thread intptr_t recycled_format_ids = FORMAT_ID_NIL;
+/** Head index of tuple format free list. -1 if the list is empty. */
+static __thread intptr_t recycled_format_ids = -1;
 static __thread uint32_t formats_size = 0;
 static __thread uint64_t formats_epoch = 0;
 
@@ -660,9 +661,10 @@ out:
 static int
 tuple_format_register(struct tuple_format *format)
 {
-	if (recycled_format_ids != FORMAT_ID_NIL) {
-		format->id = (uint16_t) recycled_format_ids;
-		recycled_format_ids = (intptr_t) tuple_formats[recycled_format_ids];
+	if (recycled_format_ids >= 0) {
+		format->id = (uint32_t)recycled_format_ids;
+		recycled_format_ids =
+			(intptr_t)tuple_formats[recycled_format_ids];
 	} else {
 		uint32_t formats_size_max = FORMAT_ID_MAX + 1;
 		struct errinj *inj = errinj(ERRINJ_TUPLE_FORMAT_COUNT,
@@ -1227,7 +1229,7 @@ tuple_format_init()
 	assert(tuple_formats == NULL);
 	tuple_formats = xcalloc(FORMAT_ID_MAX + 1, sizeof(*tuple_formats));
 	tuple_formats_hash = mh_tuple_format_new();
-	recycled_format_ids = FORMAT_ID_NIL;
+	recycled_format_ids = -1;
 	formats_size = 0;
 }
 
@@ -1237,7 +1239,7 @@ tuple_format_free()
 {
 	assert(!tuple_formats_inherited);
 	/* Clear recycled ids. */
-	while (recycled_format_ids != FORMAT_ID_NIL) {
+	while (recycled_format_ids >= 0) {
 		uint16_t id = (uint16_t) recycled_format_ids;
 		recycled_format_ids = (intptr_t) tuple_formats[id];
 		tuple_formats[id] = NULL;
