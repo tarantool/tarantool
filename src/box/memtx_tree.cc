@@ -30,7 +30,6 @@
  */
 #include "memtx_tree.h"
 #include "index.h"
-#include "key_def_raw.h"
 #include "memtx_engine.h"
 #include "memtx_sort_data.h"
 #include "memtx_tuple_compression.h"
@@ -2605,22 +2604,6 @@ tree_read_view_iterator_start(struct tree_read_view_iterator<USE_HINT> *it,
 }
 
 /**
- * Sets read view key_def to 'raw' version, which doesn't access tuple format,
- * because tuples stored in a read view may have no format.
- */
-template <bool USE_HINT>
-static void
-tree_read_view_reset_key_def(struct tree_read_view<USE_HINT> *rv)
-{
-	struct index_def *def = rv->base.def;
-	key_def_set_func_raw(def->key_def);
-	key_def_set_func_raw(def->cmp_def);
-	rv->tree_view.common.arg = def->opts.is_unique &&
-				   !def->key_def->is_nullable ?
-				   def->key_def : def->cmp_def;
-}
-
-/**
  * Implementation of iterator position for general and multikey read views.
  */
 template <bool USE_HINT, bool IS_MULTIKEY>
@@ -2720,7 +2703,6 @@ memtx_tree_index_create_read_view(struct index *base)
 	rv->index = index;
 	index_ref(base);
 	memtx_tree_view_create(&rv->tree_view, &index->tree);
-	tree_read_view_reset_key_def(rv);
 	return (struct index_read_view *)rv;
 }
 

@@ -32,7 +32,6 @@
 #include "say.h"
 #include "fiber.h"
 #include "index.h"
-#include "key_def_raw.h"
 #include "tuple.h"
 #include "txn.h"
 #include "memtx_tx.h"
@@ -715,19 +714,6 @@ hash_read_view_iterator_start(struct hash_read_view_iterator *it,
 	return 0;
 }
 
-/**
- * Sets read view key_def to 'raw' version, which doesn't access tuple format,
- * because tuples stored in a read view may have no format.
- */
-static void
-hash_read_view_reset_key_def(struct hash_read_view *rv)
-{
-	struct index_def *def = rv->base.def;
-	key_def_set_func_raw(def->key_def);
-	key_def_set_func_raw(def->cmp_def);
-	rv->view.common.arg = def->key_def;
-}
-
 /** Implementation of create_iterator index_read_view callback. */
 static int
 hash_read_view_create_iterator(struct index_read_view *base,
@@ -776,7 +762,6 @@ memtx_hash_index_create_read_view(struct index *base)
 	rv->index = index;
 	index_ref(base);
 	light_index_view_create(&rv->view, &index->hash_table);
-	hash_read_view_reset_key_def(rv);
 	return (struct index_read_view *)rv;
 }
 
