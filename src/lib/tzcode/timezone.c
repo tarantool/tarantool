@@ -18,12 +18,23 @@
 static struct date_time_zone zones_raw[] = {
 #define ZONE_ABBREV(id, offset, name, flags) {name, id, flags, offset},
 #define ZONE_UNIQUE(id, name) {name, id, TZ_OLSON, 0},
+#define ZONE_ALIASED_UNIQUE(id, name) \
+	{name, id, TZ_OLSON|TZ_ALIAS|TZ_OLD, 0},
+#define ZONE_DELETED_UNIQUE(id, name) {name, id, TZ_OLSON|TZ_OLD, 0},
 #define ZONE_ALIAS(id, alias, name) {alias, id, TZ_OLSON|TZ_ALIAS, 0},
 #include "timezones.h"
 #undef ZONE_ALIAS
+#undef ZONE_DELETED_UNIQUE
+#undef ZONE_ALIASED_UNIQUE
 #undef ZONE_UNIQUE
 #undef ZONE_ABBREV
 };
+
+static bool
+zone_is_deleted(const struct date_time_zone *zone)
+{
+	return (zone->flags & TZ_OLD) != 0 && (zone->flags & TZ_ALIAS) == 0;
+}
 
 static_assert(MAX_TZINDEX >= lengthof(zones_raw), "please increase MAX_TZINDEX");
 
@@ -49,8 +60,9 @@ sort_array(void)
 	for (i = 0; i < lengthof(zones_raw); i++) {
 		size_t id = zones_raw[i].id;
 		assert(id < lengthof(zones_unsorted));
-		/* save to unsorted array if it's not an alias */
-		if ((zones_raw[i].flags & TZ_ALIAS) == 0)
+		/* save to unsorted array unless it is a plain alias */
+		if ((zones_raw[i].flags & TZ_ALIAS) == 0 ||
+		    (zones_raw[i].flags & TZ_OLD) != 0)
 			zones_unsorted[id] = zones_raw[i];
 		/* Collect maximum name length. */
 		size_t name_len = strlen(zones_raw[i].name);
@@ -182,6 +194,8 @@ timezone_tm_lookup(const char *str, size_t len,
 		return rc;
 
 	const struct date_time_zone *found = *zone;
+	if (zone_is_deleted(found))
+		return 0;
 	if ((found->flags & TZ_OLSON) == 0) {
 		tm->tm_gmtoff = found->offset * 60;
 		tm->tm_tzindex = found->id;
@@ -211,6 +225,8 @@ timezone_epoch_lookup(const char *str, size_t len, time_t base,
 		return rc;
 
 	const struct date_time_zone *found = *zone;
+	if (zone_is_deleted(found))
+		return 0;
 	if ((found->flags & TZ_OLSON) == 0) {
 		assert((TZ_ERROR_MASK & found->flags) == 0);
 		*gmtoff = found->offset * 60;
@@ -234,8 +250,13 @@ timezone_tzindex_lookup(int16_t tzindex, struct tnt_tm *tm)
 	assert(tm != NULL);
 	if (tzindex == 0)
 		return false;
+	assert((size_t)tzindex < lengthof(zones_unsorted));
 
-	timezone_t tz = timezone_alloc(timezone_name(tzindex));
+	const struct date_time_zone *zone = &zones_unsorted[tzindex];
+	if (zone->name == NULL || zone_is_deleted(zone))
+		return false;
+
+	timezone_t tz = timezone_alloc(zone->name);
 	if (tz == NULL)
 		return false;
 	time_t epoch = (int64_t)tm->tm_epoch;

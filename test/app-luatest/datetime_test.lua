@@ -2904,6 +2904,30 @@ end
 
 -- }}} new() and set() invalid args test.
 
+-- {{{ Stable timezone ids.
+
+local g_stable_timezone_ids = t.group('stable_timezone_ids')
+
+g_stable_timezone_ids.test_aliased_unique_keeps_id = function()
+    local date = dt.parse('2020-02-10T00:00 Europe/Oslo')
+    t.assert_equals(date.tzindex, 948)
+    t.assert_equals(date.tz, 'Europe/Oslo')
+    t.assert_equals(tostring(date), '2020-02-10T00:00:00 Europe/Oslo')
+    t.assert_equals(date:format('%Z'), 'Europe/Oslo')
+    t.assert_equals(dt.TZ[948], 'Europe/Oslo')
+    t.assert_equals(dt.TZ['Europe/Oslo'], 948)
+end
+
+g_stable_timezone_ids.test_retargeted_alias_uses_target_id = function()
+    local date = dt.parse('2020-02-10T00:00 Arctic/Longyearbyen')
+    t.assert_equals(date.tzindex, 927)
+    t.assert_equals(date.tz, 'Europe/Berlin')
+    t.assert_equals(tostring(date), '2020-02-10T00:00:00 Europe/Berlin')
+    t.assert_equals(dt.TZ[927], 'Europe/Berlin')
+end
+
+-- }}} Stable timezone ids.
+
 -- {{{ ghs-146 stack overflow test.
 
 local g_ghs_146_stack_overflow = t.group('ghs_146_stack_overflow')

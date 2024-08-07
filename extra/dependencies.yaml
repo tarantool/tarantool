@@ -32,7 +32,7 @@ dependencies:
   - name: openssl
     version: 3.5.10
   - name: tz
-    version: 2022a
+    version: 2026f
   - name: USearch
     version: 840374af1a1dd5d411826bc62fdfe5ef6e41e1de
   - name: xxHash

@@ -12,6 +12,7 @@
 #include "mp_extension_types.h"
 #include "small/static.h"
 #include "trivia/util.h"
+#include "tzcode/timezone.h"
 #include "tzcode/tzcode.h"
 #include "tt_static.h"
 
@@ -896,10 +897,38 @@ snprint_test(void)
 	check_plan();
 }
 
+static void
+timezone_stable_ids_test(void)
+{
+	header();
+	plan(4);
+
+	is(strcmp(timezone_name(948), "Europe/Oslo"), 0,
+	   "aliased unique zone is preserved by id");
+	is(strcmp(timezone_name(938), "Europe/Kiev"), 0,
+	   "renamed zone is preserved by id");
+	is(strcmp(timezone_name(980), "Pacific/Chuuk"), 0,
+	   "merged zone is preserved by id");
+
+	struct datetime date = {
+		.epoch = 0,
+		.nsec = 0,
+		.tzoffset = 60,
+		.tzindex = 948,
+	};
+	char buf[DT_TO_STRING_BUFSIZE];
+	datetime_snprint(buf, sizeof(buf), &date);
+	is(strcmp(buf, "1970-01-01T01:00:00 Europe/Oslo"), 0,
+	   "stored datetime is formatted with former zone name");
+
+	footer();
+	check_plan();
+}
+
 int
 main(void)
 {
-	plan(15);
+	plan(16);
 	datetime_parse_full_ok_test();
 	datetime_parse_full_fail_test();
 	tostring_datetime_test();
@@ -915,6 +944,7 @@ main(void)
 	datetime_from_map_overflow_test();
 	datetime_from_map_timestamp_range_test();
 	snprint_test();
+	timezone_stable_ids_test();
 
 	return check_plan();
 }
