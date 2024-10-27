@@ -157,6 +157,12 @@ credentials_reset(struct credentials *cr, struct user *new_user)
  */
 extern struct user *guest_user, *admin_user;
 
+/**
+ * Check if a role is granted to a user or role with the given auth_token.
+ */
+bool
+role_is_granted(struct user *role, uint8_t auth_token);
+
 #if defined(__cplusplus)
 } /* extern "C" */
 
