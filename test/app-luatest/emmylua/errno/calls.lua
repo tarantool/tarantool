@@ -1,0 +1,5 @@
+local errno = require('errno')
+errno()
+errno(2)
+errno.strerror()
+errno.strerror(2)
