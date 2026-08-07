@@ -684,6 +684,115 @@ local modules = {
         },
         stub_objects = {'object.lua', 'call.lua'},
     },
+    {
+        name = 'datetime',
+        source = 'src/lua/datetime.lua',
+        fixtures = 'test/app-luatest/emmylua/datetime',
+        diagnostics = {
+            fixture = 'types.lua',
+            forbidden = {'param-type-mismatch', 'assign-type-mismatch'},
+        },
+        fields = {
+            new = 'Create datetime given attribute values',
+            now = 'Create datetime object representing current time',
+            parse = 'Convert an input string with the date and time',
+            parse_date = 'Parse partial ISO-8601 date string',
+            is_datetime = 'Check whether the specified value is a `datetime`',
+        },
+        objects = {
+            {
+                fixture = 'object.lua',
+                type_name = 'datetime',
+                fields = {
+                    year = 'Year.',
+                    month = 'Month number',
+                    tzoffset = 'Time zone offset from UTC',
+                },
+            },
+            {
+                fixture = 'interval.lua',
+                type_name = 'datetime.interval',
+                fields = {
+                    day = 'Day number.',
+                    month = 'Month number.',
+                    adjust = 'Defines how to round days',
+                },
+            },
+            {
+                fixture = 'totable.lua',
+                type_name = 'datetime.totable',
+                fields = {
+                    year = 'Year.',
+                    month = 'Month number.',
+                    timestamp = 'Timestamp, in seconds.',
+                },
+            },
+            {
+                fixture = 'operator_sub_datetime.lua',
+                type_name = 'datetime.interval',
+                forbidden_types = {'number'},
+                fields = {
+                    nsec = 'Fractional part of the last',
+                },
+            },
+            {
+                fixture = 'operator_add_units.lua',
+                type_name = 'datetime',
+                forbidden_types = {'number'},
+                fields = {
+                    nsec = 'Fractional part of the last',
+                },
+            },
+            {
+                fixture = 'operator_interval_sub_units.lua',
+                type_name = 'datetime.interval',
+                forbidden_types = {'number'},
+                fields = {
+                    nsec = 'Fractional part of the last',
+                },
+            },
+            {
+                fixture = 'operator_interval_add_units.lua',
+                type_name = 'datetime.interval',
+                forbidden_types = {'number'},
+                fields = {
+                    nsec = 'Fractional part of the last',
+                },
+            },
+            {
+                fixture = 'operator_interval_add_datetime.lua',
+                type_name = 'datetime',
+                forbidden_types = {'number'},
+                fields = {
+                    nsec = 'Fractional part of the last',
+                },
+            },
+            {
+                fixture = 'operator_interval_add_interval.lua',
+                type_name = 'datetime.interval',
+                forbidden_types = {'number'},
+                fields = {
+                    nsec = 'Fractional part of the last',
+                },
+            },
+            {
+                fixture = 'operator_sub_units.lua',
+                type_name = 'datetime',
+                forbidden_types = {'number'},
+                fields = {
+                    nsec = 'Fractional part of the last',
+                },
+            },
+            {
+                fixture = 'operator_sub_interval.lua',
+                type_name = 'datetime',
+                forbidden_types = {'number'},
+                fields = {
+                    nsec = 'Fractional part of the last',
+                },
+            },
+        },
+    },
 }
 
 local function normalize(value)
