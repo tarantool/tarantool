@@ -94,6 +94,7 @@ lua_stub(pickle FILES lua/pickle_stub.lua RETURN pickle)
 lua_stub(socket FILES lua/socket.lua RETURN socket)
 lua_stub(tarantool FILES lua/tarantool_stub.lua RETURN tarantool)
 lua_stub(ulid FILES lua/ulid.lua RETURN ulid)
+lua_stub(uuid FILES lua/uuid.lua RETURN uuid)
 lua_stub(varbinary FILES lua/varbinary.lua RETURN varbinary)
 lua_stub(yaml FILES ../third_party/lua-yaml/yaml-stub.lua RETURN yaml)
 

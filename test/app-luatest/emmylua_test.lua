@@ -1,9 +1,51 @@
 local fio = require('fio')
+local popen = require('popen')
 local t = require('luatest')
 local emmylua = require('test.app-luatest.emmylua')
 
 local g = t.group('emmylua')
 local root = emmylua.source_root()
+local TOOL = fio.pathjoin(root, 'tools/gen-emmylua-stubs.lua')
+
+local function tarantool_binary()
+    local build_dir = os.getenv('BUILDDIR')
+    if build_dir ~= nil then
+        local path = fio.pathjoin(build_dir, 'src', 'tarantool')
+        if fio.path.exists(path) then
+            return path
+        end
+    end
+    return arg[-1]
+end
+
+local function read_all(ph)
+    local res = ''
+    while true do
+        local chunk = ph:read()
+        if chunk == nil or chunk == '' then
+            return res
+        end
+        res = res .. chunk
+    end
+end
+
+-- Generate the stub for a module source, so that some checks can run
+-- against the stub that is installed for users, not only the source.
+local function generate_stub(source, output, return_name)
+    local ph = assert(popen.new({
+        tarantool_binary(), TOOL,
+        '--out', output,
+        '--return', return_name,
+        source,
+    }, {
+        stdout = popen.opts.PIPE,
+        stderr = popen.opts.DEVNULL,
+    }))
+    local out = read_all(ph)
+    local st = ph:wait()
+    ph:close()
+    t.assert_equals(st.exit_code, 0, out)
+end
 
 -- The test is parameterized by modules. To cover another annotated module,
 -- add a spec and a fixture directory with module.lua and object.lua.
@@ -588,6 +630,60 @@ local modules = {
             {fixture = 'call.lua', expect = 'log.cfg_options'},
         },
     },
+    {
+        name = 'uuid',
+        source = 'src/lua/uuid.lua',
+        fixtures = 'test/app-luatest/emmylua/uuid',
+        fields = {
+            NULL = 'A nil UUID object',
+            new = 'Create a UUID',
+            fromstr = 'Create a UUID from a 36-byte hexadecimal string',
+            frombin = 'Create a UUID from a 16-byte binary string',
+            bin = 'Create a UUID and return its 16-byte binary form',
+            str = 'Create a UUID and return its 36-byte hexadecimal form',
+            is_uuid = 'Check if the specified value has the UUID type',
+        },
+        objects = {
+            {
+                fixture = 'object.lua',
+                type_name = 'uuid',
+                fields = {
+                    bin = 'Return the UUID as a 16-byte binary string',
+                    str = 'Return the UUID as a 36-byte hexadecimal string',
+                    isnil = 'Check if the UUID is an all-zero value',
+                },
+                forbidden_fields = {'__tostring'},
+                description = 'A UUID object',
+                non_nullable = true,
+            },
+            {
+                fixture = 'call.lua',
+                type_name = 'uuid',
+                fields = {
+                    bin = 'Return the UUID as a 16-byte binary string',
+                    str = 'Return the UUID as a 36-byte hexadecimal string',
+                    isnil = 'Check if the UUID is an all-zero value',
+                },
+                non_nullable = true,
+            },
+        },
+        signatures = {
+            {
+                 fixture = 'sig_frombin.lua',
+                 expect = 'frombin(bin: string, ' ..
+                     'byte_order: uuid.byte_order?): uuid',
+            },
+            {
+                 fixture = 'sig_bin.lua',
+                 expect = 'bin(byte_order: uuid.byte_order?): string',
+            },
+            {
+                 fixture = 'sig_fromstr.lua',
+                 expect = 'fromstr(str: string): uuid?',
+            },
+        },
+        stub_objects = {'object.lua', 'call.lua'},
+    },
 }
 
 local function normalize(value)
@@ -736,6 +832,97 @@ local function assert_signature(client, signature, workspace, context)
         context, signature.expect, table.concat(labels, ', ')))
 end
 
+local function check_object(client, workspace, object)
+    local object_path, object_text =
+        open_fixture(client, workspace, object.fixture)
+    local object_uri = emmylua.file_uri(object_path)
+
+    local object_hover = client:request_until(
+        'textDocument/hover', {
+            textDocument = {uri = object_uri},
+            position = emmylua.marker_position(
+                object_text, 'object', -1),
+        }, function(result)
+            local value = hover_text(result)
+            if value == '' or value == 'any' then
+                return false
+            end
+            return has_type_or_fields(
+                value, object.type_name, object.fields)
+        end, 30)
+    local object_type = normalize(hover_text(object_hover))
+    t.assert(has_type_or_fields(
+        object_type, object.type_name, object.fields),
+        ('%s: object type is not inferred: %s'):format(
+            object.type_name, object_type))
+    for _, forbidden in ipairs(object.forbidden_types or {}) do
+        -- Only the inferred type in the header is checked, not the
+        -- field list in the hover body.
+        local header = object_type:match('^([^{]*)') or object_type
+        t.assert(not header:find(forbidden, 1, true),
+            ('%s: object type contains %s: %s'):format(
+                object.type_name, forbidden, header))
+    end
+    if object.non_nullable then
+        -- The hover appends the class fields in braces after the
+        -- type. A nullable field there (for example
+        -- `_errno: integer?`) does not make the variable nullable,
+        -- so only the type itself is checked.
+        local type_text = object_type:match('^(.-)%s*{') or
+            object_type
+        t.assert_not_str_contains(type_text, '?', false,
+            ('%s: object type is nullable: %s'):format(
+                object.type_name, object_type))
+        t.assert_not_str_contains(type_text, '|nil', false,
+            ('%s: object type is nullable: %s'):format(
+                object.type_name, object_type))
+        t.assert_not_str_contains(type_text, '| nil', false,
+            ('%s: object type is nullable: %s'):format(
+                object.type_name, object_type))
+    end
+    if object.description ~= nil then
+        t.assert(
+            object_type:find(object.description, 1, true) ~= nil,
+            ('%s: hover has no description %q: %s'):format(
+                object.type_name, object.description,
+                object_type))
+    end
+
+    local object_items = nil
+    if next(object.fields) ~= nil then
+        object_items = client:request_until(
+            'textDocument/completion', {
+                textDocument = {uri = object_uri},
+                position = emmylua.marker_position(
+                    object_text, 'object_fields'),
+            }, function(result)
+                return has_any_label(result, object.fields)
+            end, 30)
+        assert_fields(client, object_items, object.fields,
+            object.type_name)
+    end
+    if object.forbidden_fields ~= nil then
+        if object_items == nil then
+            -- The object may have no members of its own: the
+            -- conversion hooks (such as `__tostring`) belong to
+            -- the metatable and are not exposed as fields. The
+            -- hover check above has already warmed up the
+            -- analysis, so a single request is enough here.
+            object_items = client:request(
+                'textDocument/completion', {
+                    textDocument = {uri = object_uri},
+                    position = emmylua.marker_position(
+                        object_text, 'object_fields'),
+                }, 30)
+            if type(object_items) ~= 'table' then
+                object_items = {}
+            end
+        end
+        assert_forbidden_fields(object_items,
+            object.forbidden_fields, object.type_name)
+    end
+end
+
 local function run_module_test(spec)
     local binary = os.getenv('EMMYLUA_LS')
     t.skip_if(binary == nil or binary == '',
@@ -793,98 +980,45 @@ local function run_module_test(spec)
         assert_fields(client, module_items, spec.fields, spec.name .. ' module')
 
         for _, object in ipairs(spec.objects) do
-            local object_path, object_text =
-                open_fixture(client, workspace, object.fixture)
-            local object_uri = emmylua.file_uri(object_path)
-
-            local object_hover = client:request_until(
-                'textDocument/hover', {
-                    textDocument = {uri = object_uri},
-                    position = emmylua.marker_position(
-                        object_text, 'object', -1),
-                }, function(result)
-                    local value = hover_text(result)
-                    if value == '' or value == 'any' then
-                        return false
-                    end
-                    return has_type_or_fields(
-                        value, object.type_name, object.fields)
-                end, 30)
-            local object_type = normalize(hover_text(object_hover))
-            t.assert(has_type_or_fields(
-                object_type, object.type_name, object.fields),
-                ('%s: object type is not inferred: %s'):format(
-                    object.type_name, object_type))
-            for _, forbidden in ipairs(object.forbidden_types or {}) do
-                -- Only the inferred type in the header is checked, not the
-                -- field list in the hover body.
-                local header = object_type:match('^([^{]*)') or object_type
-                t.assert(not header:find(forbidden, 1, true),
-                    ('%s: object type contains %s: %s'):format(
-                        object.type_name, forbidden, header))
-            end
-            if object.non_nullable then
-                -- The hover appends the class fields in braces after the
-                -- type. A nullable field there (for example
-                -- `_errno: integer?`) does not make the variable nullable,
-                -- so only the type itself is checked.
-                local type_text = object_type:match('^(.-)%s*{') or
-                    object_type
-                t.assert_not_str_contains(type_text, '?', false,
-                    ('%s: object type is nullable: %s'):format(
-                        object.type_name, object_type))
-                t.assert_not_str_contains(type_text, '|nil', false,
-                    ('%s: object type is nullable: %s'):format(
-                        object.type_name, object_type))
-                t.assert_not_str_contains(type_text, '| nil', false,
-                    ('%s: object type is nullable: %s'):format(
-                        object.type_name, object_type))
-            end
-            if object.description ~= nil then
-                t.assert(
-                    object_type:find(object.description, 1, true) ~= nil,
-                    ('%s: hover has no description %q: %s'):format(
-                        object.type_name, object.description,
-                        object_type))
-            end
-
-            local object_items = nil
-            if next(object.fields) ~= nil then
-                object_items = client:request_until(
-                    'textDocument/completion', {
-                        textDocument = {uri = object_uri},
-                        position = emmylua.marker_position(
-                            object_text, 'object_fields'),
-                    }, function(result)
-                        return has_any_label(result, object.fields)
-                    end, 30)
-                assert_fields(client, object_items, object.fields,
-                    object.type_name)
-            end
-            if object.forbidden_fields ~= nil then
-                if object_items == nil then
-                    -- The object may have no members of its own: the
-                    -- conversion hooks (such as `__tostring`) belong to
-                    -- the metatable and are not exposed as fields. The
-                    -- hover check above has already warmed up the
-                    -- analysis, so a single request is enough here.
-                    object_items = client:request(
-                        'textDocument/completion', {
-                            textDocument = {uri = object_uri},
-                            position = emmylua.marker_position(
-                                object_text, 'object_fields'),
-                        }, 30)
-                    if type(object_items) ~= 'table' then
-                        object_items = {}
-                    end
-                end
-                assert_forbidden_fields(object_items,
-                    object.forbidden_fields, object.type_name)
-            end
+            check_object(client, workspace, object)
         end
 
         for _, signature in ipairs(spec.signatures or {}) do
             assert_signature(client, signature, workspace, spec.name)
+        end
+
+        if spec.stub_objects ~= nil then
+            -- Some checks run against the generated stub too, so that
+            -- a regression in the stub export is caught as well.
+            local stub_workspace = fio.tempdir()
+            local stub_path = fio.pathjoin(stub_workspace,
+                spec.name .. '.lua')
+            generate_stub(fio.pathjoin(root, spec.source), stub_path,
+                spec.return_name or spec.name)
+            copy_fixtures(stub_workspace, spec)
+            local stub_client = emmylua.new_client({
+                binary = binary,
+                workspace = stub_workspace,
+                resources = fio.pathjoin(stub_workspace, 'resources'),
+            })
+            local stub_ok, stub_err = xpcall(function()
+                stub_client:initialize()
+                for _, fixture in ipairs(spec.stub_objects) do
+                    for _, object in ipairs(spec.objects) do
+                        if object.fixture == fixture then
+                            check_object(stub_client, stub_workspace,
+                                object)
+                        end
+                    end
+                end
+            end, debug.traceback)
+            pcall(function()
+                stub_client:close()
+            end)
+            pcall(fio.rmtree, stub_workspace)
+            if not stub_ok then
+                error(stub_err)
+            end
         end
     end, debug.traceback)
 
