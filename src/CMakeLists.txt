@@ -77,6 +77,7 @@ lua_source(lua_sources lua/protobuf_wireformat.lua protobuf_wireformat_lua)
 lua_source(lua_sources lua/protobuf.lua protobuf_lua)
 lua_source(lua_sources lua/version.lua version_lua)
 
+lua_stub(http.client FILES lua/httpc.lua RETURN this_module)
 lua_stub(iconv FILES lua/iconv.lua RETURN iconv)
 lua_stub(tap FILES lua/tap.lua RETURN tap)
 

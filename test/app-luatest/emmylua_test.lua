@@ -684,6 +684,63 @@ local modules = {
         },
         stub_objects = {'object.lua', 'call.lua'},
     },
+    {
+        name = 'http',
+        source = 'src/lua/httpc.lua',
+        source_name = 'http/client',
+        fixtures = 'test/app-luatest/emmylua/http',
+        type_name = 'http.client',
+        fields = {
+            new = 'Create a new HTTP client instance',
+        },
+        objects = {
+            {
+                fixture = 'client.lua',
+                type_name = 'http.client_object',
+                fields = {
+                    request = 'An HTTP client instance',
+                    get = 'Make a `GET` request and receive a response',
+                    post = 'Make a `POST` request and receive a response',
+                    stat = 'Get a table with statistics for the HTTP client',
+                },
+            },
+            {
+                fixture = 'options.lua',
+                type_name = 'http.client.options',
+                fields = {
+                    max_connections = 'The maximum number of entries',
+                    max_total_connections =
+                        'The maximum number of active connections',
+                },
+            },
+            {
+                fixture = 'io.lua',
+                type_name = 'http.io',
+                fields = {
+                    headers = 'Response headers',
+                    proto = 'HTTP major and minor',
+                    cookies = 'Parsed response cookies',
+                    status = 'A response status code',
+                    reason = 'A response status text',
+                },
+            },
+            {
+                fixture = 'response.lua',
+                type_name = 'http.response',
+                fields = {
+                    status = 'A response status code',
+                    reason = 'A response status text',
+                    headers = 'Response headers',
+                    body = 'A response body',
+                    url = 'The request URL',
+                },
+            },
+        },
+        diagnostics = {
+            fixture = 'chunked.lua',
+            forbidden = {'undefined-field'},
+        },
+    },
 }
 
 local function normalize(value)
@@ -932,9 +989,10 @@ local function run_module_test(spec)
     local resources = fio.pathjoin(workspace, 'resources')
     local client = nil
     local ok, err = xpcall(function()
-        emmylua.copy_file(
-            fio.pathjoin(root, spec.source),
-            fio.pathjoin(workspace, spec.name .. '.lua'))
+        local source_name = spec.source_name or spec.name
+        local source_path = fio.pathjoin(workspace, source_name .. '.lua')
+        fio.mktree(fio.dirname(source_path))
+        emmylua.copy_file(fio.pathjoin(root, spec.source), source_path)
         copy_fixtures(workspace, spec)
 
         client = emmylua.new_client({
