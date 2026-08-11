@@ -38,6 +38,7 @@ lua_stub(xlog FILES lua/xlog.lua RETURN xlog)
 lua_stub(net_box FILES lua/net_box.lua RETURN m OUTPUT net/box.lua)
 lua_stub(experimental/connpool FILES lua/connpool.lua RETURN connpool)
 set(BOX_FILES
+    lua/backup.lua
     lua/box_stub.lua
     lua/read_view.lua
     lua/session.lua
