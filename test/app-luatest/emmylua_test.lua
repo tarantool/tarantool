@@ -1037,6 +1037,7 @@ local modules = {
         fields = {
             NULL = 'A placeholder for a nil value in tables',
             atomic = 'Execute a function, treating it as a transaction',
+            backup = 'the `box.backup` submodule',
             begin = 'Begin the transaction',
             broadcast = 'Update a state and notify',
             commit = 'End the transaction and save all changes',
@@ -1233,6 +1234,49 @@ local modules = {
                 },
             },
 },
+    },
+    {
+        name = 'box_backup',
+        source = 'src/box/lua/backup.lua',
+        fixtures = 'test/app-luatest/emmylua/box_backup',
+        type_name = 'box.backup',
+        fields = {
+            info = 'Get backup information',
+            recovery_point = 'Backup recovery points',
+            start = 'Start a backup',
+            stop = 'Stop a backup',
+        },
+        objects = {
+            {
+                fixture = 'info.lua',
+                type_name = 'box.backup.info',
+                fields = {
+                    expires_at = 'the time when the backup expires',
+                    files = 'the names of snapshot',
+                    prev_vclock = 'the previous vclock',
+                    recovery_points = 'the recovery points',
+                    type = 'the backup type',
+                    vclock = 'the vclock of the backup',
+                },
+            },
+            {
+                fixture = 'recovery_point.lua',
+                type_name = 'box.backup.recovery_point',
+                fields = {
+                    create = 'Create a recovery point',
+                },
+            },
+            {
+                fixture = 'recovery_point_object.lua',
+                type_name = 'box.backup.recovery_point_object',
+                fields = {
+                    label = 'the label of the recovery point',
+                    lsn = 'the lsn of the recovery point',
+                    replica_id = 'the id of the replica',
+                    timestamp = 'the creation time',
+                },
+            },
+        },
     },
 }
 

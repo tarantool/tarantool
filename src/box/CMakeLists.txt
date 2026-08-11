@@ -35,6 +35,7 @@ lua_source(lua_sources lua/healthcheck_defaults.lua healthcheck_defaults_lua)
 lua_stub(console FILES lua/console.lua RETURN M)
 lua_stub(xlog FILES lua/xlog.lua RETURN xlog)
 set(BOX_FILES
+    lua/backup.lua
     lua/box_stub.lua
     lua/read_view.lua
     lua/session.lua
