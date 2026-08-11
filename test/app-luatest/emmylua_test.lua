@@ -800,6 +800,7 @@ local modules = {
         type_name = 'box',
         fields = {
             session = 'the `box.session` submodule',
+            backup = 'the `box.backup` submodule',
             read_view = 'the `box.read_view` submodule',
             schema = 'the `box.schema` submodule',
             watch = 'Create a local watcher',
@@ -997,6 +998,49 @@ local modules = {
                 },
             },
 },
+    },
+    {
+        name = 'box_backup',
+        source = 'src/box/lua/backup.lua',
+        fixtures = 'test/app-luatest/emmylua/box_backup',
+        type_name = 'box.backup',
+        fields = {
+            start = 'Start a backup',
+            stop = 'Stop a backup',
+            info = 'Get backup information',
+            recovery_point = 'Backup recovery points',
+        },
+        objects = {
+            {
+                fixture = 'info.lua',
+                type_name = 'box.backup.info',
+                fields = {
+                    type = 'the backup type',
+                    files = 'the names of snapshot',
+                    vclock = 'the vclock of the backup',
+                    prev_vclock = 'the previous vclock',
+                    expires_at = 'the time when the backup expires',
+                    recovery_points = 'the recovery points',
+                },
+            },
+            {
+                fixture = 'recovery_point.lua',
+                type_name = 'box.backup.recovery_point',
+                fields = {
+                    create = 'Create a recovery point',
+                },
+            },
+            {
+                fixture = 'recovery_point_object.lua',
+                type_name = 'box.backup.recovery_point_object',
+                fields = {
+                    timestamp = 'the creation time',
+                    replica_id = 'the id of the replica',
+                    lsn = 'the lsn of the recovery point',
+                    label = 'the label of the recovery point',
+                },
+            },
+        },
     },
 }
 
