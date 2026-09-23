@@ -87,7 +87,9 @@ static __thread int func_registry_ref;
  * It is used for returning errors in the legacy format to clients that do
  * not support the MP_ERROR MsgPack extension.
  */
-static __thread struct luaL_serializer call_serializer_no_error_ext;
+static __thread struct luaL_serializer call_serializer_no_error_ext = {
+	.encode_key_order = LUA_NOREF
+};
 
 /**
  * Returns a serializer that should be used for encoding CALL/EVAL result.
