@@ -67,7 +67,9 @@ static const char *tuple_iteratorlib_name = "box.tuple.iterator";
  * optimization for excessively sparse arrays as a tuple always
  * must be regular MP_ARRAY.
  */
-static __thread struct luaL_serializer tuple_serializer;
+static __thread struct luaL_serializer tuple_serializer = {
+	.encode_key_order = LUA_NOREF
+};
 
 __thread uint32_t CTID_STRUCT_TUPLE_REF;
 
