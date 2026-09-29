@@ -42,9 +42,10 @@ local json = {}
 ---    numbers. The default is true.
 ---@field encode_number_precision? integer Precision of floating point
 ---    numbers. The default is 14.
----@field encode_key_order? any[] Order in which to encode given keys.
----    The listed keys are encoded first, the rest follow in an
----    unspecified order.
+---@field encode_key_order? any[] | function Order in which to encode given
+---    keys. The listed keys are encoded first, the rest follow in an
+---    unspecified order. If set to the function, this function is used to
+---    sort the keys of the processed table.
 ---@field encode_load_metatables? boolean Follow the `__serialize`
 ---    metatable field. The default is true.
 ---@field encode_use_tostring? boolean Use `tostring()` for unknown

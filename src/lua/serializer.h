@@ -312,7 +312,9 @@ struct luaL_field {
  * A typical traversal looks like this:
  *
  * // cfg->encode_key_order is the reference of the array-like table
- * // with the order of the keys, table is on the top of the stack.
+ * // with the order of the keys (or the function that is used for sorting
+ * // the keys of the table to serialize). The table to serialize is on the
+ * // top of the stack.
  * lua_pushnil(L);  // first key index
  * lua_pushnil(L);  // first key
  * while (luaL_next_field(l, cfg) != 0) {
