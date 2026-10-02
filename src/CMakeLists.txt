@@ -77,6 +77,7 @@ lua_source(lua_sources lua/embedding.lua embedding_lua)
 lua_source(lua_sources lua/protobuf_wireformat.lua protobuf_wireformat_lua)
 lua_source(lua_sources lua/protobuf.lua protobuf_lua)
 lua_source(lua_sources lua/version.lua version_lua)
+lua_source(lua_sources lua/tracer.lua tracer_lua)
 
 lua_stub(http.client FILES lua/httpc.lua RETURN this_module)
 lua_stub(iconv FILES lua/iconv.lua RETURN iconv)
@@ -253,6 +254,7 @@ set (server_sources
      lua/tweaks.c
      lua/xml.c
      lua/ssl.c
+     lua/tracer.c
      ${lua_sources}
      ${PROJECT_SOURCE_DIR}/third_party/lua-yaml/lyaml.cc
      ${PROJECT_SOURCE_DIR}/third_party/lua-cjson/lua_cjson.c
