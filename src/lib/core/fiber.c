@@ -1648,6 +1648,7 @@ fiber_new_ex(const char *name, const struct fiber_attr *fiber_attr,
 		const char *ctx = fiber_get_audit_context(creator, &size);
 		if (ctx != NULL)
 			fiber_set_audit_context(fiber, ctx, size);
+		fiber->storage.span_id = fiber()->storage.span_id;
 	}
 	fiber->fid = cord->next_fid;
 	fiber_set_name(fiber, name);
