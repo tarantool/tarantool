@@ -16,9 +16,8 @@ g.before_each(function(cg)
         local socket = require('socket')
         local uri = require('uri').parse(listen)
         local key = box.iproto.key
-        local iproto_type = box.iproto.type
 
-        rawset(_G, 'subscribe', function(instance_uuid)
+        rawset(_G, 'send_request', function(request_type, instance_uuid)
             local s = socket.tcp_connect(uri.host, uri.service)
             t.assert(s)
             local greeting = s:read(box.iproto.GREETING_SIZE, 60)
@@ -27,7 +26,7 @@ g.before_each(function(cg)
             vclock[0] = nil
             setmetatable(vclock, {__serialize = 'map'})
             t.assert(s:write(box.iproto.encode_packet({
-                [key.REQUEST_TYPE] = iproto_type.SUBSCRIBE,
+                [key.REQUEST_TYPE] = request_type,
                 [key.SYNC] = 1,
             }, {
                 [key.REPLICASET_UUID] = box.info.replicaset.uuid,
@@ -53,6 +52,7 @@ g.after_each(function(cg)
         cg.server:exec(function()
             box.error.injection.set('ERRINJ_WAL_DELAY', false)
             box.error.injection.set('ERRINJ_WAL_DELAY_COUNTDOWN', -1)
+            box.error.injection.set('ERRINJ_REPLICA_JOIN_DELAY', false)
         end)
         cg.server:drop()
     end
@@ -75,7 +75,7 @@ g.test_delete = function(cg)
         t.helpers.retrying({timeout = 60}, function()
             t.assert(box.error.injection.get('ERRINJ_WAL_DELAY'))
         end)
-        local s = _G.subscribe(old_uuid)
+        local s = _G.send_request(iproto_type.SUBSCRIBE, old_uuid)
         t.helpers.retrying({timeout = 60}, function()
             t.assert(box.space._gc_consumers:get{old_uuid})
         end)
@@ -100,5 +100,43 @@ g.test_delete = function(cg)
 
         t.assert_equals(box.space._cluster:get{2}, nil)
         t.assert_equals(box.info.replication[2], nil)
+    end)
+end
+
+g.test_register_waits_for_matching_row = function(cg)
+    cg.server:exec(function()
+        local fiber = require('fiber')
+        local uuid = require('uuid').str()
+        local register
+        box.space._gc_consumers:on_replace(function()
+            register = fiber.self()
+        end)
+        box.error.injection.set('ERRINJ_REPLICA_JOIN_DELAY', true)
+        local s = _G.send_request(box.iproto.type.REGISTER, uuid)
+        t.helpers.retrying({timeout = 60}, function()
+            t.assert(register)
+        end)
+        box.ctl.wal_sync()
+
+        box.error.injection.set('ERRINJ_WAL_DELAY', true)
+        local tuple = {2, uuid, 'replica'}
+        box.begin()
+        box.space._cluster:insert(tuple)
+        box.commit({wait = 'submit'})
+
+        -- Let REGISTER reach its next yield with the matching row still in WAL.
+        local csw = register:csw()
+        box.error.injection.set('ERRINJ_REPLICA_JOIN_DELAY', false)
+        t.helpers.retrying({timeout = 60}, function()
+            t.assert_not_equals(register:csw(), csw)
+        end)
+        box.error.injection.set('ERRINJ_WAL_DELAY', false)
+
+        -- REGISTER must send the registration itself before the final OK.
+        local request_type, body = _G.read_type(s)
+        t.assert_equals(request_type, box.iproto.type.INSERT)
+        t.assert_equals(body[box.iproto.key.TUPLE], tuple)
+        t.assert_equals(_G.read_type(s), box.iproto.type.OK)
+        s:close()
     end)
 end
