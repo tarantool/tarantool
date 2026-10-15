@@ -241,13 +241,14 @@ g.test_instance_rename = function(lg)
     lg.master:wait_for_vclock_of(lg.replica)
 end
 
+-- gh-13667: An uncommitted rename is not visible in box.info.name.
 g.test_instance_name_transactional = function(lg)
     lg.master:exec(function()
         t.assert_equals(box.info.name, 'master-name')
         box.cfg{force_recovery = true}
         box.begin()
         box.space._cluster:update({1}, {{'=', 3, 'new-name'}})
-        t.assert_equals(box.info.name, 'new-name')
+        t.assert_equals(box.info.name, 'master-name')
         box.rollback()
         t.assert_equals(box.info.name, 'master-name')
         box.cfg{force_recovery = false}

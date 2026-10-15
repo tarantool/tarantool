@@ -47,3 +47,21 @@ g.test_uuid_lookup_ignores_case = function(cg)
             box.space._cluster:get{id}, {id, uuid:upper(), 'master'})
     end)
 end
+
+-- gh-13667: Check UUID uniqueness by value on update.
+g.test_uuid_update_checks_decoded_uuid = function(cg)
+    cg.server:exec(function()
+        local cluster = box.space._cluster
+        local first = {2, 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'first'}
+        local second = {3, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'second'}
+        cluster:insert(first)
+        cluster:insert(second)
+        t.assert_error_msg_contains(
+            'UUID update when the new UUID is already registered',
+            cluster.update, cluster, 2, {{'=', 2, second[2]:upper()}})
+        t.assert_equals(cluster:get{2}, first)
+        t.assert_equals(cluster:get{3}, second)
+        t.assert_equals(box.info.replication[2].uuid, first[2])
+        t.assert_equals(box.info.replication[3].uuid, second[2])
+    end)
+end
