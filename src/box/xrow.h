@@ -106,6 +106,21 @@ struct xrow_header {
 	const char *audit_context;
 	/** Length of audit context. */
 	uint32_t audit_context_len;
+	/**
+	 * Traceparent: span_id. Propagated to all child fibers and requests.
+	 * This is necessary to link the spans together.
+	 */
+	uint64_t trace_context_span_id;
+	/**
+	 * Traceparent: id of root span. Propagated to all child fibers and
+	 * requests. This is necessary to link the spans together.
+	 */
+	uint64_t trace_context_root_span_id;
+	/**
+	 * Traceparent: id of root fiber. Propagated to all child fibers and
+	 * requests. This is necessary to link the spans together.
+	 */
+	uint64_t trace_context_root_fiber_id;
 	/** Transaction meta flags set only in the last transaction row. */
 	union {
 		uint8_t flags;
