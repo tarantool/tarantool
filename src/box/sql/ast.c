@@ -172,9 +172,35 @@ select_from_ast_row(struct Parse *parser, struct ast_row *row, uint8_t op,
 }
 
 /**
- * Build `SELECT * FROM (VALUES ...)` from VALUES with several rows, so that
- * the rows are not merged into the compound SELECT the VALUES is the right
- * operand of.
+ * Return true if VALUES @a values, which is the first part of a compound
+ * SELECT if @a is_first is true, is converted to a subquery. The rows of
+ * VALUES are merged into the compound SELECT only if VALUES is the first
+ * part, and ORDER BY and LIMIT are not supported by the loop coding the
+ * rows of VALUES which is the whole SELECT, see multiSelectValues().
+ */
+static bool
+ast_values_is_subquery(const struct ast_select *values, bool is_first)
+{
+	return values->rows->len > 1 &&
+	       (!is_first || values->order_by != NULL || values->limit != NULL);
+}
+
+/**
+ * Convert ORDER BY, LIMIT, and OFFSET of @a select and set them to @a res,
+ * the last object built from @a select.
+ */
+static void
+select_set_order_limit(struct Parse *parser, struct Select *res,
+		       struct ast_select *select)
+{
+	res->pOrderBy = expr_list_from_ast(parser, select->order_by);
+	res->pLimit = expr_from_ast(parser, select->limit);
+	res->pOffset = expr_from_ast(parser, select->offset);
+}
+
+/**
+ * Build `SELECT * FROM (VALUES ...)` from VALUES with several rows, see
+ * ast_values_is_subquery().
  *
  * Return NULL on error.
  */
@@ -186,6 +212,9 @@ select_from_values_subquery(struct Parse *parser, struct ast_select *values)
 	alone.op = TK_SELECT;
 	alone.flags = 0;
 	alone.with = NULL;
+	alone.order_by = NULL;
+	alone.limit = NULL;
+	alone.offset = NULL;
 	struct Select *subquery = select_from_ast(parser, &alone);
 	if (subquery == NULL)
 		return NULL;
@@ -196,6 +225,11 @@ select_from_values_subquery(struct Parse *parser, struct ast_select *values)
 	struct Select *res = sqlSelectNew(parser, NULL, list, NULL, NULL, NULL,
 					  NULL, values->flags, NULL, NULL);
 	res->op = values->op;
+	select_set_order_limit(parser, res, values);
+	if (parser->is_aborted) {
+		sql_select_delete(res);
+		return NULL;
+	}
 	return res;
 }
 
@@ -238,7 +272,7 @@ select_from_ast(struct Parse *parser, struct ast_select *select)
 				goto error;
 			res = select_append_part(res, cur);
 			count++;
-		} else if (res != NULL && part->rows->len > 1) {
+		} else if (ast_values_is_subquery(part, res == NULL)) {
 			struct Select *cur =
 				select_from_values_subquery(parser, part);
 			if (cur == NULL)
@@ -264,6 +298,9 @@ select_from_ast(struct Parse *parser, struct ast_select *select)
 			/* Rows are coded by a loop, see multiSelectValues(). */
 			if (is_alone && part->rows->len > 1)
 				res->selFlags |= SF_MultiValue;
+			select_set_order_limit(parser, res, part);
+			if (parser->is_aborted)
+				goto error;
 		}
 	} while (part != select);
 	res->pWith = with_from_ast(parser, select->with);
@@ -380,13 +417,9 @@ ast_select_height(struct ast_select *select)
 		uint32_t local_height = ast_expr_list_height(part->columns);
 		if (local_height > height)
 			height = local_height;
-		/*
-		 * VALUES with several rows that is not the first part becomes
-		 * a subquery in FROM during the conversion, see
-		 * select_from_values_subquery(), so it is not counted.
-		 */
+		/* FROM is not counted, see ast_values_is_subquery(). */
 		if (part->rows != NULL &&
-		    (part == first || part->rows->len == 1)) {
+		    !ast_values_is_subquery(part, part == first)) {
 			struct ast_row *row;
 			stailq_foreach_entry(row, &part->rows->head, link) {
 				local_height =

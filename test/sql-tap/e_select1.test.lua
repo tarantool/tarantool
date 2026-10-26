@@ -1412,10 +1412,13 @@ data = {
 for _, val in ipairs(data) do
     local tn = val[1]
     local select = val[2]
-    local op1 = val[3]
-    local op2 = val[4]
+    local op = val[4]:match("^%a+")
+    local pos = select:find(" " .. op .. " ", 1, true) + 1
     local label = "e_select-7.2."..tn
-    local error = string.format("%s clause should come after %s not before", op1, op2)
+    local error = string.format("At line 1 at or near position %d: keyword "..
+                                "'%s' is reserved. Please use double "..
+                                "quotes if '%s' is an identifier.",
+                                pos, op, op)
     test:do_catchsql_test(
         label,
         select,
@@ -1467,7 +1470,19 @@ for _, val in ipairs(data) do
 end
 for _, val in ipairs({
     {50, "SELECT * FROM j1 ORDER BY 1 UNION ALL SELECT * FROM j2,j3", },
-    {51, "SELECT * FROM j1 LIMIT 1 UNION ALL SELECT * FROM j2,j3", },
+    {51, "SELECT * FROM j1 LIMIT 1 UNION ALL SELECT * FROM j2,j3", }}) do
+    local tn = val[1]
+    local select = val[2]
+    test:do_test(
+        "e_select-7.3."..tn,
+        function()
+            return pcall (function () test:execsql(select) end)
+        end, false)
+end
+
+-- Unlike SQLite, ORDER BY and LIMIT are allowed even if the final element
+-- of the compound is a VALUES clause, as the SQL standard allows them.
+for _, val in ipairs({
     {52, "SELECT COUNT(*) FROM j1 UNION ALL VALUES(11) ORDER BY 1", },
     {53, "SELECT COUNT(*) FROM j1 UNION ALL VALUES(11) LIMIT 1"}}) do
     local tn = val[1]
@@ -1476,7 +1491,7 @@ for _, val in ipairs({
         "e_select-7.3."..tn,
         function()
             return pcall (function () test:execsql(select) end)
-        end, false)
+        end, true)
 end
 
 -- EVIDENCE-OF: R-08531-36543 A compound SELECT created using UNION ALL

@@ -76,17 +76,6 @@
  */
 #define PARSER_ERROR_CHECK && ! ctx->is_aborted
 
-/*
-** An instance of this structure holds information about the
-** LIMIT clause of a SELECT statement.
-*/
-struct LimitVal {
-  /** The LIMIT expression. NULL if there is no limit. */
-  struct ast_expr *limit;
-  /** The OFFSET expression. NULL if there is no offset. */
-  struct ast_expr *offset;
-};
-
 } // end %include
 
 // Input is a single SQL command
@@ -468,10 +457,30 @@ cmd(A) ::= select(X). {
 }
 
 %type select {struct ast_select *}
+%type select_ordered {struct ast_select *}
+%type select_core {struct ast_select *}
 %type selectnowith {struct ast_select *}
 %type oneselect {struct ast_select *}
 
-select(A) ::= with(W) selectnowith(X). {
+select(A) ::= select_ordered(A).
+select(A) ::= select_ordered(A) LIMIT expr(X). {
+  A->limit = X;
+}
+select(A) ::= select_ordered(A) LIMIT expr(X) OFFSET expr(Y). {
+  A->limit = X;
+  A->offset = Y;
+}
+select(A) ::= select_ordered(A) LIMIT expr(X) COMMA expr(Y). {
+  A->offset = X;
+  A->limit = Y;
+}
+
+select_ordered(A) ::= select_core(A).
+select_ordered(A) ::= select_core(A) ORDER BY sortlist(X). {
+  A->order_by = X;
+}
+
+select_core(A) ::= with(W) selectnowith(X). {
   A = X;
   A->with = W;
 }
@@ -491,17 +500,14 @@ multiselect_op(A) ::= UNION ALL.             {A = TK_ALL;}
 multiselect_op(A) ::= EXCEPT|INTERSECT(OP).  {A = @OP; /*A-overwrites-OP*/}
 
 oneselect(A) ::= SELECT distinct(D) select_list(W) from(X) where_opt(Y)
-                 groupby_opt(P) having_opt(Q) orderby_opt(Z) limit_opt(L). {
+                 groupby_opt(P) having_opt(Q). {
   A = ast_select_new(ctx->region);
   A->columns = W;
   A->sources = X;
   A->where = Y;
   A->group_by = P;
   A->having = Q;
-  A->order_by = Z;
   A->flags = D;
-  A->limit = L.limit;
-  A->offset = L.offset;
 }
 oneselect(A) ::= values(A).
 
@@ -725,10 +731,6 @@ indexed_opt(A) ::= NOT INDEXED.      {A.z=0; A.n=1;}
 using_opt(U) ::= USING LP idlist(L) RP.  {U = L;}
 using_opt(U) ::= .                        {U = 0;}
 
-%type orderby_opt {struct ast_expr_list *}
-orderby_opt(A) ::= .                          {A = 0;}
-orderby_opt(A) ::= ORDER BY sortlist(X).      {A = X;}
-
 %type sortlist {struct ast_expr_list *}
 sortlist(A) ::= sortlist(A) COMMA expr(Y) sortorder(Z). {
   A = ast_expr_list_append(ctx->region, A, Y);
@@ -768,24 +770,6 @@ having_opt(A) ::= HAVING expr(X). {
   A = X;
 }
 
-%type limit_opt {struct LimitVal}
-
-limit_opt(A) ::= . {
-  A.limit = NULL;
-  A.offset = NULL;
-}
-limit_opt(A) ::= LIMIT expr(X). {
-  A.limit = X;
-  A.offset = NULL;
-}
-limit_opt(A) ::= LIMIT expr(X) OFFSET expr(Y). {
-  A.limit = X;
-  A.offset = Y;
-}
-limit_opt(A) ::= LIMIT expr(X) COMMA expr(Y). {
-  A.offset = X;
-  A.limit = Y;
-}
 
 /////////////////////////// The DELETE statement /////////////////////////////
 //
