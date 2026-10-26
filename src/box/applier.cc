@@ -2752,17 +2752,20 @@ applier_f(va_list ap)
 				*cfg_instance_name != 0 &&
 				strcmp(INSTANCE_NAME, cfg_instance_name) != 0;
 			if (need_id || need_name) {
+				/*
+				 * During startup box.cfg() configures Raft.
+				 * Check before REGISTER, as box.cfg() may
+				 * finish while the applier is paused there.
+				 */
+				bool configure_raft = need_id && was_anon &&
+						      box_is_configured();
 				applier_register(applier, was_anon);
 				/*
-				 * It's hard to catch the exact moment when
-				 * instance id settles, for example, it could
-				 * change multiple times during register, but we
-				 * have to configure raft with it before
-				 * `applier_subscribe` starts, because we'll
-				 * start receiving raft messages there.
+				 * The ID may change during REGISTER. Set it
+				 * before SUBSCRIBE receives Raft messages.
 				 */
-				if (need_id && was_anon) {
-					assert(instance_id != 0);
+				if (configure_raft) {
+					assert(instance_id != REPLICA_ID_NIL);
 					raft_cfg_instance_id(box_raft(),
 							     instance_id);
 				}
