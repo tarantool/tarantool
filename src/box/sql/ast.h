@@ -188,6 +188,22 @@ struct ast_source {
 	bool disallow_scan;
 };
 
+/** Row of a VALUES clause. */
+struct ast_row {
+	/** Link to the next row. */
+	struct stailq_entry link;
+	/** Values of the row, NULL if there are none. */
+	struct ast_expr_list *values;
+};
+
+/** List of rows of a VALUES clause. */
+struct ast_row_list {
+	/** Head of the list. */
+	struct stailq head;
+	/** Length of the list. */
+	uint32_t len;
+};
+
 /** Structure that describes SELECT. */
 struct ast_select {
 	/** Link to other SELECTs. */
@@ -196,6 +212,8 @@ struct ast_select {
 	struct ast_source_list *sources;
 	/** Resulting expressions of the SELECT. */
 	struct ast_expr_list *columns;
+	/** Rows of the SELECT if it is VALUES, NULL otherwise. */
+	struct ast_row_list *rows;
 	/** GROUP BY clause of the SELECT. */
 	struct ast_expr_list *group_by;
 	/** ORDER BY clause of the SELECT. */
@@ -773,6 +791,11 @@ src_list_from_ast(struct Parse *parser, struct ast_source_list *list);
 /** Create new empty SELECT structure. */
 struct ast_select *
 ast_select_new(struct region *region);
+
+/** Append a row to the list of rows of VALUES, creating the list if needed. */
+struct ast_row_list *
+ast_row_list_append(struct region *region, struct ast_row_list *list,
+		    struct ast_expr_list *values);
 
 /**
  * Build `struct Select` object from `struct ast_select` object.

@@ -106,6 +106,22 @@ ast_select_new(struct region *region)
 	return res;
 }
 
+struct ast_row_list *
+ast_row_list_append(struct region *region, struct ast_row_list *list,
+		    struct ast_expr_list *values)
+{
+	if (list == NULL) {
+		list = xregion_alloc_object(region, typeof(*list));
+		stailq_create(&list->head);
+		list->len = 0;
+	}
+	struct ast_row *row = xregion_alloc_object(region, typeof(*row));
+	row->values = values;
+	stailq_add_tail_entry(&list->head, row, link);
+	list->len++;
+	return list;
+}
+
 /**
  * Build single `struct Select` object from `struct ast_select` object.
  *
@@ -114,8 +130,6 @@ ast_select_new(struct region *region)
 static struct Select *
 select_from_ast_single(struct Parse *parser, struct ast_select *select)
 {
-	if (select->op != TK_SELECT && select->op != TK_ALL)
-		parser->hasCompound = 1;
 	struct SrcList *list = src_list_from_ast(parser, select->sources);
 	struct Expr *where = expr_from_ast(parser, select->where);
 	struct Expr *having = expr_from_ast(parser, select->having);
@@ -130,7 +144,6 @@ select_from_ast_single(struct Parse *parser, struct ast_select *select)
 					  group_by, having, order_by,
 					  select->flags, limit, offset);
 	res->op = select->op;
-	res->pWith = with_from_ast(parser, select->with);
 	if (parser->is_aborted) {
 		sql_select_delete(res);
 		return NULL;
@@ -138,50 +151,136 @@ select_from_ast_single(struct Parse *parser, struct ast_select *select)
 	return res;
 }
 
+/**
+ * Build `struct Select` object from a row of VALUES.
+ *
+ * Return NULL on error.
+ */
+static struct Select *
+select_from_ast_row(struct Parse *parser, struct ast_row *row, uint8_t op,
+		    uint32_t flags)
+{
+	struct ExprList *columns = expr_list_from_ast(parser, row->values);
+	struct Select *res = sqlSelectNew(parser, columns, NULL, NULL, NULL,
+					  NULL, NULL, flags, NULL, NULL);
+	res->op = op;
+	if (parser->is_aborted) {
+		sql_select_delete(res);
+		return NULL;
+	}
+	return res;
+}
+
+/**
+ * Build `SELECT * FROM (VALUES ...)` from VALUES with several rows, so that
+ * the rows are not merged into the compound SELECT the VALUES is the right
+ * operand of.
+ *
+ * Return NULL on error.
+ */
+static struct Select *
+select_from_values_subquery(struct Parse *parser, struct ast_select *values)
+{
+	struct ast_select alone = *values;
+	rlist_create(&alone.link);
+	alone.op = TK_SELECT;
+	alone.flags = 0;
+	alone.with = NULL;
+	struct Select *subquery = select_from_ast(parser, &alone);
+	if (subquery == NULL)
+		return NULL;
+	struct Token alias = {0};
+	struct SrcList *list = sqlSrcListAppendFromTerm(NULL, NULL, &alias,
+							subquery, NULL, NULL,
+							false);
+	struct Select *res = sqlSelectNew(parser, NULL, list, NULL, NULL, NULL,
+					  NULL, values->flags, NULL, NULL);
+	res->op = values->op;
+	return res;
+}
+
+/**
+ * Append @a select to the chain of parts of a compound SELECT ending with
+ * @a prior. Return @a select.
+ */
+static struct Select *
+select_append_part(struct Select *prior, struct Select *select)
+{
+	if (prior != NULL) {
+		select->pPrior = prior;
+		prior->pNext = select;
+	}
+	return select;
+}
+
 struct Select *
 select_from_ast(struct Parse *parser, struct ast_select *select)
 {
 	if (select == NULL)
 		return NULL;
+	bool is_alone = rlist_empty(&select->link);
+	struct Select *res = NULL;
+	int count = 0;
 	/*
 	 * Convert the compound parts from left to right, so that anonymous bind
 	 * variables ("?") are numbered in the order they appear in the query.
+	 * The first part is the next one after the last one in the ring.
 	 */
-	struct Select *prior = NULL;
-	struct ast_select *part;
-	int count = 1;
-	rlist_foreach_entry(part, &select->link, link) {
-		struct Select *cur = select_from_ast_single(parser, part);
-		if (parser->is_aborted) {
-			sql_select_delete(prior);
-			return NULL;
+	struct ast_select *part = select;
+	do {
+		part = rlist_next_entry(part, link);
+		if (part->op != TK_SELECT && part->op != TK_ALL)
+			parser->hasCompound = 1;
+		if (part->rows == NULL) {
+			struct Select *cur =
+				select_from_ast_single(parser, part);
+			if (cur == NULL)
+				goto error;
+			res = select_append_part(res, cur);
+			count++;
+		} else if (res != NULL && part->rows->len > 1) {
+			struct Select *cur =
+				select_from_values_subquery(parser, part);
+			if (cur == NULL)
+				goto error;
+			res = select_append_part(res, cur);
+			count++;
+		} else {
+			uint32_t flags = part->flags | SF_Values;
+			if (part->rows->len > 1)
+				flags |= SF_Compound;
+			uint8_t op = part->op;
+			struct ast_row *row;
+			stailq_foreach_entry(row, &part->rows->head, link) {
+				struct Select *cur =
+					select_from_ast_row(parser, row, op,
+							    flags);
+				if (cur == NULL)
+					goto error;
+				res = select_append_part(res, cur);
+				op = TK_ALL;
+				count++;
+			}
+			/* Rows are coded by a loop, see multiSelectValues(). */
+			if (is_alone && part->rows->len > 1)
+				res->selFlags |= SF_MultiValue;
 		}
-		if (prior != NULL) {
-			cur->pPrior = prior;
-			prior->pNext = cur;
-		}
-		prior = cur;
-		count++;
-	}
-	struct Select *res = select_from_ast_single(parser, select);
-	if (parser->is_aborted) {
-		sql_select_delete(prior);
-		return NULL;
-	}
-	if (prior != NULL) {
-		res->pPrior = prior;
-		prior->pNext = res;
-	}
+	} while (part != select);
+	res->pWith = with_from_ast(parser, select->with);
+	if (parser->is_aborted)
+		goto error;
 	if ((res->selFlags & SF_MultiValue) == 0 &&
 	    count > SQL_MAX_COMPOUND_SELECT) {
 		diag_set(ClientError, ER_SQL_PARSER_LIMIT, "The number of "
 			 "UNION or EXCEPT or INTERSECT operations", count,
 			 SQL_MAX_COMPOUND_SELECT);
 		parser->is_aborted = true;
-		sql_select_delete(res);
-		return NULL;
+		goto error;
 	}
 	return res;
+error:
+	sql_select_delete(res);
+	return NULL;
 }
 
 struct ast_with_list *
@@ -275,11 +374,27 @@ static uint32_t
 ast_select_height(struct ast_select *select)
 {
 	uint32_t height = 0;
+	struct ast_select *first = rlist_next_entry(select, link);
 	struct ast_select *part = select;
 	do {
 		uint32_t local_height = ast_expr_list_height(part->columns);
 		if (local_height > height)
 			height = local_height;
+		/*
+		 * VALUES with several rows that is not the first part becomes
+		 * a subquery in FROM during the conversion, see
+		 * select_from_values_subquery(), so it is not counted.
+		 */
+		if (part->rows != NULL &&
+		    (part == first || part->rows->len == 1)) {
+			struct ast_row *row;
+			stailq_foreach_entry(row, &part->rows->head, link) {
+				local_height =
+					ast_expr_list_height(row->values);
+				if (local_height > height)
+					height = local_height;
+			}
+		}
 		local_height = ast_expr_list_height(part->group_by);
 		if (local_height > height)
 			height = local_height;

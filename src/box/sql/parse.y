@@ -480,17 +480,9 @@ selectnowith(A) ::= oneselect(A).
 
 selectnowith(A) ::= selectnowith(X) multiselect_op(Y) oneselect(Z).  {
   A = Z;
-  if (!rlist_empty(&Z->link)) {
-    struct ast_source *new = ast_source_new(ctx->region);
-    new->select = Z;
-    A = ast_select_new(ctx->region);
-    A->sources = ast_source_list_append(ctx->region, NULL, new);
-  }
   A->op = Y;
   A->flags |= SF_Compound;
-  A->flags &= ~SF_MultiValue;
   X->flags |= SF_Compound;
-  X->flags &= ~SF_MultiValue;
   rlist_add(&X->link, &A->link);
 }
 %type multiselect_op {uint8_t}
@@ -516,17 +508,10 @@ oneselect(A) ::= values(A).
 %type values {struct ast_select *}
 values(A) ::= VALUES LP nexprlist(X) RP. {
   A = ast_select_new(ctx->region);
-  A->columns = X;
-  A->flags = SF_Values;
+  A->rows = ast_row_list_append(ctx->region, NULL, X);
 }
-values(A) ::= values(X) COMMA LP exprlist(Y) RP. {
-  X->flags |= SF_Compound;
-  X->flags &= ~SF_MultiValue;
-  A = ast_select_new(ctx->region);
-  A->columns = Y;
-  A->flags = SF_Values|SF_MultiValue|SF_Compound;
-  A->op = TK_ALL;
-  rlist_add(&X->link, &A->link);
+values(A) ::= values(A) COMMA LP exprlist(Y) RP. {
+  A->rows = ast_row_list_append(ctx->region, A->rows, Y);
 }
 
 // The "distinct" nonterminal is true (1) if the DISTINCT keyword is
