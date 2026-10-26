@@ -2087,3 +2087,13 @@ replicaset_collect_confirmed_vclock(struct vclock *confirmed_vclock,
 	}
 	return 0;
 }
+
+bool
+ballot_has_replica(const struct ballot *ballot, const struct tt_uuid *uuid)
+{
+	for (int i = 0; i < ballot->registered_replica_uuids_size; ++i) {
+		if (tt_uuid_is_equal(&ballot->registered_replica_uuids[i], uuid))
+			return true;
+	}
+	return false;
+}

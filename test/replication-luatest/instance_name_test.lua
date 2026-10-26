@@ -394,16 +394,13 @@ g.test_instance_name_recovery_mismatch = function(lg)
         t.assert_equals(box.info.name, nil)
     end)
     box_cfg.instance_name = 'new-name'
-    -- Force recovery won't help.
-    box_cfg.force_recovery = true
+    box_cfg.force_recovery = false
     lg.replica:restart({
         box_cfg = box_cfg,
-    }, {wait_until_ready = false})
-    wait_for_death(lg.replica)
-    t.helpers.retrying({timeout = 60}, function()
-        t.assert(lg.replica:grep_log(
-            'Instance name mismatch: name \'new%-name\' provided in config ' ..
-            'confilcts with the instance one \'<no%-name>\'', 1024))
+    })
+    lg.replica:exec(function()
+        t.assert_equals(box.info.name, 'new-name')
+        t.assert_equals(box.cfg.instance_name, 'new-name')
     end)
     box_cfg.instance_name = nil
     box_cfg.force_recovery = nil
@@ -442,17 +439,14 @@ g.test_instance_name_recovery_mismatch = function(lg)
         box.space._cluster:update({1}, {{'=', 3, box.NULL}})
         t.assert_equals(box.info.name, nil)
     end)
-    box_cfg.instance_name = 'new-name'
-    -- Force recovery won't help.
-    box_cfg.force_recovery = true
+    box_cfg.instance_name = 'new-master-name'
+    box_cfg.force_recovery = false
     lg.master:restart({
         box_cfg = box_cfg,
-    }, {wait_until_ready = false})
-    wait_for_death(lg.master)
-    t.helpers.retrying({timeout = 60}, function()
-        t.assert(lg.master:grep_log(
-            'Instance name mismatch: name \'new%-name\' provided in config ' ..
-            'confilcts with the instance one \'<no%-name>\'', 1024))
+    })
+    lg.master:exec(function()
+        t.assert_equals(box.info.name, 'new-master-name')
+        t.assert_equals(box.cfg.instance_name, 'new-master-name')
     end)
     box_cfg.instance_name = nil
     box_cfg.force_recovery = nil

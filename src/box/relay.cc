@@ -526,9 +526,16 @@ relay_initial_join(struct replica *replica, struct iostream *io, uint64_t sync,
 	relay->state = RELAY_JOIN;
 	xrow_stream_create(&relay->xrow_stream);
 	relay->version_id = replica_version_id;
+	/*
+	 * Whether the read view has been sent completely. Don't infer this from
+	 * the fiber diagnostics: they may hold a stale error left by an
+	 * unrelated request served by the same pooled fiber, which would make a
+	 * successful join look failed.
+	 */
+	bool success = false;
 	auto relay_guard = make_scoped_guard([&] {
 		xrow_stream_destroy(&relay->xrow_stream);
-		if (diag_is_empty(diag_get())) {
+		if (success) {
 			relay_reset(relay, RELAY_OFF);
 		} else {
 			/*
@@ -538,7 +545,8 @@ relay_initial_join(struct replica *replica, struct iostream *io, uint64_t sync,
 			 */
 			struct error *e = diag_last_error(diag_get());
 			relay_reset(relay, RELAY_STOPPED);
-			diag_set_error(&relay->diag, e);
+			if (e != NULL)
+				diag_set_error(&relay->diag, e);
 		}
 		if (replica == NULL)
 			relay_delete(relay);
@@ -588,6 +596,7 @@ relay_initial_join(struct replica *replica, struct iostream *io, uint64_t sync,
 	ERROR_INJECT_YIELD(ERRINJ_RELAY_INITIAL_JOIN_DELAY);
 	if (relay_flush(relay) < 0)
 		diag_raise();
+	success = true;
 }
 
 int

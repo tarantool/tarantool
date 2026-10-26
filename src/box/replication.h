@@ -832,6 +832,13 @@ replicaset_check_quorum(void);
 int64_t
 replicaset_max_instance_lsn(void);
 
+/**
+ * Check whether the replica set described by @a ballot has a replica with the
+ * given @a uuid registered.
+ */
+bool
+ballot_has_replica(const struct ballot *ballot, const struct tt_uuid *uuid);
+
 #endif /* defined(__cplusplus) */
 
 #endif

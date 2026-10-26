@@ -2718,8 +2718,10 @@ applier_f(va_list ap)
 			 * yet.
 			 */
 			bool need_name =
+				!cfg_replication_anon &&
 				*cfg_instance_name != 0 &&
 				strcmp(INSTANCE_NAME, cfg_instance_name) != 0;
+
 			if (need_id || need_name)
 				applier_register(applier, was_anon);
 

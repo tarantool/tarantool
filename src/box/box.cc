@@ -2928,7 +2928,8 @@ box_set_instance_name(void)
 	char name[NODE_NAME_SIZE_MAX];
 	if (box_check_instance_name(name) != 0)
 		diag_raise();
-	if (strcmp(cfg_instance_name, name) == 0)
+	if (strcmp(cfg_instance_name, name) == 0 &&
+	    (*name == 0 || strcmp(INSTANCE_NAME, name) == 0))
 		return;
 	/**
 	 * It's possible, that the name is set on master by the manual replace.
@@ -4763,33 +4764,19 @@ box_process_register(struct iostream *io, const struct xrow_header *header)
 	if (tt_uuid_is_equal(&req.instance_uuid, &INSTANCE_UUID))
 		tnt_raise(ClientError, ER_CONNECTION_TO_SELF);
 
-	/*
-	 * We only get register requests from instances which need some actual
-	 * registration - name, id.
-	 */
-	struct replica *replica = replica_by_uuid(&req.instance_uuid);
-	bool need_id = false;
-	bool need_name = false;
-	if (replica == NULL) {
-		need_id = true;
-		need_name = *req.instance_name != 0;
-	} else {
-		need_id = replica->id == REPLICA_ID_NIL;
-		need_name = strcmp(req.instance_name, replica->name) != 0;
-	}
-	if (!need_id && !need_name) {
-		tnt_raise(ClientError, ER_REPLICA_NOT_ANON,
-			  tt_uuid_str(&req.instance_uuid));
-	}
 	if (box_is_anon()) {
 		tnt_raise(ClientError, ER_UNSUPPORTED, "Anonymous replica",
 			  "registration of non-anonymous nodes.");
 	}
 
 	/* See box_process_join() */
-	box_check_writable_xc();
-	struct space *space = space_cache_find_xc(BOX_CLUSTER_ID);
-	access_check_space_xc(space, PRIV_W);
+	struct replica *replica = replica_by_uuid(&req.instance_uuid);
+	if (replica == NULL || replica->id == REPLICA_ID_NIL ||
+	    strcmp(replica->name, req.instance_name) != 0) {
+		box_check_writable_xc();
+		struct space *space = space_cache_find_xc(BOX_CLUSTER_ID);
+		access_check_space_xc(space, PRIV_W);
+	}
 
 	struct vclock start_vclock;
 	box_localize_vclock(&req.vclock, &start_vclock);
@@ -5338,7 +5325,7 @@ check_bootstrap_unanimity(void)
 
 /** Ensure the configured and stored global identifiers (UUID) match. */
 static int
-check_global_ids_integrity(void)
+check_global_ids_integrity(bool allow_missing_name)
 {
 	char cluster_name[NODE_NAME_SIZE_MAX];
 	char replicaset_name[NODE_NAME_SIZE_MAX];
@@ -5370,7 +5357,10 @@ check_global_ids_integrity(void)
 			 tt_uuid_str(&REPLICASET_UUID));
 		return -1;
 	}
-	if (*instance_name != 0 && strcmp(instance_name, INSTANCE_NAME) != 0) {
+	/* An unset name can be registered after recovery. */
+	if (!cfg_replication_anon && *instance_name != 0 &&
+	    (!allow_missing_name || *INSTANCE_NAME != 0) &&
+	    strcmp(instance_name, INSTANCE_NAME) != 0) {
 		diag_set(ClientError, ER_INSTANCE_NAME_MISMATCH,
 			 node_name_str(instance_name),
 			 node_name_str(INSTANCE_NAME));
@@ -5631,7 +5621,7 @@ bootstrap(bool *is_bootstrap_leader)
 			break;
 		}
 		if (bootstrap_from_master(master)) {
-			if (check_global_ids_integrity() != 0)
+			if (check_global_ids_integrity(false) != 0)
 				diag_raise();
 			*is_bootstrap_leader = false;
 			break;
@@ -5865,7 +5855,7 @@ local_recovery(const struct vclock *checkpoint_vclock)
 	if (box_set_replication_synchro_queue_max_size() != 0)
 		diag_raise();
 
-	if (check_global_ids_integrity() != 0)
+	if (check_global_ids_integrity(true) != 0)
 		diag_raise();
 	box_run_on_recovery_state(RECOVERY_STATE_WAL_RECOVERED);
 }
@@ -6040,12 +6030,18 @@ box_cfg_xc(void)
 	assert(current_journal != &bootstrap_journal);
 
 	/*
-	 * Check for correct registration of the instance in _cluster
-	 * The instance won't exist in _cluster space if it is an
-	 * anonymous replica, add it manually.
+	 * The initial checkpoint precedes registration. Retry even if no peer
+	 * has registered us yet, so a failed REGISTER does not require fetching
+	 * the snapshot again. This also lets an evicted replica rejoin.
 	 */
+	if (!cfg_replication_anon && box_is_anon()) {
+		box_register_on_master();
+		if (check_global_ids_integrity(false) != 0)
+			diag_raise();
+	}
 	if (cfg_replication_anon != box_is_anon())
 		panic("'replication_anon' cfg didn't work");
+	/* Anonymous replicas have no _cluster row to create the self object. */
 	struct replica *self = replica_by_uuid(&INSTANCE_UUID);
 	if (!cfg_replication_anon) {
 		if (self == NULL || self->id == REPLICA_ID_NIL) {
