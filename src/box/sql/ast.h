@@ -109,6 +109,8 @@ enum ast_expr_type {
 	AST_EXPR_NONE,
 	/** Member `val`. */
 	AST_EXPR_VAL,
+	/** Member `var`. */
+	AST_EXPR_VAR,
 	/** Member `arg`. */
 	AST_EXPR_ARG,
 	/** Member `list`. */
@@ -286,6 +288,19 @@ struct ast_expr {
 			/** Length of the text. */
 			uint32_t len;
 		} val;
+		/** Text and number of a bound variable. */
+		struct {
+			/** Pointer to the text. */
+			const char *str;
+			/** Length of the text. */
+			uint32_t len;
+			/** Number, see sql_ast_number_vars(). */
+			uint32_t num;
+			/** Base of the number, see `Expr.var_base`. */
+			uint32_t base;
+			/** Link in the list of variables of the statement. */
+			struct stailq_entry link;
+		} var;
 		/** Operands of a binary expression. */
 		struct {
 			/** Left operand. */
@@ -718,6 +733,8 @@ struct sql_ast {
 	enum sql_ast_type type;
 	/** Explain type of parsed statement. */
 	enum ast_explain_type explain;
+	/** Bound variables of the statement in the order of the query text. */
+	struct stailq vars;
 	/** Definition of the statement. */
 	union {
 		/** Name of the savepoint. */
@@ -854,9 +871,12 @@ struct ast_expr *
 ast_expr_new_leaf(struct region *region, uint8_t op, const char *str,
 		  uint32_t len);
 
-/** Create an expression for a bind variable. */
+/**
+ * Create an expression for a bind variable and append it to the list of the
+ * variables of the parsed statement.
+ */
 struct ast_expr *
-ast_expr_new_var(struct region *region, uint8_t op, const char *str,
+ast_expr_new_var(struct sql_parser_context *ctx, uint8_t op, const char *str,
 		 uint32_t len);
 
 /** Create an asterisk expression of the column list of SELECT. */
@@ -1057,3 +1077,13 @@ sql_trigger_from_ast(struct Parse *parser, struct ast_trigger *def);
 /** Create new empty structure of AST. */
 struct sql_ast *
 sql_ast_new(struct region *region);
+
+/**
+ * Number the bound variables of the statement in the order of the query text
+ * and save the numbers in the AST. The largest number and the mapping between
+ * the names and numbers of the variables are saved in the parser.
+ *
+ * Return 0 on success, -1 on error.
+ */
+int
+sql_ast_number_vars(struct Parse *parser, struct sql_ast *ast);

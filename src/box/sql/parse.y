@@ -906,10 +906,10 @@ expr(A) ::= nm(X) DOT nm(Y). {
   A = ast_expr_new_binary(ctx->region, TK_DOT, left, right);
 }
 expr(A) ::= VAR_ANON|VAR_NUM|VAR_NAME(X). {
-  A = ast_expr_new_var(ctx->region, @X, X.z, X.n);
+  A = ast_expr_new_var(ctx, @X, X.z, X.n);
 }
 expr(A) ::= COLON(X) id(Y). {
-  A = ast_expr_new_var(ctx->region, TK_VAR_NAME, X.z, (Y.z - X.z) + Y.n);
+  A = ast_expr_new_var(ctx, TK_VAR_NAME, X.z, (Y.z - X.z) + Y.n);
 }
 expr(A) ::= expr(X) COLLATE id(C). {
   A = ast_expr_new_collate(ctx->region, X, &C);

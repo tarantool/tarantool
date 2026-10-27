@@ -2422,7 +2422,6 @@ sqlPExprAddSelect(struct Expr *expr, struct Select *select);
 struct Expr *
 sql_and_expr_new(struct Expr *left_expr, struct Expr *right_expr);
 
-void sqlExprAssignVarNumber(Parse *, Expr *, u32);
 
 /** Check if the token type denotes a bind variable. */
 static inline bool

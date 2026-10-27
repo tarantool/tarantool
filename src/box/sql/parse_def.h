@@ -34,6 +34,7 @@
 
 #include "box/key_def.h"
 #include "box/sql.h"
+#include "salad/stailq.h"
 
 /**
  * This file contains auxiliary structures and functions which
@@ -183,6 +184,8 @@ struct sql_parser_context {
 	const char *prev_token_end;
 	/** Flag to show if a syntax error happened. */
 	bool is_aborted;
+	/** Bound variables met so far in the order of the query text. */
+	struct stailq vars;
 };
 
 static inline void

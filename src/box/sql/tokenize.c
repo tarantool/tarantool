@@ -1020,13 +1020,18 @@ sql_run_parser(struct region *region, const char *zSql, int seed_token)
 	sqlParserFree(pEngine, free);
 	if (ctx.is_aborted)
 		return NULL;
+	if (ctx.ast != NULL)
+		stailq_concat(&ctx.ast->vars, &ctx.vars);
 	return ctx.ast;
 }
 
 struct sql_ast *
 sql_parse_statement(struct Parse *parser, const char *sql)
 {
-	return sql_run_parser(&parser->region, sql, 0);
+	struct sql_ast *ast = sql_run_parser(&parser->region, sql, 0);
+	if (ast == NULL || sql_ast_number_vars(parser, ast) != 0)
+		return NULL;
+	return ast;
 }
 
 struct Expr *
@@ -1037,15 +1042,13 @@ sql_parse_function(struct Parse *parser, const char *sql)
 	if (ast == NULL)
 		return NULL;
 	assert(ast->type == SQL_AST_FUNCTION);
-	struct Expr *res = expr_from_ast(parser, ast->expr);
-	if (res != NULL && parser->nVar > 0) {
+	if (!stailq_empty(&ast->vars)) {
 		diag_set(ClientError, ER_SQL_PARSER_GENERIC,
 			 "Parameters are not allowed in functions");
 		parser->is_aborted = true;
-		sql_expr_delete(res);
 		return NULL;
 	}
-	return res;
+	return expr_from_ast(parser, ast->expr);
 }
 
 struct Select *
@@ -1056,15 +1059,13 @@ sql_parse_view(struct Parse *parser, const char *sql)
 	if (ast == NULL)
 		return NULL;
 	assert(ast->type == SQL_AST_VIEW);
-	struct Select *res = select_from_ast(parser, ast->select);
-	if (res != NULL && parser->nVar > 0) {
+	if (!stailq_empty(&ast->vars)) {
 		diag_set(ClientError, ER_SQL_PARSER_GENERIC,
 			 "Parameters are not allowed in views");
 		parser->is_aborted = true;
-		sql_select_delete(res);
 		return NULL;
 	}
-	return res;
+	return select_from_ast(parser, ast->select);
 }
 
 struct sql_trigger *
@@ -1075,13 +1076,11 @@ sql_parse_trigger(struct Parse *parser, const char *sql)
 	if (ast == NULL)
 		return NULL;
 	assert(ast->type == SQL_AST_TRIGGER);
-	struct sql_trigger *res = sql_trigger_from_ast(parser, &ast->trigger);
-	if (res != NULL && parser->nVar > 0) {
+	if (!stailq_empty(&ast->vars)) {
 		diag_set(ClientError, ER_SQL_PARSER_GENERIC,
 			 "Parameters are not allowed in triggers");
 		parser->is_aborted = true;
-		sql_trigger_delete(res);
 		return NULL;
 	}
-	return res;
+	return sql_trigger_from_ast(parser, &ast->trigger);
 }
