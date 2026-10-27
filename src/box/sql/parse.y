@@ -490,8 +490,6 @@ selectnowith(A) ::= oneselect(X). {
 }
 
 selectnowith(A) ::= selectnowith(A) multiselect_op(Y) oneselect(Z).  {
-  Z->flags |= SF_Compound;
-  ast_select_last(A)->flags |= SF_Compound;
   ast_select_append(A, Z, Y);
 }
 %type multiselect_op {uint8_t}

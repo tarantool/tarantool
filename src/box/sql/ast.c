@@ -239,7 +239,6 @@ select_from_values_subquery(struct Parse *parser,
 {
 	struct ast_select_core core = *values;
 	core.op = TK_SELECT;
-	core.flags = 0;
 	struct ast_select alone;
 	memset(&alone, 0, sizeof(alone));
 	stailq_create(&alone.parts);
@@ -252,7 +251,7 @@ select_from_values_subquery(struct Parse *parser,
 							subquery, NULL, NULL,
 							false);
 	struct Select *res = sqlSelectNew(parser, NULL, list, NULL, NULL, NULL,
-					  NULL, values->flags, NULL, NULL);
+					  NULL, 0, NULL, NULL);
 	res->op = values->op;
 	return res;
 }
@@ -278,6 +277,7 @@ select_from_ast(struct Parse *parser, struct ast_select *select)
 		return NULL;
 	struct ast_select_core *last = ast_select_last(select);
 	bool is_alone = ast_select_first(select) == last;
+	uint32_t compound = is_alone ? 0 : SF_Compound;
 	struct Select *res = NULL;
 	int count = 0;
 	/*
@@ -293,6 +293,7 @@ select_from_ast(struct Parse *parser, struct ast_select *select)
 				parser, core, core == last ? select : NULL);
 			if (cur == NULL)
 				goto error;
+			cur->selFlags |= compound;
 			res = select_append_part(res, cur);
 			count++;
 			continue;
@@ -302,10 +303,11 @@ select_from_ast(struct Parse *parser, struct ast_select *select)
 				select_from_values_subquery(parser, core);
 			if (cur == NULL)
 				goto error;
+			cur->selFlags |= compound;
 			res = select_append_part(res, cur);
 			count++;
 		} else {
-			uint32_t flags = core->flags | SF_Values;
+			uint32_t flags = core->flags | SF_Values | compound;
 			if (core->rows->len > 1)
 				flags |= SF_Compound;
 			uint8_t op = core->op;
