@@ -96,14 +96,32 @@ src_list_from_ast(struct Parse *parser, struct ast_source_list *list)
 	return res;
 }
 
+struct ast_select_core *
+ast_select_core_new(struct region *region)
+{
+	struct ast_select_core *res =
+		xregion_alloc_object(region, typeof(*res));
+	memset(res, 0, sizeof(*res));
+	res->op = TK_SELECT;
+	return res;
+}
+
 struct ast_select *
-ast_select_new(struct region *region)
+ast_select_new(struct region *region, struct ast_select_core *core)
 {
 	struct ast_select *res = xregion_alloc_object(region, typeof(*res));
 	memset(res, 0, sizeof(*res));
-	rlist_create(&res->link);
-	res->op = TK_SELECT;
+	stailq_create(&res->parts);
+	stailq_add_tail_entry(&res->parts, core, link);
 	return res;
+}
+
+void
+ast_select_append(struct ast_select *select, struct ast_select_core *core,
+		  uint8_t op)
+{
+	core->op = op;
+	stailq_add_tail_entry(&select->parts, core, link);
 }
 
 struct ast_row_list *
@@ -123,27 +141,33 @@ ast_row_list_append(struct region *region, struct ast_row_list *list,
 }
 
 /**
- * Build single `struct Select` object from `struct ast_select` object.
+ * Build single `struct Select` object from a part of a SELECT. The ORDER BY,
+ * LIMIT and OFFSET clauses of @a select are built if it is not NULL.
  *
  * Return NULL on error.
  */
 static struct Select *
-select_from_ast_single(struct Parse *parser, struct ast_select *select)
+select_from_ast_single(struct Parse *parser, struct ast_select_core *core,
+		       struct ast_select *select)
 {
-	struct SrcList *list = src_list_from_ast(parser, select->sources);
-	struct Expr *where = expr_from_ast(parser, select->where);
-	struct Expr *having = expr_from_ast(parser, select->having);
-	struct Expr *limit = expr_from_ast(parser, select->limit);
-	struct Expr *offset = expr_from_ast(parser, select->offset);
-	struct ExprList *columns = expr_list_from_ast(parser, select->columns);
-	struct ExprList *group_by = expr_list_from_ast(parser,
-						       select->group_by);
-	struct ExprList *order_by = expr_list_from_ast(parser,
-						       select->order_by);
+	struct SrcList *list = src_list_from_ast(parser, core->sources);
+	struct Expr *where = expr_from_ast(parser, core->where);
+	struct Expr *having = expr_from_ast(parser, core->having);
+	struct Expr *limit = NULL;
+	struct Expr *offset = NULL;
+	if (select != NULL) {
+		limit = expr_from_ast(parser, select->limit);
+		offset = expr_from_ast(parser, select->offset);
+	}
+	struct ExprList *columns = expr_list_from_ast(parser, core->columns);
+	struct ExprList *group_by = expr_list_from_ast(parser, core->group_by);
+	struct ExprList *order_by = NULL;
+	if (select != NULL)
+		order_by = expr_list_from_ast(parser, select->order_by);
 	struct Select *res = sqlSelectNew(parser, columns, list, where,
 					  group_by, having, order_by,
-					  select->flags, limit, offset);
-	res->op = select->op;
+					  core->flags, limit, offset);
+	res->op = core->op;
 	if (parser->is_aborted) {
 		sql_select_delete(res);
 		return NULL;
@@ -172,17 +196,22 @@ select_from_ast_row(struct Parse *parser, struct ast_row *row, uint8_t op,
 }
 
 /**
- * Return true if VALUES @a values, which is the first part of a compound
- * SELECT if @a is_first is true, is converted to a subquery. The rows of
- * VALUES are merged into the compound SELECT only if VALUES is the first
- * part, and ORDER BY and LIMIT are not supported by the loop coding the
- * rows of VALUES which is the whole SELECT, see multiSelectValues().
+ * Return true if VALUES @a values, which is a part of @a select, is converted
+ * to a subquery. The rows of VALUES are merged into the compound SELECT only
+ * if VALUES is the first part, and ORDER BY and LIMIT are not supported by
+ * the loop coding the rows of VALUES which is the whole SELECT, see
+ * multiSelectValues().
  */
 static bool
-ast_values_is_subquery(const struct ast_select *values, bool is_first)
+ast_values_is_subquery(struct ast_select *select,
+		       struct ast_select_core *values)
 {
-	return values->rows->len > 1 &&
-	       (!is_first || values->order_by != NULL || values->limit != NULL);
+	if (values->rows->len == 1)
+		return false;
+	if (values != ast_select_first(select))
+		return true;
+	return values == ast_select_last(select) &&
+	       (select->order_by != NULL || select->limit != NULL);
 }
 
 /**
@@ -205,16 +234,16 @@ select_set_order_limit(struct Parse *parser, struct Select *res,
  * Return NULL on error.
  */
 static struct Select *
-select_from_values_subquery(struct Parse *parser, struct ast_select *values)
+select_from_values_subquery(struct Parse *parser,
+			    struct ast_select_core *values)
 {
-	struct ast_select alone = *values;
-	rlist_create(&alone.link);
-	alone.op = TK_SELECT;
-	alone.flags = 0;
-	alone.with = NULL;
-	alone.order_by = NULL;
-	alone.limit = NULL;
-	alone.offset = NULL;
+	struct ast_select_core core = *values;
+	core.op = TK_SELECT;
+	core.flags = 0;
+	struct ast_select alone;
+	memset(&alone, 0, sizeof(alone));
+	stailq_create(&alone.parts);
+	stailq_add_tail_entry(&alone.parts, &core, link);
 	struct Select *subquery = select_from_ast(parser, &alone);
 	if (subquery == NULL)
 		return NULL;
@@ -225,11 +254,6 @@ select_from_values_subquery(struct Parse *parser, struct ast_select *values)
 	struct Select *res = sqlSelectNew(parser, NULL, list, NULL, NULL, NULL,
 					  NULL, values->flags, NULL, NULL);
 	res->op = values->op;
-	select_set_order_limit(parser, res, values);
-	if (parser->is_aborted) {
-		sql_select_delete(res);
-		return NULL;
-	}
 	return res;
 }
 
@@ -252,40 +276,41 @@ select_from_ast(struct Parse *parser, struct ast_select *select)
 {
 	if (select == NULL)
 		return NULL;
-	bool is_alone = rlist_empty(&select->link);
+	struct ast_select_core *last = ast_select_last(select);
+	bool is_alone = ast_select_first(select) == last;
 	struct Select *res = NULL;
 	int count = 0;
 	/*
 	 * Convert the compound parts from left to right, so that anonymous bind
 	 * variables ("?") are numbered in the order they appear in the query.
-	 * The first part is the next one after the last one in the ring.
 	 */
-	struct ast_select *part = select;
-	do {
-		part = rlist_next_entry(part, link);
-		if (part->op != TK_SELECT && part->op != TK_ALL)
+	struct ast_select_core *core;
+	stailq_foreach_entry(core, &select->parts, link) {
+		if (core->op != TK_SELECT && core->op != TK_ALL)
 			parser->hasCompound = 1;
-		if (part->rows == NULL) {
-			struct Select *cur =
-				select_from_ast_single(parser, part);
+		if (core->rows == NULL) {
+			struct Select *cur = select_from_ast_single(
+				parser, core, core == last ? select : NULL);
 			if (cur == NULL)
 				goto error;
 			res = select_append_part(res, cur);
 			count++;
-		} else if (ast_values_is_subquery(part, res == NULL)) {
+			continue;
+		}
+		if (ast_values_is_subquery(select, core)) {
 			struct Select *cur =
-				select_from_values_subquery(parser, part);
+				select_from_values_subquery(parser, core);
 			if (cur == NULL)
 				goto error;
 			res = select_append_part(res, cur);
 			count++;
 		} else {
-			uint32_t flags = part->flags | SF_Values;
-			if (part->rows->len > 1)
+			uint32_t flags = core->flags | SF_Values;
+			if (core->rows->len > 1)
 				flags |= SF_Compound;
-			uint8_t op = part->op;
+			uint8_t op = core->op;
 			struct ast_row *row;
-			stailq_foreach_entry(row, &part->rows->head, link) {
+			stailq_foreach_entry(row, &core->rows->head, link) {
 				struct Select *cur =
 					select_from_ast_row(parser, row, op,
 							    flags);
@@ -296,13 +321,15 @@ select_from_ast(struct Parse *parser, struct ast_select *select)
 				count++;
 			}
 			/* Rows are coded by a loop, see multiSelectValues(). */
-			if (is_alone && part->rows->len > 1)
+			if (is_alone && core->rows->len > 1)
 				res->selFlags |= SF_MultiValue;
-			select_set_order_limit(parser, res, part);
+		}
+		if (core == last) {
+			select_set_order_limit(parser, res, select);
 			if (parser->is_aborted)
 				goto error;
 		}
-	} while (part != select);
+	}
 	res->pWith = with_from_ast(parser, select->with);
 	if (parser->is_aborted)
 		goto error;
@@ -410,40 +437,35 @@ ast_expr_list_height(struct ast_expr_list *list)
 static uint32_t
 ast_select_height(struct ast_select *select)
 {
-	uint32_t height = 0;
-	struct ast_select *first = rlist_next_entry(select, link);
-	struct ast_select *part = select;
-	do {
-		uint32_t local_height = ast_expr_list_height(part->columns);
+	uint32_t height = ast_expr_list_height(select->order_by);
+	if (select->limit != NULL && select->limit->height > height)
+		height = select->limit->height;
+	if (select->offset != NULL && select->offset->height > height)
+		height = select->offset->height;
+	struct ast_select_core *core;
+	stailq_foreach_entry(core, &select->parts, link) {
+		uint32_t local_height = ast_expr_list_height(core->columns);
 		if (local_height > height)
 			height = local_height;
 		/* FROM is not counted, see ast_values_is_subquery(). */
-		if (part->rows != NULL &&
-		    !ast_values_is_subquery(part, part == first)) {
+		if (core->rows != NULL &&
+		    !ast_values_is_subquery(select, core)) {
 			struct ast_row *row;
-			stailq_foreach_entry(row, &part->rows->head, link) {
+			stailq_foreach_entry(row, &core->rows->head, link) {
 				local_height =
 					ast_expr_list_height(row->values);
 				if (local_height > height)
 					height = local_height;
 			}
 		}
-		local_height = ast_expr_list_height(part->group_by);
+		local_height = ast_expr_list_height(core->group_by);
 		if (local_height > height)
 			height = local_height;
-		local_height = ast_expr_list_height(part->order_by);
-		if (local_height > height)
-			height = local_height;
-		if (part->where != NULL && part->where->height > height)
-			height = part->where->height;
-		if (part->having != NULL && part->having->height > height)
-			height = part->having->height;
-		if (part->limit != NULL && part->limit->height > height)
-			height = part->limit->height;
-		if (part->offset != NULL && part->offset->height > height)
-			height = part->offset->height;
-		part = rlist_next_entry(part, link);
-	} while (part != select);
+		if (core->where != NULL && core->where->height > height)
+			height = core->where->height;
+		if (core->having != NULL && core->having->height > height)
+			height = core->having->height;
+	}
 	return height;
 }
 

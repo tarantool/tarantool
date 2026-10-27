@@ -460,7 +460,7 @@ cmd(A) ::= select(X). {
 %type select_ordered {struct ast_select *}
 %type select_core {struct ast_select *}
 %type selectnowith {struct ast_select *}
-%type oneselect {struct ast_select *}
+%type oneselect {struct ast_select_core *}
 
 select(A) ::= select_ordered(A).
 select(A) ::= select_ordered(A) LIMIT expr(X). {
@@ -485,14 +485,14 @@ select_core(A) ::= with(W) selectnowith(X). {
   A->with = W;
 }
 
-selectnowith(A) ::= oneselect(A).
+selectnowith(A) ::= oneselect(X). {
+  A = ast_select_new(ctx->region, X);
+}
 
-selectnowith(A) ::= selectnowith(X) multiselect_op(Y) oneselect(Z).  {
-  A = Z;
-  A->op = Y;
-  A->flags |= SF_Compound;
-  X->flags |= SF_Compound;
-  rlist_add(&X->link, &A->link);
+selectnowith(A) ::= selectnowith(A) multiselect_op(Y) oneselect(Z).  {
+  Z->flags |= SF_Compound;
+  ast_select_last(A)->flags |= SF_Compound;
+  ast_select_append(A, Z, Y);
 }
 %type multiselect_op {uint8_t}
 multiselect_op(A) ::= UNION(OP).             {A = @OP; /*A-overwrites-OP*/}
@@ -501,7 +501,7 @@ multiselect_op(A) ::= EXCEPT|INTERSECT(OP).  {A = @OP; /*A-overwrites-OP*/}
 
 oneselect(A) ::= SELECT distinct(D) select_list(W) from(X) where_opt(Y)
                  groupby_opt(P) having_opt(Q). {
-  A = ast_select_new(ctx->region);
+  A = ast_select_core_new(ctx->region);
   A->columns = W;
   A->sources = X;
   A->where = Y;
@@ -511,9 +511,9 @@ oneselect(A) ::= SELECT distinct(D) select_list(W) from(X) where_opt(Y)
 }
 oneselect(A) ::= values(A).
 
-%type values {struct ast_select *}
+%type values {struct ast_select_core *}
 values(A) ::= VALUES LP nexprlist(X) RP. {
-  A = ast_select_new(ctx->region);
+  A = ast_select_core_new(ctx->region);
   A->rows = ast_row_list_append(ctx->region, NULL, X);
 }
 values(A) ::= values(A) COMMA LP exprlist(Y) RP. {
@@ -616,12 +616,12 @@ source_list(A) ::= LP source_list(F) RP as(Z). {
     new->select = old->select;
     A = ast_source_list_append(ctx->region, NULL, new);
   } else {
-    struct ast_select *subquery = ast_select_new(ctx->region);
-    subquery->sources = F;
-    subquery->flags = SF_NestedFrom;
+    struct ast_select_core *core = ast_select_core_new(ctx->region);
+    core->sources = F;
+    core->flags = SF_NestedFrom;
     struct ast_source *src = ast_source_new(ctx->region);
     src->alias = Z;
-    src->select = subquery;
+    src->select = ast_select_new(ctx->region, core);
     A = ast_source_list_append(ctx->region, NULL, src);
   }
 }
@@ -645,12 +645,12 @@ source_list(A) ::= source_list(X) joinop(Y) LP source_list(F) RP as(Z) on_opt(N)
     new->join_using = U;
     A = ast_source_list_append(ctx->region, X, new);
   } else {
-    struct ast_select *subquery = ast_select_new(ctx->region);
-    subquery->sources = F;
-    subquery->flags = SF_NestedFrom;
+    struct ast_select_core *core = ast_select_core_new(ctx->region);
+    core->sources = F;
+    core->flags = SF_NestedFrom;
     struct ast_source *src = ast_source_new(ctx->region);
     src->alias = Z;
-    src->select = subquery;
+    src->select = ast_select_new(ctx->region, core);
     src->join_type = Y;
     src->join_on = N;
     src->join_using = U;
@@ -1080,15 +1080,17 @@ expr(A) ::= expr(X) NOT IN LP select(Y) RP. {
 expr(A) ::= expr(X) IN nm(Y). {
   struct ast_source *src = ast_source_new(ctx->region);
   src->name = Y;
-  struct ast_select *select = ast_select_new(ctx->region);
-  select->sources = ast_source_list_append(ctx->region, NULL, src);
+  struct ast_select_core *core = ast_select_core_new(ctx->region);
+  core->sources = ast_source_list_append(ctx->region, NULL, src);
+  struct ast_select *select = ast_select_new(ctx->region, core);
   A = ast_expr_new_in(ctx->region, X, NULL, select);
 }
 expr(A) ::= expr(X) NOT IN nm(Y). {
   struct ast_source *src = ast_source_new(ctx->region);
   src->name = Y;
-  struct ast_select *select = ast_select_new(ctx->region);
-  select->sources = ast_source_list_append(ctx->region, NULL, src);
+  struct ast_select_core *core = ast_select_core_new(ctx->region);
+  core->sources = ast_source_list_append(ctx->region, NULL, src);
+  struct ast_select *select = ast_select_new(ctx->region, core);
   struct ast_expr *in = ast_expr_new_in(ctx->region, X, NULL, select);
   A = ast_expr_new_unary(ctx->region, TK_NOT, in);
 }

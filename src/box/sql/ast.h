@@ -9,7 +9,6 @@
 
 #include "parse_def.h"
 #include "salad/stailq.h"
-#include "small/rlist.h"
 
 /** Type of parsed statement. */
 enum sql_ast_type {
@@ -204,34 +203,40 @@ struct ast_row_list {
 	uint32_t len;
 };
 
-/** Structure that describes SELECT. */
-struct ast_select {
-	/** Link to other SELECTs. */
-	struct rlist link;
-	/** The FROM clause of the SELECT. */
+/** Part of a SELECT, which may be compound: a simple SELECT or VALUES. */
+struct ast_select_core {
+	/** Link to the next part of the SELECT. */
+	struct stailq_entry link;
+	/** The FROM clause of the part. */
 	struct ast_source_list *sources;
-	/** Resulting expressions of the SELECT. */
+	/** Resulting expressions of the part. */
 	struct ast_expr_list *columns;
-	/** Rows of the SELECT if it is VALUES, NULL otherwise. */
+	/** Rows of the part if it is VALUES, NULL otherwise. */
 	struct ast_row_list *rows;
-	/** GROUP BY clause of the SELECT. */
+	/** GROUP BY clause of the part. */
 	struct ast_expr_list *group_by;
+	/** WHERE clause of the part. */
+	struct ast_expr *where;
+	/** HAVING clause of the part. */
+	struct ast_expr *having;
+	/** Flags of the part. */
+	uint32_t flags;
+	/** Operator joining the part with the previous one. */
+	uint8_t op;
+};
+
+/** Structure that describes SELECT, which may be compound. */
+struct ast_select {
+	/** Parts of the SELECT, from left to right. */
+	struct stailq parts;
 	/** ORDER BY clause of the SELECT. */
 	struct ast_expr_list *order_by;
-	/** WHERE clause of the SELECT. */
-	struct ast_expr *where;
-	/** HAVING clause of the SELECT. */
-	struct ast_expr *having;
 	/** LIMIT clause of the SELECT. */
 	struct ast_expr *limit;
 	/** OFFSET clause of the SELECT. */
 	struct ast_expr *offset;
 	/** WITH clause of the SELECT. */
 	struct ast_with_list *with;
-	/** Flags of the SELECT. */
-	uint32_t flags;
-	/** Link type between linked SELECTs. */
-	uint8_t op;
 };
 
 /** List of WITH clauses received from parser. */
@@ -788,9 +793,32 @@ ast_source_list_append(struct region *region, struct ast_source_list *list,
 struct SrcList *
 src_list_from_ast(struct Parse *parser, struct ast_source_list *list);
 
-/** Create new empty SELECT structure. */
+/** Create new empty part of a SELECT. */
+struct ast_select_core *
+ast_select_core_new(struct region *region);
+
+/** Create new SELECT consisting of the given part. */
 struct ast_select *
-ast_select_new(struct region *region);
+ast_select_new(struct region *region, struct ast_select_core *core);
+
+/** Return the first part of the SELECT. */
+static inline struct ast_select_core *
+ast_select_first(struct ast_select *select)
+{
+	return stailq_first_entry(&select->parts, struct ast_select_core, link);
+}
+
+/** Return the last part of the SELECT. */
+static inline struct ast_select_core *
+ast_select_last(struct ast_select *select)
+{
+	return stailq_last_entry(&select->parts, struct ast_select_core, link);
+}
+
+/** Append the part to the SELECT, joining it with the given operator. */
+void
+ast_select_append(struct ast_select *select, struct ast_select_core *core,
+		  uint8_t op);
 
 /** Append a row to the list of rows of VALUES, creating the list if needed. */
 struct ast_row_list *
