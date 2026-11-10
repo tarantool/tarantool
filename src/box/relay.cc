@@ -348,6 +348,11 @@ relay_start(struct relay *relay, struct iostream *io, uint64_t sync,
 	relay->last_heartbeat_time = relay->last_row_time;
 	/* Never send rows for REPLICA_ID_NIL to anyone */
 	relay->id_filter = 1 << REPLICA_ID_NIL;
+	/*
+	 * Nothing is received on this connection yet. There might be remaining
+	 * data left from a previous connection.
+	 */
+	memset(&relay->last_recv_ack, 0, sizeof(relay->last_recv_ack));
 	memset(&relay->status_msg, 0, sizeof(relay->status_msg));
 	/* Store the local address the remote connected to. */
 	strlcpy(relay->listen_addr_str, sio_getsockname_str(io->fd),
@@ -688,12 +693,18 @@ tx_status_update(struct cmsg *msg)
 	 */
 	raft_process_term(box_raft(), status->term, ack.source);
 	/*
+	 * Until the registered peer sends its current term, the instance can't
+	 * trust the acked vclock. It might be from a newer term, potentially.
+	 * This is possible, for example, if the vclock is received from
+	 * SUBSCRIBE - it has a vclock but no term. Can't be used as an ack
+	 * then.
+	 *
 	 * A replica can declare itself anon, but master might assign it an ID.
 	 * Or replica might be having an ID, but the master can remove it. A
 	 * true proper replica must declare itself not anon, and not be expelled
 	 * by the master.
 	 */
-	if (!anon && ack.source != REPLICA_ID_NIL)
+	if (!anon && ack.source != REPLICA_ID_NIL && status->term != 0)
 		trigger_run(&replicaset.on_ack, &ack);
 	trigger_run(&replicaset.on_ack_all, &ack);
 
