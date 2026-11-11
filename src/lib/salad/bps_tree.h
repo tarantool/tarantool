@@ -312,6 +312,12 @@
 #endif
 
 /**
+ * A switch to make the tree introduce the time series optimization.
+ *
+ * #define BPS_TIME_SERIES_OPTIMIZED
+ */
+
+/**
  * A switch that enables collection of executions of different
  * branches of code. Used only for debug purposes, I hope you
  * will not use it. Nevertheless, to turn it on,
@@ -463,6 +469,9 @@ typedef int64_t bps_tree_block_card_t;
 #define bps_tree_max_sizes _bps_tree(max_sizes)
 #define BPS_TREE_MAX_COUNT_IN_LEAF _BPS_TREE(MAX_COUNT_IN_LEAF)
 #define BPS_TREE_MAX_COUNT_IN_INNER _BPS_TREE(MAX_COUNT_IN_INNER)
+#define BPS_TREE_MIN_COUNT_IN_LEAF _BPS_TREE(MIN_COUNT_IN_LEAF)
+#define BPS_TREE_MIN_COUNT_IN_INNER _BPS_TREE(MIN_COUNT_IN_INNER)
+#define BPS_TREE_MAX_FREE_LEAF _BPS_TREE(MAX_FREE_LEAF)
 #define BPS_TREE_MAX_DEPTH _BPS_TREE(MAX_DEPTH)
 #define bps_block_info _bps(block_info)
 #define bps_block_type _bps(block_type)
@@ -580,8 +589,12 @@ typedef int64_t bps_tree_block_card_t;
 #ifdef BPS_TREE_DEBUG_BRANCH_VISIT
 #define BPS_TREE_BRANCH_TRACE(tree, type, branch_bit) \
 	(tree)->debug_##type##_branches_mask |= (branch_bit)
+#define BPS_TREE_ZERO_MOVE_TRACE(tree) \
+	((tree)->debug_zero_move_count++)
 #else
 #define BPS_TREE_BRANCH_TRACE(tree, type, branch_bit) \
+	((void)0)
+#define BPS_TREE_ZERO_MOVE_TRACE(tree) \
 	((void)0)
 #endif
 
@@ -620,6 +633,8 @@ struct bps_tree_common {
 	uint32_t debug_insert_inner_branches_max_mask;
 	uint32_t debug_delete_leaf_branches_max_mask;
 	uint32_t debug_delete_inner_branches_max_mask;
+	/* Number of moves of zero elements */
+	uint32_t debug_zero_move_count;
 #endif
 };
 
@@ -1388,6 +1403,10 @@ enum bps_tree_max_sizes {
 		   + sizeof(bps_tree_block_card_t)
 #endif
 		),
+	BPS_TREE_MIN_COUNT_IN_LEAF = (BPS_TREE_MAX_COUNT_IN_LEAF * 2 / 3),
+	BPS_TREE_MIN_COUNT_IN_INNER = (BPS_TREE_MAX_COUNT_IN_INNER * 2 / 3),
+	BPS_TREE_MAX_FREE_LEAF = BPS_TREE_MAX_COUNT_IN_LEAF -
+				 BPS_TREE_MIN_COUNT_IN_LEAF,
 	BPS_TREE_MAX_DEPTH = 16
 };
 
@@ -1573,9 +1592,15 @@ bps_tree_create(struct bps_tree *t, bps_tree_arg_t arg,
 	tree->debug_delete_inner_branches_mask = 0;
 	/* Possible masks of different branches visits */
 	tree->debug_insert_leaf_branches_max_mask = (1 << 0xE) - 1;
+#ifdef BPS_TIME_SERIES_OPTIMIZED
+	/* The optimization adds one insert leaf branch. */
+	tree->debug_insert_leaf_branches_max_mask |= 1 << 0xE;
+#endif
 	tree->debug_insert_inner_branches_max_mask = (1 << 0xE) - 1;
 	tree->debug_delete_leaf_branches_max_mask = (1 << 0x11) - 1;
 	tree->debug_delete_inner_branches_max_mask = (1 << 0x11) - 1;
+	/* Number of moves of zero elements */
+	tree->debug_zero_move_count = 0;
 #endif
 }
 
@@ -3656,7 +3681,10 @@ bps_tree_insert_into_leaf(struct bps_tree_common *tree,
 			  struct bps_leaf_path_elem *leaf_path_elem,
 			  bps_tree_elem_t new_elem)
 {
-	/* The block is touched in the bps_tree_collect_path.  */
+	/* The block is touched in the bps_tree_collect_path.  Or it is newly
+	 * created, and then the path element's `block' is already initialized
+	 * (see BPS_TIME_SERIES_OPTIMIZED).
+	 */
 	struct bps_leaf *leaf = leaf_path_elem->block;
 	bps_tree_pos_t pos = leaf_path_elem->insertion_point;
 
@@ -3789,6 +3817,11 @@ bps_tree_move_elems_to_right_leaf(struct bps_tree_common *tree,
 				  struct bps_leaf_path_elem *b_leaf_path_elem,
 				  bps_tree_pos_t num)
 {
+	if (num == 0) {
+		BPS_TREE_ZERO_MOVE_TRACE(tree);
+		return;
+	}
+
 	/* exclusive behaviuor for debug checks */
 	if (tree->root_id != (bps_tree_block_id_t) -1) {
 		bps_tree_touch_leaf(tree, a_leaf_path_elem);
@@ -3798,7 +3831,6 @@ bps_tree_move_elems_to_right_leaf(struct bps_tree_common *tree,
 	struct bps_leaf *b = b_leaf_path_elem->block;
 	bool move_all = a->header.size == num;
 
-	assert(num > 0);
 	assert(a->header.size >= num);
 	assert(b->header.size + num <= BPS_TREE_MAX_COUNT_IN_LEAF);
 
@@ -3874,6 +3906,11 @@ bps_tree_move_elems_to_left_leaf(struct bps_tree_common *tree,
 				 struct bps_leaf_path_elem *b_leaf_path_elem,
 				 bps_tree_pos_t num)
 {
+	if (num == 0) {
+		BPS_TREE_ZERO_MOVE_TRACE(tree);
+		return;
+	}
+
 	/* exclusive behaviuor for debug checks */
 	if (tree->root_id != (bps_tree_block_id_t) -1) {
 		bps_tree_touch_leaf(tree, a_leaf_path_elem);
@@ -3882,7 +3919,6 @@ bps_tree_move_elems_to_left_leaf(struct bps_tree_common *tree,
 	struct bps_leaf *a = a_leaf_path_elem->block;
 	struct bps_leaf *b = b_leaf_path_elem->block;
 
-	assert(num > 0);
 	assert(b->header.size >= num);
 	assert(a->header.size + num <= BPS_TREE_MAX_COUNT_IN_LEAF);
 
@@ -4410,7 +4446,15 @@ bps_tree_inner_free_size(struct bps_inner *inner)
 static inline bps_tree_pos_t
 bps_tree_leaf_overmin_size(struct bps_leaf *leaf)
 {
-	return leaf->header.size - BPS_TREE_MAX_COUNT_IN_LEAF * 2 / 3;
+	/*
+	 * A leaf at or below the minimum has nothing to share with a neighbor.
+	 * The last leaf may stay underfilled (see BPS_TIME_SERIES_OPTIMIZED),
+	 * and the fullness check is off for the children of a two-child inner
+	 * block.
+	 */
+	if (leaf->header.size <= BPS_TREE_MIN_COUNT_IN_LEAF)
+		return 0;
+	return leaf->header.size - BPS_TREE_MIN_COUNT_IN_LEAF;
 }
 /**
  * @brieaf Difference between current size of the inner and minumum allowed
@@ -4419,7 +4463,7 @@ bps_tree_leaf_overmin_size(struct bps_leaf *leaf)
 static inline bps_tree_pos_t
 bps_tree_inner_overmin_size(struct bps_inner *inner)
 {
-	return inner->header.size - BPS_TREE_MAX_COUNT_IN_INNER * 2 / 3;
+	return inner->header.size - BPS_TREE_MIN_COUNT_IN_INNER;
 }
 
 /**
@@ -4669,6 +4713,11 @@ bps_tree_process_insert_leaf(struct bps_tree_common *tree,
 		} else if (bps_tree_leaf_free_size(right_ext.block) > 0) {
 			bps_tree_pos_t move_count = 1 +
 				bps_tree_leaf_free_size(right_ext.block) / 2;
+#ifdef BPS_TIME_SERIES_OPTIMIZED
+			/* The right leaf may be the last and underfilled. */
+			move_count =
+				MIN(move_count, 1 + BPS_TREE_MAX_FREE_LEAF);
+#endif
 			inserted_ext =
 				bps_tree_insert_and_move_elems_to_right_leaf(tree,
 					leaf_path_elem, &right_ext,
@@ -4714,6 +4763,11 @@ bps_tree_process_insert_leaf(struct bps_tree_common *tree,
 		if (bps_tree_leaf_free_size(right_ext.block) > 0) {
 			bps_tree_pos_t move_count = 1 +
 				bps_tree_leaf_free_size(right_ext.block) / 2;
+#ifdef BPS_TIME_SERIES_OPTIMIZED
+			/* The right leaf may be the last and underfilled. */
+			move_count =
+				MIN(move_count, 1 + BPS_TREE_MAX_FREE_LEAF);
+#endif
 			inserted_ext =
 				bps_tree_insert_and_move_elems_to_right_leaf(tree,
 					leaf_path_elem, &right_ext,
@@ -4730,6 +4784,12 @@ bps_tree_process_insert_leaf(struct bps_tree_common *tree,
 			bps_tree_pos_t move_count = 1 + (2 *
 				bps_tree_leaf_free_size(right_right_ext.block)
 				- 1) / 3;
+#ifdef BPS_TIME_SERIES_OPTIMIZED
+			/* The right-right leaf may be underfilled. */
+			move_count = MIN(move_count,
+					 (bps_tree_pos_t)
+					 BPS_TREE_MAX_FREE_LEAF);
+#endif
 			bps_tree_move_elems_to_right_leaf(tree, &right_ext,
 					&right_right_ext, move_count);
 			move_count = 1 + move_count / 2;
@@ -4818,6 +4878,25 @@ bps_tree_process_insert_leaf(struct bps_tree_common *tree,
 				&new_path_elem, &right_ext, mc3);
 
 		BPS_TREE_BRANCH_TRACE(tree, insert_leaf, 1 << 0x7);
+#ifdef BPS_TIME_SERIES_OPTIMIZED
+	} else if (has_left_ext && has_left_left_ext &&
+		 leaf_path_elem->insertion_point ==
+		 BPS_TREE_MAX_COUNT_IN_LEAF) {
+		/*
+		 * The block has MAX elems and +1 elem is inserted at the end,
+		 * there is no right block, and the two left blocks have MAX
+		 * elems each. The tree is filled from the end, so rather than
+		 * redistributing elements over the three blocks, insert the new
+		 * element into the new block and leave it underfilled. The
+		 * block is the last one, so this is allowed: the next elements
+		 * will go into it until it is filled.
+		 */
+		new_path_elem.insertion_point = 0;
+		new_path_elem.max_elem_path = NULL;
+		bps_tree_insert_into_leaf(tree, &new_path_elem, new_elem);
+		inserted_ext = &new_path_elem;
+		BPS_TREE_BRANCH_TRACE(tree, insert_leaf, 1 << 0xE);
+#endif
 	} else if (has_left_ext && has_left_left_ext) {
 		/*
 		 * The block has MAX elems and +1 elem is inserted,
@@ -5402,8 +5481,7 @@ bps_tree_process_delete_leaf(struct bps_tree_common *tree,
 
 	bps_tree_delete_from_leaf(tree, leaf_path_elem);
 
-	if (leaf_path_elem->block->header.size >=
-	    BPS_TREE_MAX_COUNT_IN_LEAF * 2 / 3) {
+	if (leaf_path_elem->block->header.size >= BPS_TREE_MIN_COUNT_IN_LEAF) {
 		BPS_TREE_BRANCH_TRACE(tree, delete_leaf, 1 << 0x0);
 		return;
 	}
@@ -5600,7 +5678,7 @@ bps_tree_process_delete_inner(struct bps_tree_common *tree,
 	bps_tree_delete_from_inner(tree, inner_path_elem);
 
 	if (inner_path_elem->block->header.size >=
-	    BPS_TREE_MAX_COUNT_IN_INNER * 2 / 3) {
+	    BPS_TREE_MIN_COUNT_IN_INNER) {
 		BPS_TREE_BRANCH_TRACE(tree, delete_inner, 1 << 0x0);
 		return;
 	}
@@ -6029,8 +6107,12 @@ bps_tree_debug_check_block(const struct bps_tree_common *tree,
 	if (block->type == BPS_TREE_BT_LEAF) {
 		struct bps_leaf *leaf = (struct bps_leaf *)(block);
 		int result = 0;
+#ifdef BPS_TIME_SERIES_OPTIMIZED
+		check_fullness = check_fullness &&
+				 leaf->next_id != (bps_tree_block_id_t)(-1);
+#endif
 		if (check_fullness)
-			if (block->size < BPS_TREE_MAX_COUNT_IN_LEAF * 2 / 3)
+			if (block->size < BPS_TREE_MIN_COUNT_IN_LEAF)
 				result |= 0x1000000;
 		*calc_count += block->size;
 		if (id != *expected_this_id)
@@ -6055,7 +6137,7 @@ bps_tree_debug_check_block(const struct bps_tree_common *tree,
 		struct bps_inner *inner = (struct bps_inner *)(block);
 		int result = 0;
 		if (check_fullness)
-			if (block->size < BPS_TREE_MAX_COUNT_IN_INNER * 2 / 3)
+			if (block->size < BPS_TREE_MIN_COUNT_IN_INNER)
 				result |= 0x2000000;
 		if (block->size < 2)
 			result |= 0x1000;
@@ -7608,6 +7690,7 @@ bps_tree_debug_check_internal_functions(bool assertme)
 #undef BPS_TREE_DATAMOVE_CHILD_CARDS
 #undef BPS_TREE_DATAMOVE_INNER
 #undef BPS_TREE_BRANCH_TRACE
+#undef BPS_TREE_ZERO_MOVE_TRACE
 #undef BPS_BLOCK_INFO
 #undef BPS_TREE_CARD_UP_LEAF
 #undef BPS_TREE_CARD_UP_INNER
@@ -7705,6 +7788,9 @@ bps_tree_debug_check_internal_functions(bool assertme)
 #undef bps_tree_max_sizes
 #undef BPS_TREE_MAX_COUNT_IN_LEAF
 #undef BPS_TREE_MAX_COUNT_IN_INNER
+#undef BPS_TREE_MIN_COUNT_IN_LEAF
+#undef BPS_TREE_MIN_COUNT_IN_INNER
+#undef BPS_TREE_MAX_FREE_LEAF
 #undef BPS_TREE_MAX_DEPTH
 #undef bps_block_info
 #undef bps_block_type

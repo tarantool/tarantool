@@ -14,6 +14,13 @@
 /* Select the tree flavor to test. */
 #if defined(TEST_DEFAULT)
 # define SMALL_BLOCK_SIZE 128
+#elif defined(TEST_TIME_SERIES_OPTIMIZED)
+# define BPS_TIME_SERIES_OPTIMIZED
+# define SMALL_BLOCK_SIZE 128
+#elif defined(TEST_TIME_SERIES_OPTIMIZED_INNER_CARD)
+# define BPS_TIME_SERIES_OPTIMIZED
+# define BPS_INNER_CARD
+# define SMALL_BLOCK_SIZE 128
 #elif defined(TEST_INNER_CARD)
 # define BPS_INNER_CARD
 # define SMALL_BLOCK_SIZE 128
@@ -28,7 +35,7 @@
  */
 # define SMALL_BLOCK_SIZE 256
 #else
-# error "Please define TEST_DEFAULT, TEST_INNER_CARD or TEST_INNER_CHILD_CARDS."
+# error "Please define a TEST_* tree flavor."
 #endif
 
 SPTREE_DEF(test, realloc, qsort_arg);
@@ -709,7 +716,11 @@ printing_test()
 static void
 white_box_test()
 {
+#ifdef BPS_TIME_SERIES_OPTIMIZED
+	plan(9);
+#else
 	plan(8);
+#endif
 	header();
 
 	test tree;
@@ -757,9 +768,85 @@ white_box_test()
 
 	test_destroy(&tree);
 
+#ifdef BPS_TIME_SERIES_OPTIMIZED
+	/*
+	 * The last leaf holds the single largest element. Deleting the smallest
+	 * keys leaves the left leaves at the minimum size, so deleting the
+	 * element of the last leaf rebalances with zero moves.
+	 */
+	test_create(&tree, 0, &allocator, NULL);
+	for (type_t i = 0; i < count_in_leaf * 3 + 1; i++)
+		test_insert(&tree, i, 0, 0);
+	uint32_t zero_moves = tree.common.debug_zero_move_count;
+	for (type_t i = 0; i <= count_in_leaf; i++)
+		test_delete(&tree, i, NULL);
+	test_delete(&tree, count_in_leaf * 3, NULL);
+	debug_check(&tree);
+	ok(tree.common.debug_zero_move_count > zero_moves,
+	   "zero sized rebalance");
+	test_destroy(&tree);
+#endif
+
 	footer();
 	check_plan();
 }
+
+#ifdef BPS_TIME_SERIES_OPTIMIZED
+/*
+ * A move to a right-right leaf is capped so that the donor keeps at least
+ * BPS_TREE_MIN_COUNT_IN_LEAF elements.
+ */
+static void
+time_series_cap_test()
+{
+	plan(2);
+	header();
+
+	test tree;
+	const int count_in_leaf = BPS_TREE_test_MAX_COUNT_IN_LEAF;
+	int sizes[16];
+	int leaf_count = 0;
+	struct bpstest_leaf *leaf;
+
+	test_create(&tree, 0, &allocator, NULL);
+	for (type_t i = 0; i < count_in_leaf * 3 + 1; i++)
+		test_insert(&tree, i, 0, 0);
+
+	/* Merge the left leaves away until only three are left. */
+	type_t key = 0;
+	while (tree.common.leaf_count > 3)
+		test_delete(&tree, key++, NULL);
+	is(tree.common.leaf_count, 3, "three leaves left");
+
+	/*
+	 * Insert three keys below the smallest key into the first leaf: the
+	 * move to the right-right, underfilled leaf is capped.
+	 */
+	for (type_t i = 1; i <= 3; i++)
+		test_insert(&tree, -i, 0, 0);
+	debug_check(&tree);
+	leaf = (struct bpstest_leaf *)
+		bps_tree_test_restore_block(&tree.common,
+					    tree.common.first_id);
+	while (leaf != NULL) {
+		assert(leaf_count < (int)lengthof(sizes));
+		sizes[leaf_count++] = leaf->header.size;
+		if (leaf->next_id == (bps_tree_block_id_t)(-1))
+			break;
+		leaf = (struct bpstest_leaf *)bps_tree_test_restore_block(
+			&tree.common, leaf->next_id);
+	}
+	fail_unless(leaf_count == 3);
+	is(sizes[2], 1 + BPS_TREE_test_MAX_FREE_LEAF,
+	   "move to the right-right leaf is capped");
+
+	test_destroy(&tree);
+
+	footer();
+	check_plan();
+}
+
+#endif
 
 static void
 approximate_count()
@@ -1163,7 +1250,11 @@ gh_11979_head_view_changes_test()
 int
 main(void)
 {
+#ifdef BPS_TIME_SERIES_OPTIMIZED
+	plan(17);
+#else
 	plan(16);
+#endif
 	header();
 
 	matras_allocator_create(&allocator, test_TREE_EXTENT_SIZE,
@@ -1176,6 +1267,9 @@ main(void)
 	loading_test();
 	printing_test();
 	white_box_test();
+#ifdef BPS_TIME_SERIES_OPTIMIZED
+	time_series_cap_test();
+#endif
 	approximate_count();
 	ok(extents_count == allocator.num_reserved_extents, "leak check");
 	insert_get_iterator();
