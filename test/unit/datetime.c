@@ -1,6 +1,7 @@
 #include "dt.h"
 #include <assert.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
@@ -18,6 +19,15 @@
 #include "unit.h"
 
 #define TAP_TEST_LOCATION() note("%s [%zu]", __func__, index + 1)
+
+/** Minimum supported date - -5879610-06-22. */
+#define MIN_DATE_YEAR -5879610
+#define MIN_DATE_MONTH 6
+#define MIN_DATE_DAY 22
+/** Maximum supported date - 5879611-07-11. */
+#define MAX_DATE_YEAR 5879611
+#define MAX_DATE_MONTH 7
+#define MAX_DATE_DAY 11
 
 #define TZOFFSET_H_MIN (TZOFFSET_MIN / 60)
 #define TZOFFSET_H_MAX (TZOFFSET_MAX / 60)
@@ -751,6 +761,76 @@ interval_from_map_test(void)
 	check_plan();
 }
 
+/** Encode {year = y, month = m, day = d} and pass it to datetime_from_map(). */
+static int
+datetime_from_ymd_map(struct datetime *dt, int y, int m, int d)
+{
+	char buffer[128];
+	int rc = mp_format(buffer, sizeof(buffer), "{%s%d%s%d%s%d}",
+			   "year", y, "month", m, "day", d);
+	fail_if(rc >= (int)sizeof(buffer));
+	return datetime_from_map(dt, buffer);
+}
+
+static void
+datetime_from_map_overflow_test(void)
+{
+	plan(16);
+	header();
+
+	struct datetime dt;
+	char buffer[128];
+	int rc = mp_format(buffer, sizeof(buffer), "{%s%d}", "year",
+			   MIN_DATE_YEAR + 1);
+	fail_if(rc >= (int)sizeof(buffer));
+	rc = datetime_from_map(&dt, buffer);
+	is(rc, 0, "min full year");
+	is(dt.epoch, -185604706195200, "min full year epoch");
+
+	rc = datetime_from_ymd_map(&dt, MIN_DATE_YEAR, MIN_DATE_MONTH,
+				   MIN_DATE_DAY);
+	is(rc, 0, "min date");
+	is(dt.epoch, MIN_EPOCH_SECS_VALUE, "min date epoch");
+
+	rc = datetime_from_ymd_map(&dt, MAX_DATE_YEAR, MAX_DATE_MONTH,
+				   MAX_DATE_DAY);
+	is(rc, 0, "max date");
+	is(dt.epoch, MAX_EPOCH_SECS_VALUE, "max date epoch");
+
+	is(datetime_from_ymd_map(&dt, MIN_DATE_YEAR, MIN_DATE_MONTH,
+				 MIN_DATE_DAY - 1), -1, "day before min date");
+	is(datetime_from_ymd_map(&dt, MAX_DATE_YEAR, MAX_DATE_MONTH,
+				 MAX_DATE_DAY + 1), -1, "day after max date");
+	is(datetime_from_ymd_map(&dt, MIN_DATE_YEAR, 1, 1), -1,
+	   "start of min year");
+	is(datetime_from_ymd_map(&dt, MAX_DATE_YEAR, 12, 31), -1,
+	   "end of max year");
+
+	/* Month and day default to 1. */
+	rc = mp_format(buffer, sizeof(buffer), "{%s%d}", "year", MIN_DATE_YEAR);
+	fail_if(rc >= (int)sizeof(buffer));
+	is(datetime_from_map(&dt, buffer), -1, "min year only");
+	rc = mp_format(buffer, sizeof(buffer), "{%s%d}", "year", MAX_DATE_YEAR);
+	fail_if(rc >= (int)sizeof(buffer));
+	is(datetime_from_map(&dt, buffer), 0, "max year only");
+
+	/* Month and day must be range-checked before conversion to int. */
+	const double huge[] = {INFINITY, 1099511627776.0 /* 2^40 */};
+	for (size_t i = 0; i < lengthof(huge); i++) {
+		rc = mp_format(buffer, sizeof(buffer), "{%s%d%s%lf}",
+			       "year", 2000, "month", huge[i]);
+		fail_if(rc >= (int)sizeof(buffer));
+		is(datetime_from_map(&dt, buffer), -1, "huge month");
+		rc = mp_format(buffer, sizeof(buffer), "{%s%d%s%lf}",
+			       "year", 2000, "day", huge[i]);
+		fail_if(rc >= (int)sizeof(buffer));
+		is(datetime_from_map(&dt, buffer), -1, "huge day");
+	}
+
+	footer();
+	check_plan();
+}
+
 static void
 snprint_test(void)
 {
@@ -788,7 +868,7 @@ snprint_test(void)
 int
 main(void)
 {
-	plan(13);
+	plan(14);
 	datetime_parse_full_ok_test();
 	datetime_parse_full_fail_test();
 	tostring_datetime_test();
@@ -801,6 +881,7 @@ main(void)
 	mp_datetime_test();
 	mp_print_test();
 	interval_from_map_test();
+	datetime_from_map_overflow_test();
 	snprint_test();
 
 	return check_plan();
