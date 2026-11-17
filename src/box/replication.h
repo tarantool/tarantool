@@ -474,8 +474,8 @@ struct replica {
 	 * Whether the replica has an established incoming connection right now.
 	 * The main difference from `is_relay_healthy` is that the flag is set
 	 * even when the replica is connected but its relay is not used - it
-	 * happens, for example, on initial join/fetch snapshot or when the
-	 * replica is being registered in `_cluster`.
+	 * happens, for example, when the replica is being registered in
+	 * `_cluster`.
 	 * Note that if flag `is_relay_healthy` is set, this flag is set as well
 	 * because only replicas with established incoming connection can have
 	 * an established relay.
