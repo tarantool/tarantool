@@ -74,13 +74,16 @@ For each specification the test:
    checks that one of the signatures contains the expected phrase.
 
 An object fixture obtains the object type either with the module's
-constructor, for example `varbinary.new('data')`, or from a value
-returned by a module function, for example `xlog.pairs()`.
+constructor, for example `varbinary.new('data')`, from a value
+returned by a module function, for example `xlog.pairs()`, or by
+calling a callable module table, for example
+`socket('AF_INET', 'SOCK_STREAM', 'tcp')`.
 
 Only `---@field` annotations are checked as object members. A
 metamethod declared with `---@operator` is not a class member, so it
 does not show up in completion: call operators are checked with
-signature help instead.
+signature help instead, or indirectly through the type of their
+result, as the `socket` call operator is.
 
 ## Markers
 
