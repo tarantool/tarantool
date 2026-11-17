@@ -92,6 +92,7 @@ lua_stub(json FILES ../third_party/lua-cjson/json_stub.lua RETURN json)
 lua_stub(pickle FILES lua/pickle_stub.lua RETURN pickle)
 lua_stub(socket FILES lua/socket.lua RETURN socket)
 lua_stub(tarantool FILES lua/tarantool_stub.lua RETURN tarantool)
+lua_stub(ulid FILES lua/ulid.lua RETURN ulid)
 lua_stub(varbinary FILES lua/varbinary.lua RETURN varbinary)
 
 # 3rd party lua sources
