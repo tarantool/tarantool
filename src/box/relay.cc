@@ -379,9 +379,15 @@ relay_exit(struct relay *relay)
 	lsregion_destroy(&relay->lsregion);
 }
 
+/**
+ * Release the resources acquired by a running relay. @a state is the state the
+ * relay is left in: RELAY_STOPPED if the relay has failed and RELAY_OFF if it
+ * has finished its job successfully.
+ */
 static void
-relay_stop(struct relay *relay)
+relay_reset(struct relay *relay, enum relay_state state)
 {
+	assert(state == RELAY_OFF || state == RELAY_STOPPED);
 	struct relay_gc_msg *gc_msg, *next_gc_msg;
 	stailq_foreach_entry_safe(gc_msg, next_gc_msg,
 				  &relay->pending_gc, in_pending) {
@@ -392,7 +398,7 @@ relay_stop(struct relay *relay)
 	if (relay->r != NULL)
 		recovery_delete(relay->r);
 	relay->r = NULL;
-	relay->state = RELAY_STOPPED;
+	relay->state = state;
 	/*
 	 * If relay is stopped then lag statistics should
 	 * be updated on next new ACK packets obtained.
@@ -407,7 +413,7 @@ void
 relay_delete(struct relay *relay)
 {
 	if (relay->state == RELAY_FOLLOW)
-		relay_stop(relay);
+		relay_reset(relay, RELAY_STOPPED);
 	fiber_cond_destroy(&relay->reader_cond);
 	diag_destroy(&relay->diag);
 	TRASH(relay);
@@ -509,20 +515,37 @@ send_join_meta(struct xstream *stream, const struct box_checkpoint *ckpt)
 }
 
 void
-relay_initial_join(struct iostream *io, uint64_t sync, struct vclock *vclock,
-		   uint32_t replica_version_id,
+relay_initial_join(struct replica *replica, struct iostream *io, uint64_t sync,
+		   struct vclock *vclock, uint32_t replica_version_id,
 		   struct checkpoint_cursor *cursor)
 {
-	struct relay *relay = relay_new(NULL);
+	struct relay *relay = replica != NULL ?
+		replica->relay : relay_new(NULL);
 	relay_start(relay, io, sync, relay_send_initial_join_row, relay_yield,
 		    UINT64_MAX);
+	relay->state = RELAY_JOIN;
 	xrow_stream_create(&relay->xrow_stream);
 	relay->version_id = replica_version_id;
-	auto relay_guard = make_scoped_guard([=] {
+	auto relay_guard = make_scoped_guard([&] {
 		xrow_stream_destroy(&relay->xrow_stream);
-		relay_stop(relay);
-		relay_delete(relay);
+		if (diag_is_empty(diag_get())) {
+			relay_reset(relay, RELAY_OFF);
+		} else {
+			/*
+			 * Keep the error for box.info, but don't steal it
+			 * from the diagnostics of the fiber which is still
+			 * propagating the exception.
+			 */
+			struct error *e = diag_last_error(diag_get());
+			relay_reset(relay, RELAY_STOPPED);
+			diag_set_error(&relay->diag, e);
+		}
+		if (replica == NULL)
+			relay_delete(relay);
 	});
+	ERROR_INJECT(ERRINJ_RELAY_INITIAL_JOIN,
+		     tnt_raise(ClientError, ER_INJECTION,
+			       "relay initial join"));
 
 	/* Freeze a read view in engines. */
 	struct engine_join_ctx ctx;
@@ -562,6 +585,7 @@ relay_initial_join(struct iostream *io, uint64_t sync, struct vclock *vclock,
 	vclock_copy(vclock, &box_ckpt.journal.vclock);
 	ctx.vclock = vclock;
 	engine_join_xc(&ctx, &relay->stream);
+	ERROR_INJECT_YIELD(ERRINJ_RELAY_INITIAL_JOIN_DELAY);
 	if (relay_flush(relay) < 0)
 		diag_raise();
 }
@@ -601,7 +625,7 @@ relay_final_join(struct replica *replica, struct iostream *io, uint64_t sync,
 	relay_start(relay, io, sync, relay_process_row, relay_yield,
 		    UINT64_MAX);
 	auto relay_guard = make_scoped_guard([=] {
-		relay_stop(relay);
+		relay_reset(relay, RELAY_STOPPED);
 	});
 	/*
 	 * Save the first vclock as 'received'. Because it was really received.
@@ -1177,7 +1201,7 @@ relay_subscribe(struct replica *replica, struct iostream *io, uint64_t sync,
 		    relay_subscribe_on_wal_yield_f, sent_raft_term);
 	replica_on_relay_follow(replica);
 	auto relay_guard = make_scoped_guard([=] {
-		relay_stop(relay);
+		relay_reset(relay, RELAY_STOPPED);
 		replica_on_relay_stop(replica);
 	});
 
