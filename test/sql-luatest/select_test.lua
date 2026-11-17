@@ -144,3 +144,157 @@ g.test_13358_comparing_vectors_different_sizes_with_case = function(cg)
         t.assert_equals(res.rows, {{'a'}})
     end)
 end
+
+--
+-- Make sure that metadata type with functions over subquery columns is correct.
+--
+g.test_13358_aggregate_over_subquery_metadata_type = function(cg)
+    cg.server:exec(function()
+        box.execute([[CREATE TABLE t (a INT PRIMARY KEY, b INT);]])
+        box.execute([[INSERT INTO t VALUES (1, 1), (2, 1), (3, 2);]])
+        box.execute([[SET SESSION "sql_seq_scan" = true;]])
+
+        local exp = {
+            {
+                name = "COLUMN_1",
+                type = "integer",
+            },
+        }
+        local sql = "SELECT SUM(n) FROM "..
+                    "(SELECT b, COUNT(*) AS n FROM t GROUP BY b);"
+        local res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT MIN(n) FROM "..
+              "(SELECT b, COUNT(*) AS n FROM t GROUP BY b);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT MAX(n) FROM "..
+              "(SELECT b, COUNT(*) AS n FROM t GROUP BY b);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT AVG(n) FROM "..
+              "(SELECT b, COUNT(*) AS n FROM t GROUP BY b);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT ABS(n) FROM "..
+              "(SELECT b, COUNT(*) AS n FROM t GROUP BY b);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT ROUND(n) FROM "..
+              "(SELECT b, COUNT(*) AS n FROM t GROUP BY b);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT LEAST(n, 1) FROM "..
+              "(SELECT b, COUNT(*) AS n FROM t GROUP BY b);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT GREATEST(n, 1) FROM "..
+              "(SELECT b, COUNT(*) AS n FROM t GROUP BY b);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT NULLIF(n, 1) FROM "..
+              "(SELECT b, COUNT(*) AS n FROM t GROUP BY b);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+                sql = "SELECT SUM(b) FROM t;"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT MIN(b) FROM t;"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT MAX(b) FROM t;"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT AVG(b) FROM t;"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT ABS(b) FROM t;"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT ROUND(b) FROM t;"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT LEAST(b, 1) FROM t;"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT GREATEST(b, 1) FROM t;"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT NULLIF(b, 1) FROM t;"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT SUM(m) FROM "..
+              "(SELECT n1, MIN(n) as m FROM "..
+              "(SELECT b as n1, COUNT(*) AS n FROM t GROUP BY b) GROUP BY n1);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT MIN(m) FROM "..
+              "(SELECT n1, MIN(n) as m FROM "..
+              "(SELECT b as n1, COUNT(*) AS n FROM t GROUP BY b) GROUP BY n1);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT MAX(m) FROM "..
+              "(SELECT n1, MIN(n) as m FROM "..
+              "(SELECT b as n1, COUNT(*) AS n FROM t GROUP BY b) GROUP BY n1);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT AVG(m) FROM "..
+              "(SELECT n1, MIN(n) as m FROM "..
+              "(SELECT b as n1, COUNT(*) AS n FROM t GROUP BY b) GROUP BY n1);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+                sql = "SELECT ABS(m) FROM "..
+              "(SELECT n1, MIN(n) as m FROM "..
+              "(SELECT b as n1, COUNT(*) AS n FROM t GROUP BY b) GROUP BY n1);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT ROUND(m) FROM "..
+              "(SELECT n1, MIN(n) as m FROM "..
+              "(SELECT b as n1, COUNT(*) AS n FROM t GROUP BY b) GROUP BY n1);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT LEAST(m, 1) FROM "..
+              "(SELECT n1, MIN(n) as m FROM "..
+              "(SELECT b as n1, COUNT(*) AS n FROM t GROUP BY b) GROUP BY n1);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT GREATEST(m, 1) FROM "..
+              "(SELECT n1, MIN(n) as m FROM "..
+              "(SELECT b as n1, COUNT(*) AS n FROM t GROUP BY b) GROUP BY n1);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        sql = "SELECT NULLIF(m, 1) FROM "..
+              "(SELECT n1, MIN(n) as m FROM "..
+              "(SELECT b as n1, COUNT(*) AS n FROM t GROUP BY b) GROUP BY n1);"
+        res = box.execute(sql)
+        t.assert_equals(res.metadata, exp)
+
+        box.execute([[DROP TABLE t;]])
+    end)
+end
