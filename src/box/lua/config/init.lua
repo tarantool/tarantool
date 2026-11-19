@@ -7,6 +7,7 @@ local configdata = require('internal.config.configdata')
 local aboard = require('internal.config.utils.aboard')
 local tarantool = require('tarantool')
 local textutils = require('internal.config.utils.textutils')
+local metrics_utils = require('internal.config.utils.metrics')
 local log = require('internal.config.utils.log')
 local ssl_certificate = require('internal.ssl_certificate')
 
@@ -249,12 +250,12 @@ local function metrics_filter(self)
         return metrics_filter_cache
     end
 
+    local include, exclude = metrics_utils.normalize(
+        self:get('metrics.include'), self:get('metrics.exclude'))
     local default_include, selector_include =
-        split_metric_groups_and_selectors(self:get('metrics.include'), 'all',
-                                          'none', 'all')
+        split_metric_groups_and_selectors(include, 'all', 'none', 'all')
     local default_exclude, selector_exclude =
-        split_metric_groups_and_selectors(self:get('metrics.exclude'), {}, {},
-                                          {})
+        split_metric_groups_and_selectors(exclude, {}, {}, {})
 
     metrics_filter_cache = {
         configdata = configdata,
@@ -299,6 +300,10 @@ local function metric_selector_matches(name, rules)
 end
 
 local function metric_is_enabled(name, filter)
+    if metrics_utils.is_coordinator_selector(name) then
+        return false
+    end
+
     if is_default_metric(name) then
         if metric_group_matches(name, filter.default_exclude) then
             return false

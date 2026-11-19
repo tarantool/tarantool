@@ -2,6 +2,7 @@ local fiber = require('fiber')
 local log = require('internal.config.utils.log')
 local instance_config = require('internal.config.instance_config')
 local snapshot = require('internal.config.utils.snapshot')
+local metrics_utils = require('internal.config.utils.metrics')
 local schedule_task = fiber._internal.schedule_task
 local version = require('version')
 local clock = require('clock')
@@ -982,9 +983,11 @@ local function set_metrics(configdata, box_cfg)
     local exclude = configdata:get('metrics.exclude', {use_default = true})
     local labels = configdata:get('metrics.labels', {use_default = true})
 
+    include, exclude = metrics_utils.normalize(include, exclude)
+
     box_cfg.metrics = {
-        include = include or { 'all' },
-        exclude = exclude or { },
+        include = include,
+        exclude = exclude,
         labels = labels or { alias = names.instance_name },
     }
 end
