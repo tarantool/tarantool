@@ -210,7 +210,8 @@ local metrics_filter_cache = {
 
 local function split_metric_groups_and_selectors(values, default_value,
                                                  empty_default,
-                                                 empty_selectors)
+                                                 empty_selectors,
+                                                 enable_selector_groups)
     values = values or default_value
 
     if type(values) == 'string' then
@@ -221,14 +222,27 @@ local function split_metric_groups_and_selectors(values, default_value,
 
     local default_metrics = {}
     local custom_selectors = {}
+    local group_selectors = {}
     for _, value in ipairs(values) do
         if value == 'all' then
             table.insert(default_metrics, value)
             return default_metrics, 'all'
         elseif is_default_metric(value) then
             table.insert(default_metrics, value)
+            if value == 'failover' then
+                table.insert(group_selectors, value)
+            end
         else
             table.insert(custom_selectors, value)
+            if enable_selector_groups and value:startswith('failover.') then
+                table.insert(default_metrics, 'failover')
+            end
+        end
+    end
+
+    if enable_selector_groups or next(custom_selectors) ~= nil then
+        for _, selector in ipairs(group_selectors) do
+            table.insert(custom_selectors, selector)
         end
     end
 
@@ -251,10 +265,10 @@ local function metrics_filter(self)
 
     local default_include, selector_include =
         split_metric_groups_and_selectors(self:get('metrics.include'), 'all',
-                                          'none', 'all')
+                                          'none', 'all', true)
     local default_exclude, selector_exclude =
         split_metric_groups_and_selectors(self:get('metrics.exclude'), {}, {},
-                                          {})
+                                          {}, false)
 
     metrics_filter_cache = {
         configdata = configdata,
@@ -304,6 +318,13 @@ local function metric_is_enabled(name, filter)
             return false
         end
         return metric_group_matches(name, filter.default_include)
+    end
+
+    if name:startswith('failover.') then
+        if metric_group_matches('failover', filter.default_exclude) or
+           not metric_group_matches('failover', filter.default_include) then
+            return false
+        end
     end
 
     if metric_selector_matches(name, filter.selector_exclude) then
