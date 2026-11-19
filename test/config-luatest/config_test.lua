@@ -1088,6 +1088,7 @@ local function start_server_with_metrics_config(metrics_config)
     }
     g.server = server:new(opts)
     g.server:start()
+    return dir, config
 end
 
 g.test_is_metric_enabled_default = function()
@@ -1096,8 +1097,20 @@ g.test_is_metric_enabled_default = function()
         local config = require('config')
 
         t.assert_equals(config:is_metric_enabled('info'), true)
+        t.assert_equals(config:is_metric_enabled('failover'), false)
         t.assert_equals(config:is_metric_enabled('cpu_extended'), true)
         t.assert_equals(config:is_metric_enabled('roles.crud-router'), true)
+
+        local observed = {}
+        local metrics = require('metrics')
+        for _, observation in ipairs(metrics.collect{
+            invoke_callbacks = true,
+        }) do
+            observed[observation.metric_name] = true
+        end
+        t.assert_equals(observed.tnt_info_uptime, true)
+        t.assert_equals(observed.tarantool_coordinator_active, nil)
+        t.assert_equals(observed.tarantool_instance_status, nil)
     end)
 end
 
@@ -1162,6 +1175,186 @@ g.test_is_metric_enabled_custom_selectors = function()
             'roles.crud-router.crud_errors'), false)
         t.assert_equals(config:is_metric_enabled('roles.queue'), false)
     end)
+end
+
+local function assert_database_metric_selection(case)
+    g.server:exec(function(case)
+        local config = require('config')
+        local metrics = require('metrics')
+        metrics.gauge('application_metric', nil,
+                      {selector = 'application.metric'}):set(42)
+        metrics.gauge('application_other', nil,
+                      {selector = 'application.other'}):set(43)
+        local observed = {}
+        for _, observation in ipairs(metrics.collect{
+            invoke_callbacks = true,
+        }) do
+            observed[observation.metric_name] = observation.value
+        end
+        t.assert_equals(config:get('metrics.include'), case.include)
+        t.assert_equals(config:get('metrics.exclude'), case.exclude)
+        t.assert_equals(box.cfg.metrics.include, case.expected_include)
+        t.assert_equals(box.cfg.metrics.exclude, case.expected_exclude or {})
+        for _, name in ipairs({'failover', 'failover.coordinator_active',
+                               'failover.instance_status',
+                               'failover.tnt_info_uptime',
+                               'failover.unknown'}) do
+            t.assert_equals(config:is_metric_enabled(name), false, name)
+        end
+        t.assert_equals(observed.tarantool_coordinator_active, nil)
+        t.assert_equals(observed.tarantool_instance_status, nil)
+        t.assert_equals(config:is_metric_enabled('info'), case.info)
+        t.assert_equals(observed.tnt_info_uptime ~= nil, case.info)
+        t.assert_equals(config:is_metric_enabled('network'), case.network)
+        t.assert_equals(observed.tnt_net_received_total ~= nil, case.network)
+        t.assert_equals(config:is_metric_enabled('application.metric'),
+                        case.metric)
+        t.assert_equals(config:is_metric_enabled('application.other'),
+                        case.other)
+        t.assert_equals(observed.application_metric, case.metric and 42 or nil)
+        t.assert_equals(observed.application_other, case.other and 43 or nil)
+    end, {case})
+end
+
+local database_metric_selections = {
+    omitted = {
+        expected_include = {'all'},
+        info = true, network = true, metric = true, other = true,
+    },
+    empty = {
+        include = {}, expected_include = {},
+        info = false, network = false, metric = true, other = true,
+    },
+    group = {
+        include = {'failover'}, expected_include = {'all'},
+        info = true, network = true, metric = true, other = true,
+    },
+    status = {
+        include = {'failover.instance_status'}, expected_include = {'all'},
+        info = true, network = true, metric = true, other = true,
+    },
+    network = {
+        include = {'network'}, expected_include = {'network'},
+        info = false, network = true, metric = true, other = true,
+    },
+    mixed_group = {
+        include = {'network', 'failover'}, expected_include = {'network'},
+        info = false, network = true, metric = true, other = true,
+    },
+    mixed_child = {
+        include = {'network', 'failover.instance_status'},
+        expected_include = {'network'},
+        info = false, network = true, metric = true, other = true,
+    },
+    mixed_application = {
+        include = {'failover', 'application.metric'},
+        expected_include = {'application.metric'},
+        info = false, network = false, metric = true, other = false,
+    },
+    excluded_group = {
+        exclude = {'failover'}, expected_include = {'all'},
+        info = true, network = true, metric = true, other = true,
+    },
+    excluded_uptime = {
+        include = {'all'}, exclude = {'failover.tnt_info_uptime'},
+        expected_include = {'all'},
+        info = true, network = true, metric = true, other = true,
+    },
+    excluded_mixed = {
+        include = {'failover'},
+        exclude = {'failover.instance_status', 'network'},
+        expected_include = {'all'}, expected_exclude = {'network'},
+        info = true, network = false, metric = true, other = true,
+    },
+    excluded_application = {
+        include = {'failover', 'application.metric', 'application.other'},
+        exclude = {'failover', 'application.other'},
+        expected_include = {'application.metric', 'application.other'},
+        expected_exclude = {'application.other'},
+        info = false, network = false, metric = true, other = false,
+    },
+    excluded_all = {
+        include = {'failover'}, exclude = {'all', 'failover'},
+        expected_include = {'all'}, expected_exclude = {'all'},
+        info = false, network = false, metric = false, other = false,
+    },
+    empty_excluded_coordinator = {
+        include = {}, exclude = {'failover.instance_status'},
+        expected_include = {},
+        info = false, network = false, metric = true, other = true,
+    },
+}
+
+for name, case in pairs(database_metric_selections) do
+    g['test_metrics_failover_selection_' .. name] = function()
+        local config = '        metrics:\n'
+        if case.include ~= nil then
+            config = config .. ('          include: [%s]\n')
+                :format(table.concat(case.include, ', '))
+        end
+        if case.exclude ~= nil then
+            config = config .. ('          exclude: [%s]\n')
+                :format(table.concat(case.exclude, ', '))
+        end
+        if case.include == nil and case.exclude == nil then
+            config = ''
+        end
+        start_server_with_metrics_config(config)
+        assert_database_metric_selection(case)
+    end
+end
+
+g.test_metrics_null = function()
+    start_server_with_metrics_config([[
+        metrics:
+          include: null
+          exclude: null
+    ]])
+    assert_database_metric_selection({
+        include = box.NULL, exclude = box.NULL,
+        expected_include = {'all'},
+        info = true, network = true, metric = true, other = true,
+    })
+end
+
+g.test_metrics_failover_selector_prefix = function()
+    start_server_with_metrics_config([[
+        metrics:
+          include: [failover_extra.metric]
+    ]])
+    g.server:exec(function()
+        local config = require('config')
+        local metrics = require('metrics')
+        metrics.gauge('application_metric', nil,
+                      {selector = 'failover_extra.metric'}):set(42)
+        t.assert_equals(box.cfg.metrics.include, {'failover_extra.metric'})
+        t.assert_equals(config:is_metric_enabled('failover_extra.metric'), true)
+        t.assert_equals(config:is_metric_enabled('info'), false)
+        local observations = metrics.collect{invoke_callbacks = true}
+        t.assert_equals(#observations, 1)
+        t.assert_equals(observations[1].metric_name, 'application_metric')
+        t.assert_equals(observations[1].value, 42)
+    end)
+end
+
+g.test_metrics_failover_reload = function()
+    local dir, config = start_server_with_metrics_config([[
+        metrics:
+          include: [failover]
+    ]])
+    assert_database_metric_selection(database_metric_selections.group)
+    local function reload(include)
+        local updated = config:gsub('include: %[%w+%]',
+                                    'include: [' .. include .. ']')
+        treegen.write_file(dir, 'base_config.yaml', updated)
+        g.server:exec(function() require('config'):reload() end)
+    end
+    reload('network, failover.instance_status')
+    assert_database_metric_selection(database_metric_selections.mixed_child)
+    reload('')
+    assert_database_metric_selection(database_metric_selections.empty)
+    reload('failover')
+    assert_database_metric_selection(database_metric_selections.group)
 end
 
 g.test_is_metric_enabled_argument_validation = function()

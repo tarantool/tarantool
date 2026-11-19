@@ -202,6 +202,7 @@ extern char session_lua[],
 	config_utils_textutils_lua[],
 	config_utils_funcutils_lua[],
 	config_utils_network_lua[],
+	config_utils_metrics_lua[],
 	config_utils_units_lua[],
 	config_roles_rpm_backends_net_replicaset_lua[],
 	config_roles_rpm_lua[],
@@ -426,6 +427,10 @@ static const char * const lua_sources_main[] = {
 	"config/utils/network",
 	"internal.config.utils.network",
 	config_utils_network_lua,
+
+	"config/utils/metrics",
+	"internal.config.utils.metrics",
+	config_utils_metrics_lua,
 
 	"config/descriptions",
 	"internal.config.descriptions",

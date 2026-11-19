@@ -2249,20 +2249,41 @@ I['memtx.use_sort_data'] = format_text([[
 -- {{{ metrics configuration
 
 I['metrics'] = format_text([[
-    The `metrics` section provides the ability to collect and expose
-    Tarantool metrics (e.g. network, cpu, memtx and others).
+    The `metrics` section configures metric collection for database
+    instances and Tarantool Enterprise failover coordinators. Both use
+    `metrics.include` and `metrics.exclude` to select metrics, but each
+    process collects only the groups available to it. In particular, the
+    `failover` group reports coordinator uptime, coordinator activity, and
+    monitored instance status; it produces no metrics on database instances.
+    The `failover.tnt_info_uptime` selector selects coordinator uptime,
+    exported as `tnt_info_uptime`. Database instances report uptime through
+    the `info` group after `box.cfg()`.
+
+    The coordinator's legacy HTTP endpoints are configured separately
+    under `failover.metrics.exporters`.
 ]])
 
 I['metrics.exclude'] = format_text([[
     An array containing built-in metric groups or custom metric selectors to
-    turn off. The values are passed to `metrics.cfg()`.
+    turn off. On database instances, `failover` and `failover.*` entries are
+    ignored before the values are passed to `metrics.cfg()`.
 ]])
 
 I['metrics.exclude.*'] = 'A name of a metric group or selector.'
 
 I['metrics.include'] = format_text([[
     An array containing built-in metric groups or custom metric selectors to
-    turn on. The values are passed to `metrics.cfg()`.
+    turn on. On database instances, `failover` and `failover.*` entries are
+    ignored before the values are passed to `metrics.cfg()`.
+
+    When instances and coordinators share a configuration, this list can
+    select groups for both. For example, `include: [network, failover]`
+    selects network metrics on database instances and failover metrics on
+    coordinators. If a non-empty list contains only coordinator selectors,
+    database instances use the default `[all]`, just as when this option is
+    omitted. An explicit empty list `[]` stays empty. The `all` selector
+    selects every group available to each process. In all cases,
+    `metrics.exclude` can further restrict the selection.
 ]])
 
 I['metrics.include.*'] = 'A name of a metric group or selector.'
