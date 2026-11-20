@@ -1406,6 +1406,16 @@ replicaset_connect(const struct uri_set *uris,
 	}
 	replicaset_connect_wakeup_cond = NULL;
 	cond_guard.is_active = false;
+	/*
+	 * Appliers catch mode mismatches and retry without failing box.cfg().
+	 * At startup, an observed mismatch must fail configuration before
+	 * recovery even if the connection quorum is met.
+	 */
+	for (int i = 0; i < count; i++) {
+		if (!box_is_configured() &&
+		    applier_check_replication_mode(appliers[i]) != 0)
+			diag_raise();
+	}
 	if (state.connected < count) {
 		say_crit("failed to connect to %d out of %d replicas",
 			 count - state.connected, count);
