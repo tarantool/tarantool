@@ -1606,18 +1606,60 @@ fail:
 }
 
 /**
- * We must filter out synchronous rows coming from an instance that fell behind
+ * A relay may forward another instance's rows. Only the originator's ballot
+ * tells whether dedicated mode checks can be used during a rolling upgrade.
+ */
+static bool
+replica_has_replication_mode(uint32_t replica_id)
+{
+	struct replica *replica = replica_by_id(replica_id);
+	return replica != NULL && replica->applier != NULL &&
+		replica->applier->ballot.replication_mode !=
+		REPLICATION_MODE_LEGACY;
+}
+
+/**
+ * Reject WAL rows incompatible with the local replication mode. We must also
+ * filter out synchronous rows coming from an instance that fell behind
  * the current synchro queue owner. This includes both synchronous tx rows and
  * rows for txs following unconfirmed synchronous transactions.
  * The rows are replaced with NOPs to preserve the vclock consistency.
  */
 static int
-applier_synchro_filter_tx(struct stailq *rows)
+applier_synchro_filter(struct stailq *rows)
 {
 	struct xrow_header *row = &stailq_last_entry(
 		rows, struct applier_tx_row, next)->row;
-	if (!iproto_type_is_dml(row->type))
+	if (!iproto_type_is_dml(row->type)) {
+		if (replication_mode == REPLICATION_MODE_ASYNC &&
+		    row->type == IPROTO_RAFT_PROMOTE &&
+		    replica_has_replication_mode(row->replica_id)) {
+			diag_set(ClientError, ER_UNSUPPORTED, "Replication",
+				 "promotion in async mode");
+			return -1;
+		}
 		return 0;
+	}
+	if (replica_has_replication_mode(row->replica_id)) {
+		if (replication_mode == REPLICATION_MODE_ASYNC &&
+		    (row->wait_sync || row->wait_ack)) {
+			diag_set(ClientError, ER_UNSUPPORTED, "Replication",
+				 "synchronous transaction in async mode");
+			return -1;
+		}
+		if (replication_mode == REPLICATION_MODE_SYNC &&
+		    !row->wait_ack) {
+			struct applier_tx_row *item;
+			stailq_foreach_entry(item, rows, next) {
+				if (item->row.type == IPROTO_NOP)
+					continue;
+				diag_set(ClientError, ER_UNSUPPORTED,
+					 "Replication",
+					 "async transaction in sync mode");
+				return -1;
+			}
+		}
+	}
 
 	txn_limbo_lock(&txn_limbo);
 	auto guard = make_scoped_guard([] {
@@ -1752,7 +1794,7 @@ applier_apply_tx(struct applier *applier, struct stailq *rows)
 			}
 		}
 	}
-	rc = applier_synchro_filter_tx(rows);
+	rc = applier_synchro_filter(rows);
 	if (rc != 0)
 		goto finish;
 
