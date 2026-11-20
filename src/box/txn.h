@@ -132,6 +132,8 @@ enum txn_flag {
 	 * read-only so no writes should be committed.
 	 */
 	TXN_IS_ABORTED_RO_NODE = 0x2000,
+	/** A deprecated API call aborted the transaction. */
+	TXN_IS_ABORTED_BY_DEPRECATED_API = 0x4000,
 };
 
 enum {
@@ -589,6 +591,12 @@ txn_clear_flags(struct txn *txn, unsigned int flags)
 static inline void
 txn_set_abort_error(struct txn *txn)
 {
+	if (txn_has_flag(txn, TXN_IS_ABORTED_BY_DEPRECATED_API)) {
+		diag_set(ClientError, ER_UNSUPPORTED,
+			 "compat.box_cfg_replication_mode = 'new'",
+			 "box_txn_make_sync()");
+		return;
+	}
 	enum box_error_code code = ER_UNKNOWN;
 	if (txn_has_flag(txn, TXN_IS_ABORTED_RO_NODE))
 		code = ER_READONLY;

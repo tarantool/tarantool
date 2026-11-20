@@ -37,6 +37,7 @@
 #include <small/rlist.h>
 #include "applier.h"
 #include "fiber_cond.h"
+#include "iproto_constants.h"
 #include "node_name.h"
 #include "tt_uuid.h"
 #include "vclock/vclock.h"
@@ -261,6 +262,12 @@ extern bool replication_skip_conflict;
 
 /** How many threads to use for decoding incoming replication stream. */
 extern int replication_threads;
+
+/** Whether dedicated replication modes are enabled by compat. */
+extern bool replication_mode_enabled;
+
+/** Effective local replication mode. */
+extern enum replication_mode replication_mode;
 
 /** A list of triggers fired when quorum health flips. */
 extern struct rlist replicaset_on_quorum_change;
