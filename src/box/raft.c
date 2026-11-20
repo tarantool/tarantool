@@ -682,6 +682,14 @@ box_raft_on_wal_error_f(struct watcher *watcher)
 bool
 box_raft_is_ro(void)
 {
+	/*
+	 * Switching to async does not clear limbo ownership. Stay read-only
+	 * until the owner calls box.ctl.demote() and we apply its DEMOTE.
+	 * The owner may be this instance or another replica.
+	 */
+	if (replication_mode == REPLICATION_MODE_ASYNC &&
+	    txn_limbo_has_owner(&txn_limbo))
+		return true;
 	if (txn_limbo.state == TXN_LIMBO_STATE_REPLICA)
 		return true;
 	struct raft *raft = box_raft();
