@@ -633,8 +633,7 @@ txn_limbo_queue_bump_confirmed_lsn(struct txn_limbo_queue *queue, int64_t lsn)
 void
 txn_limbo_queue_apply_confirm(struct txn_limbo_queue *queue, int64_t lsn)
 {
-	assert(queue->owner_id != REPLICA_ID_NIL ||
-	       txn_limbo_queue_is_empty(queue));
+	assert(queue->owner_id != REPLICA_ID_NIL);
 	if (queue->confirmed_lsn >= lsn)
 		return;
 
@@ -755,9 +754,15 @@ txn_limbo_queue_transfer_ownership(struct txn_limbo_queue *queue,
 {
 	/* New transactions can't be coming during the ownership switch. */
 	assert(queue->is_fenced);
-	txn_limbo_queue_apply_confirm(queue, border_lsn);
-	txn_limbo_queue_apply_rollback(queue, border_lsn + 1,
-				       TXN_SIGNATURE_SYNC_ROLLBACK);
+	/*
+	 * An ownerless queue has no transactions to resolve. Confirming it
+	 * would incorrectly advance component zero of confirmed_vclock.
+	 */
+	if (queue->owner_id != REPLICA_ID_NIL) {
+		txn_limbo_queue_apply_confirm(queue, border_lsn);
+		txn_limbo_queue_apply_rollback(queue, border_lsn + 1,
+					       TXN_SIGNATURE_SYNC_ROLLBACK);
+	}
 	assert(txn_limbo_queue_is_empty(queue));
 	queue->owner_id = new_owner_id;
 	queue->confirmed_lsn = vclock_get(&queue->confirmed_vclock,
