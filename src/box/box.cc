@@ -73,6 +73,8 @@
 #include "checkpoint.h"
 #include "coio.h"
 #include "replication.h" /* replica */
+#include "iproto_features.h"
+#include "lua/iproto.h"
 #include "title.h"
 #include "xrow.h"
 #include "xrow_io.h"
@@ -1321,6 +1323,94 @@ box_check_election_mode(enum election_mode *mode)
 	return 0;
 }
 
+/** Validate the mode against the current election and limbo state. */
+static int
+box_check_replication_mode(enum replication_mode *new_mode)
+{
+	const char *name = cfg_gets("replication_mode");
+	if (strcmp(name, "async") == 0) {
+		*new_mode = REPLICATION_MODE_ASYNC;
+	} else if (strcmp(name, "sync") == 0) {
+		*new_mode = REPLICATION_MODE_SYNC;
+	} else {
+		diag_set(ClientError, ER_CFG, "replication_mode",
+			 "the value must be 'sync' or 'async'");
+		return -1;
+	}
+	enum election_mode election_mode;
+	if (box_check_election_mode(&election_mode) != 0)
+		return -1;
+	if (!replication_mode_enabled) {
+		*new_mode = REPLICATION_MODE_LEGACY;
+		return 0;
+	}
+	bool anon = cfg_geti("replication_anon") != 0;
+	bool must_be_off = *new_mode == REPLICATION_MODE_ASYNC || anon;
+	if ((election_mode == ELECTION_MODE_OFF) != must_be_off) {
+		diag_set(ClientError, ER_CFG, "replication_mode",
+			 must_be_off ? "requires election_mode = 'off'" :
+			 "requires election_mode = 'manual', 'voter' or "
+			 "'candidate' on a registered replica");
+		return -1;
+	}
+	if (is_box_configured && *new_mode == REPLICATION_MODE_ASYNC &&
+	    replication_mode != REPLICATION_MODE_ASYNC &&
+	    (!txn_limbo_is_empty(&txn_limbo) || is_in_raft_promote ||
+	     is_in_box_promote || txn_limbo.is_transition_in_progress)) {
+		diag_set(ClientError, ER_CFG, "replication_mode",
+			 "async requires an empty synchronous queue and no "
+			 "unfinished promotion or demotion");
+		return -1;
+	}
+	return 0;
+}
+
+/** Publish the effective replication mode without yielding. */
+static void
+box_apply_replication_mode(enum replication_mode mode)
+{
+	replication_mode = mode;
+	if (is_box_configured) {
+		box_update_ro_summary();
+		box_broadcast_ballot();
+	}
+}
+
+int
+box_set_replication_mode_compat(bool enabled)
+{
+	/* The check does not yield, so a rejected value cannot be observed. */
+	bool old_enabled = replication_mode_enabled;
+	replication_mode_enabled = enabled;
+	enum replication_mode mode = REPLICATION_MODE_LEGACY;
+	if (is_box_configured && box_check_replication_mode(&mode) != 0) {
+		replication_mode_enabled = old_enabled;
+		return -1;
+	}
+	if (replication_mode_enabled) {
+		iproto_features_clear(&IPROTO_CURRENT_FEATURES,
+				      IPROTO_FEATURE_IS_SYNC);
+	} else {
+		iproto_features_set(&IPROTO_CURRENT_FEATURES,
+				    IPROTO_FEATURE_IS_SYNC);
+	}
+	lbox_iproto_update_protocol_features(tarantool_L);
+	if (is_box_configured)
+		space_update_replication_mode();
+	box_apply_replication_mode(mode);
+	return 0;
+}
+
+int
+box_set_replication_mode(void)
+{
+	enum replication_mode mode;
+	if (box_check_replication_mode(&mode) != 0)
+		return -1;
+	box_apply_replication_mode(mode);
+	return 0;
+}
+
 static double
 box_check_election_timeout(void)
 {
@@ -2308,6 +2398,9 @@ box_check_config(void)
 		diag_raise();
 	if (box_check_election_mode(&election_mode) != 0)
 		diag_raise();
+	enum replication_mode repl_mode;
+	if (box_check_replication_mode(&repl_mode) != 0)
+		diag_raise();
 	enum ro_cfg ro_mode;
 	if (box_check_ro_cfg(&ro_mode) != 0)
 		diag_raise();
@@ -2854,6 +2947,22 @@ box_set_replication_group(void)
 	auto uri_set_guard = make_scoped_guard([&] {
 		uri_set_destroy(&uri_set);
 	});
+	enum replication_mode repl_mode;
+	if (box_check_replication_mode(&repl_mode) != 0)
+		diag_raise();
+	enum election_mode election_mode;
+	if (box_check_election_mode(&election_mode) != 0)
+		diag_raise();
+	/*
+	 * The appliers must connect using the requested replication mode.
+	 * Restore it if connecting or registration fails. Elections stay
+	 * disabled until the replica has an ID.
+	 */
+	enum replication_mode old_repl_mode = replication_mode;
+	box_apply_replication_mode(repl_mode);
+	auto guard = make_scoped_guard([&] {
+		box_apply_replication_mode(old_repl_mode);
+	});
 	if (anon != cfg_replication_anon)
 		/*
 		 * Registration calls box_sync_replication(), which reads the
@@ -2862,6 +2971,9 @@ box_set_replication_group(void)
 		box_apply_replication_anon(anon);
 	else
 		box_apply_replication(&uri_set);
+	/* Registration cannot be undone; everything below must succeed. */
+	box_apply_election_mode(election_mode);
+	guard.is_active = false;
 }
 
 int
@@ -3191,6 +3303,12 @@ box_promote(void)
 		return 0;
 	if (box_check_promote() != 0)
 		return -1;
+	if (replication_mode_enabled &&
+	    box_election_mode == ELECTION_MODE_OFF) {
+		diag_set(ClientError, ER_UNSUPPORTED, "election_mode='off'",
+			 "manual elections");
+		return -1;
+	}
 	struct raft *raft = box_raft();
 	if (box_election_mode == ELECTION_MODE_VOTER) {
 		assert(raft->state == RAFT_STATE_FOLLOWER);
@@ -5191,8 +5309,15 @@ box_process_vote(struct ballot *ballot)
 	enum ro_cfg ro_mode = RO_CFG_TRUE;
 	VERIFY(box_check_ro_cfg(&ro_mode) == 0);
 	ballot->is_ro_cfg = ro_mode == RO_CFG_TRUE;
-	const char *mode_name = cfg_gets("election_mode");
-	enum election_mode mode = election_mode_by_name(mode_name);
+	/*
+	 * During reconfiguration, cfg_gets() may return "candidate" while
+	 * the replica is still anonymous. box_election_mode stays "off"
+	 * until registration succeeds. Bootstrap uses cfg_gets() because
+	 * box_election_mode is set only after recovery.
+	 */
+	enum election_mode mode = box_election_mode;
+	if (!is_box_configured)
+		mode = election_mode_by_name(cfg_gets("election_mode"));
 	assert(mode != ELECTION_MODE_INVALID);
 	ballot->can_lead = mode == ELECTION_MODE_CANDIDATE ||
 			   mode == ELECTION_MODE_MANUAL;
@@ -6013,6 +6138,8 @@ box_cfg_xc(void)
 	if (box_set_wal_queue_max_size() != 0)
 		diag_raise();
 	cfg_replication_anon = box_check_replication_anon();
+	if (box_set_replication_mode() != 0)
+		diag_raise();
 	box_broadcast_ballot();
 	/*
 	 * Must be set before opening the server port, because it may be
@@ -6130,6 +6257,13 @@ box_cfg_xc(void)
 	 */
 	if (!is_bootstrap_leader)
 		box_check_waiting_for_own_rows();
+
+	if (replication_mode == REPLICATION_MODE_ASYNC &&
+	    !txn_limbo_is_empty(&txn_limbo)) {
+		tnt_raise(ClientError, ER_CFG, "replication_mode",
+			  "async requires an empty synchronous queue "
+			  "after recovery");
+	}
 
 	/* Follow replica */
 	replicaset_follow();

@@ -191,6 +191,7 @@ local default_cfg = {
     checkpoint_count    = 2,
     worker_pool_threads = 4,
     election_mode       = 'off',
+    replication_mode    = 'async',
     election_timeout    = 5,
     election_fencing_mode = 'soft',
     replication_timeout = 1,
@@ -403,6 +404,7 @@ local template_cfg = {
     txn_isolation = 'string, number',
     worker_pool_threads = 'number',
     election_mode       = 'string',
+    replication_mode    = 'string',
     election_timeout    = 'number',
     election_fencing_mode = 'string',
     replication_timeout = 'number',
@@ -653,7 +655,6 @@ local dynamic_cfg = {
         require('title').update(box.cfg.custom_proc_title)
     end,
     force_recovery          = private.cfg_set_force_recovery,
-    election_mode           = private.cfg_set_election_mode,
     election_timeout        = private.cfg_set_election_timeout,
     election_fencing_mode = private.cfg_set_election_fencing_mode,
     replication_timeout     = private.cfg_set_replication_timeout,
@@ -718,12 +719,17 @@ local dynamic_cfg_modules = {
     --
     -- Registration must use the requested upstreams without first subscribing
     -- to them anonymously. Restore the upstream list if registration fails.
+    -- Validate mode and election settings together with anonymous status:
+    -- switching a registered replica to sync, or registering a synchronous
+    -- replica, also requires enabling elections in the same box.cfg() call.
     --
     replication_group = {
         cfg = private.cfg_set_replication_group,
         options = {
             replication = true,
             replication_anon = true,
+            replication_mode = true,
+            election_mode = true,
         },
         skip_at_load = true,
         revert_cfg = private.cfg_set_replication,
@@ -731,6 +737,8 @@ local dynamic_cfg_modules = {
             return {
                 replication = {},
                 replication_anon = box.cfg.replication_anon,
+                replication_mode = box.cfg.replication_mode,
+                election_mode = box.cfg.election_mode,
             }
         end,
     },
@@ -822,7 +830,6 @@ local dynamic_cfg_order = {
     replication_group       = 200,
     -- Cleanup delay should be ignored if replication_anon is set.
     wal_cleanup_delay       = 260,
-    election_mode           = 300,
     election_timeout        = 320,
     election_fencing_mode   = 320,
 }
@@ -844,7 +851,6 @@ local dynamic_cfg_skip_at_load = {
     quiver_memory           = ifdef_quiver(true),
     quiver_run_size         = ifdef_quiver(true),
     too_long_threshold      = true,
-    election_mode           = true,
     election_timeout        = true,
     election_fencing_mode   = true,
     replication_timeout     = true,
