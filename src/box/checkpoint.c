@@ -118,7 +118,7 @@ txn_checkpoint_build(struct box_checkpoint *out, bool do_journal_rotation)
 	 * wait for their confirmation explicitly.
 	 */
 	if (txn_journal_flush(&out->journal, do_journal_rotation) != 0)
-		return -1;
+		goto fail;
 	/*
 	 * The synchronous transactions, persisted above, might still be not
 	 * committed. Lets make sure they are, so the checkpoint won't have any
@@ -135,16 +135,14 @@ txn_checkpoint_build(struct box_checkpoint *out, bool do_journal_rotation)
 			break;
 		}
 	}
-	if (!ctx.is_rollback && !ctx.is_commit) {
-		trigger_clear(&on_commit);
-		trigger_clear(&on_rollback);
-		return -1;
-	}
-	if (ctx.is_rollback) {
+	if (ctx.is_commit)
+		return 0;
+	if (ctx.is_rollback)
 		diag_set(ClientError, ER_SYNC_ROLLBACK);
-		return -1;
-	}
-	return 0;
+fail:
+	trigger_clear(&on_commit);
+	trigger_clear(&on_rollback);
+	return -1;
 }
 
 int
