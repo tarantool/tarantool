@@ -326,11 +326,12 @@ lbox_cfg_set_worker_pool_threads(struct lua_State *L)
 	return 0;
 }
 
+/** Change compat, including before the initial box.cfg(). */
 static int
-lbox_cfg_set_election_mode(struct lua_State *L)
+lbox_cfg_set_replication_mode_compat(struct lua_State *L)
 {
-	if (box_set_election_mode() != 0)
-		luaT_error(L);
+	if (box_set_replication_mode_compat(lua_toboolean(L, 1)) != 0)
+		return luaT_error(L);
 	return 0;
 }
 
@@ -586,7 +587,7 @@ box_lua_cfg_init(struct lua_State *L)
 		{"cfg_set_vinyl_cache", lbox_cfg_set_vinyl_cache},
 		{"cfg_set_vinyl_timeout", lbox_cfg_set_vinyl_timeout},
 		{"cfg_set_force_recovery", lbox_cfg_set_force_recovery},
-		{"cfg_set_election_mode", lbox_cfg_set_election_mode},
+		{"cfg_set_replication_mode_compat", lbox_cfg_set_replication_mode_compat},
 		{"cfg_set_election_timeout", lbox_cfg_set_election_timeout},
 		{"cfg_set_election_fencing_mode", lbox_cfg_set_election_fencing_mode},
 		{"cfg_set_replication_timeout", lbox_cfg_set_replication_timeout},
