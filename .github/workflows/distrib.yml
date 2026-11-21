@@ -47,7 +47,7 @@ jobs:
         "include": [
           {"os": "debian-bullseye"}, {"os": "debian-bookworm"},
           {"os": "centos-8"},
-          {"os": "fedora-35"}, {"os": "fedora-36"},
+          {"os": "fedora-35"}, {"os": "fedora-45"},
           {"os": "ubuntu-focal"}, {"os": "ubuntu-jammy"}
         ]
       }'
@@ -68,7 +68,7 @@ jobs:
         "include": [
           {"os": "debian-bullseye"}, {"os": "debian-bookworm"},
           {"os": "centos-8"},
-          {"os": "fedora-35"}, {"os": "fedora-36"},
+          {"os": "fedora-35"}, {"os": "fedora-45"},
           {"os": "ubuntu-focal"}, {"os": "ubuntu-jammy"}
         ]
       }'

@@ -66,7 +66,15 @@ jobs:
           if-no-files-found: error
 
   test:
+    # Can't run Fedora 45 x86_64 job on a self-hosted Ubuntu 20.04 runner,
+    # because it has kernel 5.4.0: before 5.6, where openat2 arrived. The
+    # 'Extract test libraries' step uses `tar` inside the
+    # `packpack/packpack:fedora-45` container. The `tar` version from Fedora 45
+    # requires openat2 due to CVE-2025-45582.
+    #
+    # https://github.com/mirror/tar/commit/75b03fdff48916bd0654677ed21379bdb0db016d
     runs-on: ${{ inputs.arch == 'aarch64' && 'ubuntu-26.04-arm' ||
+                 matrix.os == 'fedora-45' && 'ubuntu-latest' ||
                  fromJSON('["self-hosted", "Linux", "x86_64", "regular"]') }}
 
     timeout-minutes: 60
