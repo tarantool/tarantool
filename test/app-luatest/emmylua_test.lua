@@ -612,6 +612,53 @@ local modules = {
             {fixture = 'call.lua', expect = 'log.cfg_options'},
         },
     },
+    {
+        name = 'merger',
+        source = 'src/box/lua/merger.lua',
+        deps = {'third_party/luafun/fun.lua'},
+        fixtures = 'test/app-luatest/emmylua/merger',
+        diagnostics = {
+            fixture = 'iterators.lua',
+            forbidden = {'undefined-field'},
+        },
+        type_name = 'merger',
+        fields = {
+            new = 'Create a new merger',
+            new_tuple_source = 'from a tuple source',
+            new_buffer_source = 'from a buffer source',
+            new_table_source = 'from a table source',
+            new_source_frombuffer = 'Create a source from one buffer',
+            new_source_fromtable = 'Create a source from one table',
+        },
+        signatures = {
+            {fixture = 'sig_new.lua',
+             expect = 'new(key_def: any, sources: merger_object[]'},
+            {fixture = 'sig_new_tuple_source.lua',
+             expect = 'new_tuple_source(gen: function, param: any, ' ..
+                 'state: any)'},
+            {fixture = 'sig_new_buffer_source.lua',
+             expect = 'new_buffer_source(gen: function, param: any, ' ..
+                 'state: any)'},
+            {fixture = 'sig_new_table_source.lua',
+             expect = 'new_table_source(gen: function, param: any, ' ..
+                 'state: any)'},
+            {fixture = 'sig_new_source_frombuffer.lua',
+             expect = 'new_source_frombuffer(buf: ffi.cdata*)'},
+            {fixture = 'sig_new_source_fromtable.lua',
+             expect = 'new_source_fromtable(tbl: table)'},
+        },
+        objects = {
+            {
+                fixture = 'object.lua',
+                type_name = 'merger_object',
+                fields = {
+                    select = 'Access the contents',
+                    pairs = 'Return a luafun iterator',
+                    ipairs = 'An alias',
+                },
+            },
+        },
+    },
 }
 
 local function normalize(value)
@@ -772,6 +819,10 @@ local function run_module_test(spec)
         emmylua.copy_file(
             fio.pathjoin(root, spec.source),
             fio.pathjoin(workspace, spec.name .. '.lua'))
+        for _, dep in ipairs(spec.deps or {}) do
+            emmylua.copy_file(fio.pathjoin(root, dep),
+                fio.pathjoin(workspace, fio.basename(dep)))
+        end
         copy_fixtures(workspace, spec)
 
         client = emmylua.new_client({
