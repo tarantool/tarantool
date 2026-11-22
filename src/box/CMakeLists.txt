@@ -47,6 +47,7 @@ set(BOX_FILES
     lua/iproto_stub.lua
     lua/read_view.lua
     lua/session.lua
+    lua/slab_stub.lua
 )
 lua_stub(box FILES ${BOX_FILES} RETURN box)
 lua_stub(config FILES lua/config/init.lua RETURN m)
