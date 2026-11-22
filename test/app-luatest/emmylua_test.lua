@@ -799,6 +799,9 @@ local modules = {
         fixtures = 'test/app-luatest/emmylua/box',
         type_name = 'box',
         fields = {
+            watch = 'Create a local watcher',
+            watch_once = 'Get the current key value',
+            broadcast = 'Update a state and notify',
             execute = 'Make SQL statements callable from Lua functions',
             prepare = 'Prepare an SQL statement',
             once = 'Execute a function, provided it has not been executed',
@@ -831,6 +834,13 @@ local modules = {
                 fields = {
                     csavepoint = 'the internal savepoint descriptor',
                     txn_id = 'the transaction identifier',
+                },
+            },
+            {
+                fixture = 'watcher.lua',
+                type_name = 'box.watcher',
+                fields = {
+                    unregister = 'Unregister the watcher',
                 },
             },
             {

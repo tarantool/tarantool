@@ -339,6 +339,46 @@ local function execute(sql, params) end
 ---@return box.prepared_table Result the prepared statement object.
 local function prepare(sql) end
 
+---@class box.watcher
+---A watcher handle returned by `box.watch()`.
+---
+---@field unregister fun(self: box.watcher) Unregister the watcher.
+
+---@alias box.system_event
+---| 'box.id' identification of the instance.
+---| 'box.status' generic information about the instance status.
+---| 'box.election' the most recent writable leader information.
+---| 'box.schema' schema-related data.
+---| 'box.shutdown' whether there is an active shutdown request.
+
+---Subscribe to events broadcast by a local host.
+---
+---The watcher callback takes two arguments: the key name and the current key
+---value. The callback is always invoked in a new fiber and is never executed
+---in parallel with itself.
+---
+---@param key string The key name of the event to subscribe to.
+---@param func function The callback to invoke when the key value is updated.
+---@return box.watcher Result a watcher handle with an `unregister()` method.
+local function watch(key, func) end
+
+---Return the current value of a given notification key.
+---
+---This is an alternative to `box.watch()` when the caller only needs the
+---current value without subscribing to future changes.
+---
+---@param key string The key name.
+---@return any Result the key value.
+local function watch_once(key) end
+
+---Update the value of a particular key and notify all key watchers of the
+---update.
+---
+---@param key string The key name of the event.
+---@param value any Data that can be encoded in MsgPack.
+---@return nil
+local function broadcast(key, value) end
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -354,12 +394,26 @@ local function prepare(sql) end
 ---The contents of the `box` module can be inspected at runtime with `box`,
 ---with no arguments. The `box` module contains:
 ---
+---**Event watchers**
+---
+---The `box` module contains features related to event subscriptions, also
+---known as watchers. An event is a state change or a system update. A state
+---is an internally stored key-value pair; its value can be encoded as
+---MsgPack. A watcher is a callback invoked when a state change occurs.
+---
+---A watcher callback takes two arguments: the key name and the current key
+---value. It is always invoked in a new fiber, so it is allowed to yield. A
+---watcher callback is never executed in parallel with itself.
+---
+---System events have names starting with the reserved `box.` prefix:
+---`box.id`, `box.status`, `box.election`, `box.schema` and `box.shutdown`.
 ---**Functions for SQL**
 ---
 ---The `box` module contains functions related to SQL. `box.execute()` makes
 ---SQL statements callable from Lua routines. `box.prepare()` compiles an SQL
 ---statement and returns a prepared statement object that can be executed
 ---multiple times.
+---
 ---**Transaction management**
 ---
 ---The `box` module contains functions for transaction management. The
@@ -372,6 +426,9 @@ local function prepare(sql) end
 ---inside transactions except as the first request after `box.begin()`.
 ---
 local box = {
+    watch = watch,
+    watch_once = watch_once,
+    broadcast = broadcast,
     execute = execute,
     prepare = prepare,
     begin = begin,
@@ -390,6 +447,11 @@ local box = {
 }
 
 ---@class box
+---@field watch fun(key: string, func: function): box.watcher Create a local
+---    watcher.
+---@field watch_once fun(key: string): any Get the current key value.
+---@field broadcast fun(key: string, value: any) Update a state and notify
+---    all key watchers.
 ---@field execute fun(sql: string, params?: table): table Make SQL statements
 ---    callable from Lua functions.
 ---@field prepare fun(sql: string): box.prepared_table Prepare an SQL statement.
