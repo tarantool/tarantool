@@ -494,6 +494,14 @@ local box_info = {}
 ---@diagnostic disable-next-line: missing-fields
 local box_iproto = {}
 
+---@type box.slab
+---@diagnostic disable-next-line: missing-fields
+local box_slab = {}
+
+---@type box.runtime
+---@diagnostic disable-next-line: missing-fields
+local box_runtime = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -602,6 +610,11 @@ local box_iproto = {}
 ---The `box.ctl` submodule contains functions for controlling the server
 ---state, recovery and triggers.
 ---
+---**Slab allocator**
+---
+---The `box.slab` submodule provides access to slab allocator statistics.
+---`box.runtime.info()` reports memory usage for the Lua runtime.
+---
 ---**Transaction management**
 ---
 ---The `box` module contains functions for transaction management. The
@@ -615,6 +628,8 @@ local box_iproto = {}
 ---
 local box = {
     session = box_session,
+    slab = box_slab,
+    runtime = box_runtime,
     iproto = box_iproto,
     info = box_info,
     index = box_index,

@@ -800,6 +800,8 @@ local modules = {
         type_name = 'box',
         fields = {
             session = 'the `box.session` submodule',
+            slab = 'the `box.slab` submodule',
+            runtime = 'the `box.runtime` submodule',
             iproto = 'the `box.iproto` submodule',
             info = 'the `box.info` submodule',
             index = 'the `box.index` submodule',
@@ -1417,6 +1419,65 @@ local modules = {
                 },
             },
             },
+    },
+    {
+        name = 'box_slab',
+        source = 'src/box/lua/slab_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/box_slab',
+        type_name = 'box.slab',
+        fields = {
+            info = 'Show an aggregated memory usage report',
+            stats = 'Show a detailed memory usage report',
+        },
+        objects = {
+            {
+                fixture = 'info.lua',
+                type_name = 'box.slab.info',
+                fields = {
+                    items_size = 'memory allocated only for tuples',
+                    items_used = 'memory used only for tuples',
+                    items_used_ratio = 'items_used / items_size',
+                    quota_size = 'memory limit for the slab allocator',
+                    quota_used = 'memory used by the slab allocator',
+                    quota_used_ratio = 'quota_used / quota_size',
+                    arena_size = 'memory allocated for tuples and indexes',
+                    arena_used = 'memory used for tuples and indexes',
+                    arena_used_ratio = 'arena_used / arena_size',
+                },
+            },
+            {
+                fixture = 'stats.lua',
+                type_name = 'box.slab.stats',
+                fields = {
+                    mem_free = 'allocated but currently unused memory',
+                    mem_used = 'memory used for tuples and indexes',
+                    item_count = 'the number of stored items',
+                    item_size = 'the size of each data item',
+                    slab_count = 'the number of allocated slabs',
+                    slab_size = 'the size of each allocated slab',
+                },
+            },
+        },
+    },
+    {
+        name = 'box_runtime',
+        source = 'src/box/lua/slab_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/box_runtime',
+        type_name = 'box.runtime',
+        fields = {
+            info = 'Show a memory usage report for the Lua runtime',
+        },
+        objects = {
+            {
+                fixture = 'info.lua',
+                type_name = 'box.runtime.info',
+                fields = {
+                    lua = 'the size of the Lua heap',
+                    maxalloc = 'the maximum size of the runtime memory',
+                    used = 'the number of bytes used by the runtime memory',
+                },
+            },
+        },
     },
 }
 
