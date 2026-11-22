@@ -1,0 +1,59 @@
+-- luacheck: ignore 212 unused arguments: this file only holds annotations.
+
+---The `box.error` submodule is used to work with errors in an application.
+---For example, it can get information about the last error raised by
+---Tarantool or raise custom errors manually.
+---
+---The difference between raising an error using `box.error` and Lua's
+---built-in `error` function is that when the error reaches the client, its
+---error code is preserved. In contrast, a Lua error would always be presented
+---to the client as `ER_PROC_LUA`.
+---
+---**Example:**
+---
+---```lua
+---local error = box.error.new({code = 0, reason = 'custom error'})
+---error:raise()
+---```
+---
+---An error object can be created with `box.error.new()` and raised with
+---`box.error()` or `error_object:raise()`. The same overloads are available
+---for `box.error()` and `box.error.new()`.
+---
+---@class box.error
+---@field last fun(): box.error_object? Get the last raised error.
+---@field clear fun() Clear the errors.
+---@field new fun(...): box.error_object Create an error but do not raise it.
+---@field set fun(error: box.error_object) Set the specified error as the
+---    last system error explicitly.
+---@field is fun(object: any): boolean Verify whether the argument is an
+---    error cdata object.
+---@operator call(any): nil
+
+---@class box.error_object
+---An object that defines an error. It is returned by `box.error.new()` and
+---`box.error.last()`.
+---
+---@field code number The error code.
+---@field type string The error type.
+---@field message string The error message.
+---@field trace table The error trace.
+---@field errno? number A C standard error number for system errors.
+---@field reason? string The `box.info.ro_reason` value for a READONLY error.
+---@field prev? box.error_object The previous error in the error list.
+---@field name? string The error name.
+---@field state? string The election state for a READONLY error.
+---@field leader_id? number The replica set leader id for a READONLY error.
+---@field leader_uuid? string The replica set leader UUID for a READONLY
+---    error.
+---@field queue_owner_id? number The synchronous queue owner id for a
+---    READONLY error.
+---@field queue_owner_uuid? string The synchronous queue owner UUID for a
+---    READONLY error.
+---@field term? number The election term for a READONLY error.
+---@field unpack fun(self: box.error_object): table Get error details.
+---@field raise fun(self: box.error_object) Raise the current error.
+---@field set_prev fun(self: box.error_object,
+---    prev: box.error_object) Set the previous error.
+
+return nil

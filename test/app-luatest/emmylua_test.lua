@@ -800,6 +800,7 @@ local modules = {
         type_name = 'box',
         fields = {
             session = 'the `box.session` submodule',
+            error = 'the `box.error` submodule',
             ctl = 'the `box.ctl` submodule',
             backup = 'the `box.backup` submodule',
             read_view = 'the `box.read_view` submodule',
@@ -1062,6 +1063,44 @@ local modules = {
             make_bootstrap_leader = 'Make the instance a bootstrap leader',
         },
         objects = {},
+    },
+    {
+        name = 'box_error',
+        source = 'src/box/lua/error_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/box_error',
+        type_name = 'box.error',
+        fields = {
+            last = 'Get the last raised error',
+            clear = 'Clear the errors',
+            new = 'Create an error but do not raise it',
+            set = 'Set the specified error',
+            is = 'Verify whether the argument is an error cdata object',
+        },
+        objects = {
+            {
+                fixture = 'object.lua',
+                type_name = 'box.error_object',
+                fields = {
+                    code = 'the error code',
+                    type = 'the error type',
+                    message = 'the error message',
+                    trace = 'the error trace',
+                    errno = 'a C standard error number',
+                    reason = 'the `box.info.ro_reason` value',
+                    prev = 'the previous error',
+                    name = 'the error name',
+                    state = 'the election state',
+                    leader_id = 'the replica set leader id',
+                    leader_uuid = 'the replica set leader UUID',
+                    queue_owner_id = 'the synchronous queue owner id',
+                    queue_owner_uuid = 'the synchronous queue owner UUID',
+                    term = 'the election term',
+                    unpack = 'Get error details',
+                    raise = 'Raise the current error',
+                    set_prev = 'Set the previous error',
+                },
+            },
+        },
     },
 }
 
