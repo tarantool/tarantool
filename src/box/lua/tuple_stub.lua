@@ -1,0 +1,69 @@
+-- luacheck: ignore 212 unused arguments: this file only holds annotations.
+
+---The `box.tuple` submodule provides read-only access to the `tuple`
+---userdata type. It allows selective retrieval of field contents, retrieval
+---of information about size, iteration over all the fields, and conversion
+---to a Lua table.
+---
+---**Example:**
+---
+---```lua
+---tuple = box.tuple.new({'scalar1', 'scalar2'})
+---lua_table = tuple:totable()
+---scalar1, scalar2 = tuple:unpack()
+---```
+---
+---@class box.tuple
+---@field new fun(value: any, opts?: table): box.tuple_object Create a tuple.
+---@field is fun(object: any): boolean Check whether an object is a tuple.
+---@field bsize fun(tuple: box.tuple_object): number Get the count of bytes.
+---@field find fun(tuple: box.tuple_object, ...: any): number Find a field.
+---@field findall fun(tuple: box.tuple_object, ...: any): number[] Find all
+---    matching fields.
+---@field format fun(tuple: box.tuple_object): table Get the tuple format.
+---@field info fun(tuple: box.tuple_object): table Get tuple memory usage.
+---@field next fun(tuple: box.tuple_object, pos?: number): integer, any Get
+---    the next field value.
+---@field pairs fun(tuple: box.tuple_object): fun(...): (integer, any),
+---    box.tuple_object, nil Prepare for iterating.
+---@field totable fun(tuple: box.tuple_object, start?: number,
+---    stop?: number): any[] Get fields as a table.
+---@field tomap fun(tuple: box.tuple_object, opts?: table): table Get fields
+---    along with key-value pairs.
+---@field transform fun(tuple: box.tuple_object, start: number,
+---    count: number, ...: any): box.tuple_object Remove and replace fields.
+---@field unpack fun(tuple: box.tuple_object, start?: number,
+---    stop?: number): any... Get tuple fields.
+---@field update fun(tuple: box.tuple_object,
+---    ops: table[]): box.tuple_object Update a tuple.
+---@field upsert fun(tuple: box.tuple_object,
+---    ops: table[]): box.tuple_object Update a tuple ignoring errors.
+
+---@class box.tuple_object
+---A tuple userdata object.
+---
+---@operator len: integer
+---@field bsize fun(self: box.tuple_object): number Get the count of bytes.
+---@field info fun(self: box.tuple_object): table Get tuple memory usage.
+---@field format fun(self: box.tuple_object): table Get the tuple format.
+---@field next fun(self: box.tuple_object, pos?: number): integer, any Get
+---    the next field value.
+---@field pairs fun(self: box.tuple_object): fun(...): (integer, any),
+---    box.tuple_object, nil Prepare for iterating.
+---@field find fun(self: box.tuple_object, ...: any): number Find a field.
+---@field findall fun(self: box.tuple_object, ...: any): number[] Find all
+---    matching fields.
+---@field totable fun(self: box.tuple_object, start?: number,
+---    stop?: number): any[] Get fields as a table.
+---@field tomap fun(self: box.tuple_object, opts?: table): table Get fields
+---    along with key-value pairs.
+---@field transform fun(self: box.tuple_object, start: number,
+---    count: number, ...: any): box.tuple_object Remove and replace fields.
+---@field unpack fun(self: box.tuple_object, start?: number,
+---    stop?: number): any... Get tuple fields.
+---@field update fun(self: box.tuple_object,
+---    ops: table[]): box.tuple_object Update a tuple.
+---@field upsert fun(self: box.tuple_object,
+---    ops: table[]): box.tuple_object Update a tuple ignoring errors.
+
+return nil
