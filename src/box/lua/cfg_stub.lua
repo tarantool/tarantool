@@ -1,0 +1,461 @@
+-- luacheck: ignore 212 unused arguments: this file only holds annotations.
+
+---The `box.cfg` submodule is used for specifying server configuration
+---parameters.
+---
+---To view the current configuration, use `box.cfg` without braces. To set
+---parameters, use `box.cfg{key = value}`. Parameters that are not specified
+---explicitly are set to their default values.
+---
+---The first `box.cfg{...}` call initiates Tarantool's database module.
+---
+---**Examples:**
+---
+---```tarantoolsession
+---tarantool> box.cfg{listen = 3301}
+---
+---...
+---
+---tarantool> box.cfg
+------
+---- checkpoint_count: 2
+---  memtx_memory: 268435456
+---  read_only: false
+---...
+---```
+---
+---@class box.cfg
+---@field background? boolean Run the server as a background task. The log and
+---    pid_file parameters must be non-null for this to work. Default: false
+---    Dynamic: no
+---@field coredump? boolean Create coredump files. Default: false Dynamic: no
+---@field custom_proc_title? string Add the given string to the server's
+---    process title (what's shown in the COMMAND column for ps -ef and top -c
+---    commands). Default: nil Dynamic: yes
+---@field listen? string|number The read/write data port number or URI
+---    (Universal Resource Identifier) string. Has no default value, so **must
+---    be specified** if connections occur from the remote clients that don't
+---    use the "admin port". Connections made with listen = {URI} are called
+---    "binary port" or "binary protocol" connections. Dynamic: yes
+---@field memtx_dir? string A directory where memtx stores snapshot (.snap)
+---    files. A relative path in this option is interpreted as relative to
+---    work_dir. Default: "." Dynamic: no
+---@field pid_file? string Store the process id in this file. Can be relative
+---    to work_dir. A typical value is "`tarantool.pid`".
+---    Default: nil Dynamic: no
+---@field read_only? boolean Say box.cfg{read_only=true...} to put the server
+---    instance in read-only mode. After this, any requests that try to change
+---    persistent data will fail with error ER_READONLY. Read-only mode should
+---    be used for master-replica replication. Read-only mode does not affect
+---    data-change requests for spaces defined as temporary.
+---    Although read-only
+---    mode prevents the server from writing to the WAL, it does not prevent
+---    writing diagnostics with the log module. Default: false Dynamic: yes
+---@field sql_cache_size? number The maximum number of bytes in the cache for
+---    SQL prepared statements. (The number of bytes that are actually used
+---    can be seen with box.info.sql().cache.size.). Default: 5242880 Dynamic:
+---    yes
+---@field vinyl_dir? string A directory where vinyl files or subdirectories
+---    will be stored. Can be relative to work_dir. If not specified, defaults
+---    to work_dir. Default: "." Dynamic: no
+---@field vinyl_timeout? number The vinyl storage engine has a scheduler which
+---    does compaction. When vinyl is low on available memory, the compaction
+---    scheduler may be unable to keep up with incoming update requests. In
+---    that situation, queries may time out after vinyl_timeout seconds. This
+---    should rarely occur, since normally vinyl would throttle inserts when
+---    it is running low on compaction bandwidth. Compaction can also be
+---    ordered manually with `index_object:compact()`.
+---    Default: 60 Dynamic: yes
+---@field username? string UNIX user name to switch to after start.
+---    Default: nil Dynamic: no
+---@field wal_dir? string A directory where write-ahead log (.xlog) files are
+---    stored. A relative path in this option is interpreted as relative to
+---    work_dir. Default: "." Dynamic: no
+---@field work_dir? string A directory where database working files will be
+---    stored. The server instance switches to work_dir with `chdir(2)`
+---    after start. Can be relative to the current directory. If not
+---    specified, defaults to the current directory. Other directory
+---    parameters may be relative to work_dir; for example, a relative
+---    `wal_dir` is resolved against `work_dir`. Dynamic: no
+---@field worker_pool_threads? number The maximum number of threads to use
+---    during execution of certain internal processes (currently
+---    socket.getaddrinfo() and coio_call()). Default: 4 Dynamic: yes
+---@field strip_core? boolean Whether coredump files should include memory
+---    allocated for tuples. (This can be large if Tarantool runs under heavy
+---    load.) Setting to true means "do not include". In an older version of
+---    Tarantool the default value of this parameter was false. Default: true
+---    Dynamic: no
+---@field memtx_use_mvcc_engine? boolean Enable transactional manager if set
+---    to true. Default: false Dynamic: no
+---@field memtx_memory? number How much memory Tarantool allocates to store
+---    tuples. When the limit is reached, INSERT or UPDATE requests begin
+---    failing with error ER_MEMORY_ISSUE. The server does not go beyond the
+---    memtx_memory limit to allocate tuples, but there is additional memory
+---    used to store indexes and connection information. Default: 256 * 1024 *
+---    1024 = 268435456 bytes Dynamic: yes but it cannot be decreased
+---@field memtx_max_tuple_size? number Size of the largest allocation unit,
+---    for the memtx storage engine. It can be increased if it is necessary to
+---    store large tuples. Default: 1024 * 1024 = 1048576 bytes Dynamic: yes
+---@field memtx_min_tuple_size? number Size of the smallest allocation unit.
+---    It can be decreased if most of the tuples are very small. Default: 16
+---    bytes Dynamic: no
+---@field memtx_allocator? string Specify the allocator that manages memory
+---    for memtx tuples. Possible values: `system`, `small`. Default:
+---    'small' Dynamic: no
+---@field memtx_sort_threads? number Since: 3.0.0. Default:
+---    box.NULL Dynamic: no
+---@field slab_alloc_factor? number The multiplier for computing the sizes of
+---    memory chunks that tuples are stored in. A lower value may result in
+---    less wasted memory depending on the total amount of memory available
+---    and the distribution of item sizes. Default: 1.05 Dynamic: no
+---@field slab_alloc_granularity? number Specify the granularity (in bytes) of
+---    memory allocation in the small allocator. The
+---    memtx.slab_alloc_granularity value should meet the following
+---    conditions: the value is a power of two and is greater than or
+---    equal to 4. Default: 8 bytes Dynamic: no
+---@field vinyl_bloom_fpr? number Bloom filter false positive rate -- the
+---    suitable probability of the bloom filter
+---    <https://en.wikipedia.org/wiki/Bloom_filter> to give a wrong result.
+---    The vinyl_bloom_fpr setting is a default value for one of the options
+---    in the Options for space_object:create_index() chart. Default: 0.05
+---    Dynamic: no
+---@field vinyl_cache? number The cache size for the vinyl storage engine. The
+---    cache can be resized dynamically. Default: 128 * 1024 * 1024 =
+---    134217728 bytes Dynamic: yes
+---@field vinyl_max_tuple_size? number Size of the largest allocation unit,
+---    for the vinyl storage engine. It can be increased if it is necessary to
+---    store large tuples. See also: memtx_max_tuple_size. Default: 1024 *
+---    1024 = 1048576 bytes Dynamic: no
+---@field vinyl_memory? number The maximum number of in-memory bytes that
+---    vinyl uses. Default: 128 * 1024 * 1024 = 134217728 bytes Dynamic: yes
+---    but it cannot be decreased
+---@field vinyl_page_size? number Page size. Page is a read/write unit for
+---    vinyl disk operations. The vinyl_page_size setting is a default value
+---    for one of the options in the Options for space_object:create_index()
+---    chart. Default: 8 * 1024 = 8192 bytes Dynamic: no
+---@field vinyl_range_size? number The default maximum range size for a vinyl
+---    index, in bytes. The maximum range size affects the decision whether to
+---    split a range. Dynamic: no
+---@field vinyl_run_count_per_level? number The maximal number of runs per
+---    level in vinyl LSM tree. If this number is exceeded, a new level is
+---    created. The vinyl_run_count_per_level setting is a default value for
+---    one of the options in the Options for space_object:create_index()
+---    chart. Default: 2 Dynamic: no
+---@field vinyl_run_size_ratio? number Ratio between the sizes of different
+---    levels in the LSM tree. The vinyl_run_size_ratio setting is a default
+---    value for one of the options in the Options for
+---    space_object:create_index() chart. Default: 3.5 Dynamic: no
+---@field vinyl_read_threads? number The maximum number of read threads that
+---    vinyl can use for some concurrent operations, such as I/O and
+---    compression. Default: 1 Dynamic: no
+---@field vinyl_write_threads? number The maximum number of write threads that
+---    vinyl can use for some concurrent operations, such as I/O and
+---    compression. Default: 4 Dynamic: no
+---@field checkpoint_interval? number The interval in seconds between actions
+---    by the checkpoint daemon. If the option is set to a value greater than
+---    zero, and there is activity that causes change to a database, then the
+---    checkpoint daemon calls box.snapshot()
+---    every checkpoint_interval
+---    seconds, creating a new snapshot file each time. If the option is set
+---    to zero, the checkpoint daemon is disabled. Default: 3600 (one hour)
+---    Dynamic: yes
+---@field checkpoint_count? number The maximum number of snapshots that are
+---    stored in the memtx_dir directory. If the number of snapshots after
+---    creating a new one exceeds this value, the Tarantool garbage collector
+---    deletes old snapshots. If the option is set to zero, the garbage
+---    collector does not delete old snapshots. Default: 2 Dynamic: yes
+---@field checkpoint_wal_threshold? number The threshold for the total size in
+---    bytes for all WAL files created since the last checkpoint. Once the
+---    configured threshold is exceeded, the WAL thread notifies the
+---    checkpoint daemon that it must make a new checkpoint and delete old WAL
+---    files. Default: 10^18 (a large number so in effect there is no limit by
+---    default) Dynamic: yes
+---@field force_recovery? boolean If force_recovery equals true, Tarantool
+---    tries to continue if there is an error while reading a snapshot file
+---    (at server instance start) or a write-ahead log file (at server
+---    instance start or when applying an update at a replica): skips invalid
+---    records, reads as much data as possible and lets the process finish
+---    with a warning. Users can prevent the error from recurring by writing
+---    to the database and executing box.snapshot().
+---    Default: false Dynamic: no
+---@field wal_max_size? number The maximum number of bytes in a single
+---    write-ahead log file. When a request would cause an .xlog file to
+---    become larger than wal_max_size, Tarantool creates a new WAL file.
+---    Default: 268435456 (256 * 1024 * 1024) bytes Dynamic: no
+---@field snap_io_rate_limit? number Reduce the throttling effect of
+---    box.snapshot() on
+---    INSERT/UPDATE/DELETE performance by setting a limit on how many
+---    megabytes per second it can write to disk. The same can be achieved by
+---    splitting wal_dir and memtx_dir locations and moving snapshots to a
+---    separate disk. The limit also affects what box.stat.vinyl().regulator
+---    may show for the write rate of dumps to .run and .index files.
+---    Default: nil Dynamic: yes
+---@field wal_mode? string Specify fiber-WAL-disk synchronization mode:
+---    `none`, `write`, `fsync`. Default: "write" Dynamic: no
+---@field wal_dir_rescan_delay? number The time interval in seconds between
+---    periodic scans of the write-ahead-log file directory, when checking for
+---    changes to write-ahead-log files for the sake of replication or hot
+---    standby. Default: 2 Dynamic: no
+---@field wal_queue_max_size? number The size of the queue (in bytes) used by
+---    a replica to submit new transactions to a write-ahead log (WAL). This
+---    option helps limit the rate at which a replica submits transactions to
+---    the WAL. Limiting the queue size might be useful when a replica is
+---    trying to sync with a master and reads new transactions faster than
+---    writing them to the WAL. Default: 16777216 bytes Dynamic: yes
+---@field wal_cleanup_delay? number The delay in seconds used to prevent the
+---    Tarantool garbage collector from immediately removing write-ahead log
+---    files after a node restart. This delay eliminates possible erroneous
+---    situations when the master deletes WALs needed by replicas after
+---    restart. As a consequence, replicas sync with the master faster after
+---    its restart and don't need to download all the data again. Once all the
+---    nodes in the replica set are up and running, a scheduled garbage
+---    collection is started again even if wal_cleanup_delay has not expired.
+---    Default: 14400 seconds Dynamic: yes
+---@field wal_ext? any (**Enterprise Edition only**) Allows you to add
+---    auxiliary information to each write-ahead log record. For example, you
+---    can enable storing an old and new tuple for each CRUD operation
+---    performed. This information might be helpful for implementing a CDC
+---    (Change Data Capture) utility that transforms a data replication
+---    stream. Default: nil Dynamic: yes
+---@field secure_erasing? boolean (**Enterprise Edition only**) If **true**,
+---    forces Tarantool to overwrite a data file a few times before deletion
+---    to render recovery of a deleted file impossible. The option applies to
+---    both .xlog and .snap files as well as Vinyl data files. Default: false
+---    Dynamic: yes
+---@field hot_standby? boolean Whether to start the server in **hot standby**
+---    mode. Default: false Dynamic: no
+---@field replication? string|table If replication is not an empty string, the
+---    instance is considered to be a Tarantool replica. The replica will try
+---    to connect to the master specified in replication with a URI (Universal
+---    Resource Identifier), for example, `user:password@host:port`.
+---    Default: nil Dynamic: yes
+---@field replication_anon? boolean A Tarantool replica can be anonymous. This
+---    type of replica is read-only (but you still can write to temporary and
+---    replica-local spaces), and it isn't present in the _cluster space.
+---    Default: false Dynamic: yes
+---@field bootstrap_leader? string|number A bootstrap leader for a
+---    replica set. You can pass a bootstrap leader's URI, UUID, or name.
+---    Since 3.0.0. Default: nil Dynamic: yes
+---@field bootstrap_strategy? string Specify a strategy used to bootstrap
+---    a replica set: `auto`, `config`, `supervised`, `legacy` (deprecated).
+---    Since 2.11.0. Default: auto Dynamic: yes
+---@field replication_connect_timeout? number The number of seconds that a
+---    replica will wait when trying to connect to a master in a cluster. See
+---    orphan status for details. Default: 30 Dynamic: yes
+---@field replication_connect_quorum? number The number of nodes to be up
+---    and running to start a replica set. Deprecated since 2.11.0.
+---    Default: nil Dynamic: yes
+---@field replication_skip_conflict? boolean By default, if a replica adds a
+---    unique key that another replica has added, replication stops with error
+---    = ER_TUPLE_FOUND. Default: false Dynamic: yes
+---@field replication_sync_lag? number The maximum lag allowed for a replica.
+---    When a replica syncs (gets updates from a master), it may not catch up
+---    completely. The number of seconds that the replica is behind the master
+---    is called the "lag". Syncing is considered to be complete when the
+---    replica's lag is less than or equal to replication_sync_lag. Default:
+---    10 Dynamic: yes
+---@field replication_sync_timeout? number The number of seconds that a node
+---    waits when trying to sync with other nodes in a replica set (see
+---    bootstrap_strategy), after connecting or during configuration update.
+---    This could fail indefinitely if replication_sync_lag is smaller than
+---    network latency, or if the replica cannot keep pace with master
+---    updates. If replication_sync_timeout expires, the replica enters orphan
+---    status. Default: 0 Dynamic: yes
+---@field replication_timeout? number If the master has no updates to send to
+---    the replicas, it sends heartbeat messages every replication_timeout
+---    seconds, and each replica sends an ACK packet back. Default: 1 Dynamic:
+---    yes
+---@field replicaset_uuid? string As described in section "Replication
+---    architecture", each replica set is identified by a universally unique
+---    identifier
+---    <https://en.wikipedia.org/wiki/Universally_unique_identifier> called
+---    **replica set UUID**, and each instance is identified by an instance
+---    **UUID**. Default: nil Dynamic: no
+---@field instance_uuid? string For replication administration purposes, it is
+---    possible to set the universally unique identifiers
+---    <https://en.wikipedia.org/wiki/Universally_unique_identifier> of the
+---    instance (instance_uuid) and the replica set (replicaset_uuid), instead
+---    of having the system generate the values. Default: nil Dynamic: no
+---@field replication_synchro_quorum? number For synchronous replication only.
+---    This option tells how many replicas should confirm the receipt of a
+---    synchronous transaction before it can finish its commit. Default: N / 2
+---    + 1 (before version 2.10.0 , the default value was 1)
+---    Dynamic: yes
+---@field replication_synchro_timeout? number For synchronous replication
+---    only. Tells how many seconds to wait for a synchronous transaction
+---    quorum replication until it is declared failed and is rolled back.
+---    Default: 5 Dynamic: yes
+---@field replication_threads? number The number of threads spawned to decode
+---    the incoming replication data. Default: 1 Dynamic: **no**
+---@field election_mode? string Specify the role of a replica set node in the
+---    leader election process. Default: 'off' Dynamic: yes
+---@field election_timeout? number Specify the timeout between election rounds
+---    in the leader election process if the previous round ended up with a
+---    split-vote. Default: 5 Dynamic: yes
+---@field election_fencing_mode? string In earlier Tarantool versions, use
+---    election_fencing_enabled instead. Default: 'soft' Dynamic: yes
+---@field instance_name? string Specify the instance name. This value must be
+---    unique in a replica set. Default: nil Dynamic: no
+---@field replicaset_name? string Specify the name of a replica set to which
+---    this instance belongs. This value must be the same for all instances of
+---    the replica set. Default: nil Dynamic: no
+---@field cluster_name? string Specify the name of a cluster to which this
+---    instance belongs. This value must be the same for all instances of the
+---    cluster. Default: nil Dynamic: no
+---@field io_collect_interval? number The instance will sleep for
+---    io_collect_interval seconds between iterations of the event loop. Can
+---    be used to reduce CPU load in deployments in which the number of client
+---    connections is large, but requests are not so frequent (for example,
+---    each connection issues just a handful of requests per second).
+---    Default: nil Dynamic: yes
+---@field net_msg_max? number To handle messages, Tarantool allocates fibers.
+---    To prevent fiber overhead from affecting the whole system, Tarantool
+---    restricts how many messages the fibers handle, so that some pending
+---    requests are blocked. Default: 768 Dynamic: yes
+---@field readahead? number The size of the read-ahead buffer associated with
+---    a client connection. The larger the buffer, the more memory an active
+---    connection consumes and the more requests can be read from the
+---    operating system buffer in a single system call. The rule of thumb is
+---    to make sure the buffer can contain at least a few dozen requests.
+---    Therefore, if a typical tuple in a request is large, e.g. a few
+---    kilobytes or even megabytes, the read-ahead buffer size should be
+---    increased. If batched request processing is not used, it's prudent to
+---    leave this setting at its default. Default: 16320 Dynamic: yes
+---@field iproto_threads? number The number of network threads. There can be
+---    unusual workloads where the network thread is 100% loaded and the
+---    transaction processor thread is not, so the network thread is a
+---    bottleneck. In that case set iproto_threads to 2 or more. The operating
+---    system kernel will determine which connection goes to which thread.
+---    Default: 1 Dynamic: no
+---@field log_level? number Specify the level of detail the log has. There are
+---    the following levels: 0 (`fatal`), 1 (`syserror`), 2 (`error`),
+---    3 (`crit`), 4 (`warn`), 5 (`info`), 6 (`verbose`), 7 (`debug`).
+---    Default: 5 Dynamic: yes
+---@field log? string By default, Tarantool sends the log to the standard
+---    error stream (stderr). Dynamic: no
+---@field log_nonblock? boolean If log_nonblock equals **true**, Tarantool
+---    does not block during logging when the system is not ready for writing,
+---    and drops the message instead. If log_level is high, and many messages
+---    go to the log, setting log_nonblock to **true** may improve logging
+---    performance at the cost of some log messages getting lost.
+---    Default: nil Dynamic: no
+---@field too_long_threshold? number If processing a request takes longer than
+---    the given value (in seconds), warn about it in the log. Has effect only
+---    if log_level is greater than or equal to 4 (WARNING). Default: 0.5
+---    Dynamic: yes
+---@field log_format? string Log entries have two possible formats:
+---    `plain` and `json`. Default: 'plain' Dynamic: yes
+---@field log_modules? table Configure the specified log levels (log_level)
+---    for different modules. Default: blank Dynamic: yes
+---@field audit_extract_key? boolean Since 3.0.0. Default:
+---    false
+---@field audit_filter? table Enable logging for a specified subset of audit
+---    events. Possible values are event names or groups, for example,
+---    `audit`, `auth`, `priv`, `password_change`, or `custom` for custom
+---    events. Default: 'compatibility'
+---@field audit_format? string Specify the format that is used for the audit
+---    log events -- plain text, CSV or JSON format. Default: 'json'
+---@field audit_log? string Enable audit logging and define the log location.
+---    Default: 'nill'
+---@field audit_nonblock? boolean Specify the logging behavior if the system
+---    is not ready to write. If set to true, Tarantool does not block during
+---    logging if the system is non-writable and writes a message instead.
+---    Using this value may improve logging performance at the cost of losing
+---    some log messages. Default: true
+---@field audit_spaces? table Since 3.0.0. Default:
+---    box.NULL
+---@field auth_delay? number Since 2.11.0. Default: 0
+---    Dynamic: yes
+---@field auth_retries? number Since 3.0.0. Default: 0
+---    Dynamic: yes
+---@field auth_type? string Since 2.11.0. Dynamic: yes
+---@field disable_guest? boolean Since 2.11.0. Default:
+---    false Dynamic: yes
+---@field password_min_length? number Since 2.11.0. Default:
+---    0 Dynamic: yes
+---@field password_enforce_uppercase? boolean Since 2.11.0.
+---    Default: false Dynamic: yes
+---@field password_enforce_lowercase? boolean Since 2.11.0.
+---    Default: false Dynamic: yes
+---@field password_enforce_digits? boolean Since 2.11.0.
+---    Default: false Dynamic: yes
+---@field password_enforce_specialchars? boolean Since 2.11.0
+---    Default: false Dynamic: yes
+---@field password_lifetime_days? number Since 2.11.0.
+---    Default: 0 Dynamic: yes
+---@field password_history_length? number Since 2.11.0.
+---    Default: 0 Dynamic: yes
+---@field flightrec_enabled? boolean Since 2.11.0. Default:
+---    false Dynamic: yes
+---@field flightrec_logs_size? number Since 2.11.0. Default:
+---    10485760 Dynamic: yes
+---@field flightrec_logs_max_msg_size? number Since 2.11.0.
+---    Default: 4096 Dynamic: yes
+---@field flightrec_logs_log_level? number Since 2.11.0.
+---    Default: 6 Dynamic: yes
+---@field flightrec_metrics_period? number Since 2.11.0.
+---    Default: 180 Dynamic: yes
+---@field flightrec_metrics_interval? number Since 2.11.0.
+---    Default: 1.0 Dynamic: yes
+---@field flightrec_requests_size? number Since 2.11.0.
+---    Default: 10485760 Dynamic: yes
+---@field flightrec_requests_max_req_size? number Since 2.11.0
+---    Default: 16384 Dynamic: yes
+---@field flightrec_requests_max_res_size? number Since 2.11.0
+---    Default: 16384 Dynamic: yes
+---@field feedback_enabled? boolean Whether to send feedback. Default: true
+---    Dynamic: yes
+---@field feedback_host? string The address to which the packet is sent.
+---    Usually the recipient is Tarantool, but it can be any URL. Default:
+---    https://feedback.tarantool.io Dynamic: yes
+---@field feedback_interval? number The number of seconds between sendings,
+---    usually 3600 (1 hour). Default: 3600 Dynamic: yes
+---@deprecated
+---@field logger? any **Deprecated** in favor of log. The parameter was only
+---    renamed, while the type, values and semantics remained intact.
+---@deprecated
+---@field logger_nonblock? any **Deprecated** in favor of log_nonblock. The
+---    parameter was only renamed, while the type, values and semantics
+---    remained intact.
+---@deprecated
+---@field panic_on_snap_error? boolean **Deprecated** in favor of
+---    force_recovery. Default: true Dynamic: no
+---@deprecated
+---@field panic_on_wal_error? boolean **Deprecated** in favor of force_recovery.
+---    Default: true Dynamic: yes
+---@deprecated
+---@field replication_source? any **Deprecated** in favor of replication. The
+---    parameter was only renamed, while the type, values and semantics
+---    remained intact.
+---@deprecated
+---@field slab_alloc_arena? number **Deprecated** in favor of memtx_memory.
+---    Default: 1.0 Dynamic: no
+---@deprecated
+---@field slab_alloc_maximal? any **Deprecated** in favor of
+---    memtx_max_tuple_size. The parameter was only renamed, while the type,
+---    values and semantics remained intact.
+---@deprecated
+---@field slab_alloc_minimal? any **Deprecated** in favor of
+---    memtx_min_tuple_size. The parameter was only renamed, while the type,
+---    values and semantics remained intact.
+---@deprecated
+---@field snap_dir? any **Deprecated** in favor of memtx_dir. The parameter was
+---    only renamed, while the type, values and semantics remained intact.
+---@deprecated
+---@field snapshot_period? any **Deprecated** in favor of checkpoint_interval.
+---    The parameter was only renamed, while the type, values and semantics
+---    remained intact.
+---@deprecated
+---@field snapshot_count? any **Deprecated** in favor of checkpoint_count. The
+---    parameter was only renamed, while the type, values and semantics
+---    remained intact.
+---@deprecated
+---@field rows_per_wal? any **Deprecated** in favor of wal_max_size. The
+---    parameter does not allow to properly limit size of WAL logs.
+---@deprecated
+---@field election_fencing_enabled? boolean **Deprecated** in Tarantool v2.11 in
+---    favor of election_fencing_mode. Default: true Dynamic: yes
+---@field [string] any Other configuration parameters.
+---@operator call(any): nil
+
+return nil

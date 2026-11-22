@@ -514,6 +514,10 @@ local box_stat = {}
 ---@diagnostic disable-next-line: missing-fields
 local box_tuple = {}
 
+---@type box.cfg
+---@diagnostic disable-next-line: missing-fields
+local box_cfg = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -533,6 +537,11 @@ local box_tuple = {}
 ---
 ---The `box.backup` submodule contains functions that are helpful for backup
 ---in certain situations.
+---
+---**Configuration**
+---
+---The `box.cfg` submodule is used for specifying server configuration
+---parameters.
 ---
 ---**Errors**
 ---
@@ -654,6 +663,7 @@ local box_tuple = {}
 ---
 local box = {
     session = box_session,
+    cfg = box_cfg,
     tuple = box_tuple,
     stat = box_stat,
     space = box_space,
