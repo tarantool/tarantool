@@ -373,6 +373,13 @@ local function execute(sql, params) end
 ---@return box.prepared_table Result the prepared statement object.
 local function prepare(sql) end
 
+---Unprepare the prepared SQL statement with the specified identifier.
+---
+---@param stmt_id integer Prepared statement identifier.
+---@return nil
+---@return box.error_object? err The error object if the operation fails.
+local function unprepare(stmt_id) end
+
 ---@class box.watcher
 ---A watcher handle returned by `box.watch()`.
 ---
@@ -480,6 +487,10 @@ local box_backup = {}
 ---@diagnostic disable-next-line: missing-fields
 local box_ctl = {}
 
+---@type box.error
+---@diagnostic disable-next-line: missing-fields
+local box_error = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -494,6 +505,16 @@ local box_ctl = {}
 ---
 ---The contents of the `box` module can be inspected at runtime with `box`,
 ---with no arguments. The `box` module contains:
+---
+---**Backups**
+---
+---The `box.backup` submodule contains functions that are helpful for backup
+---in certain situations.
+---
+---**Errors**
+---
+---The `box.error` submodule is used to work with errors in an application.
+---It can get information about the last error or raise custom errors.
 ---
 ---**Event watchers**
 ---
@@ -563,6 +584,8 @@ local box_ctl = {}
 box = {
     ---The `box.session` submodule.
     session = box_session,
+    ---The `box.error` submodule.
+    error = box_error,
     ---The `box.ctl` submodule.
     ctl = box_ctl,
     ---The `box.backup` submodule.
@@ -585,6 +608,8 @@ box = {
     execute = execute,
     ---Prepare an SQL statement.
     prepare = prepare,
+    ---Unprepare the prepared SQL statement.
+    unprepare = unprepare,
     ---Begin the transaction.
     begin = begin,
     ---End the transaction and save all changes.

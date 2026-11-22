@@ -82,6 +82,10 @@ For each specification the test:
     signature help inside the call marked with `--[[@lsp:call]]` and
     checks that one of the signatures contains the expected phrase.
 
+A module specification can list additional source files in
+`extra_sources`; they are copied next to the module source in the test
+workspace, for example to resolve a type referenced by another module.
+
 An object fixture obtains the object type either with the module's
 constructor, for example `varbinary.new('data')`, from a value
 returned by a module function, for example `xlog.pairs()`, or by
