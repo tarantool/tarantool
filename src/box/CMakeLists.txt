@@ -39,6 +39,7 @@ lua_stub(net_box FILES lua/net_box.lua RETURN m OUTPUT net/box.lua)
 lua_stub(experimental/connpool FILES lua/connpool.lua RETURN connpool)
 set(BOX_FILES
     lua/box_stub.lua
+    lua/session.lua
 )
 lua_stub(box FILES ${BOX_FILES} RETURN box)
 lua_stub(config FILES lua/config/init.lua RETURN m)
