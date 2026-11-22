@@ -11,9 +11,9 @@ the annotations:
 - a call expression exposes the documented signature.
 
 The test intentionally does not check inlay hints or generated stubs.
-Diagnostics and signature help are checked only for the fixtures listed
-in the `diagnostics` and `signatures` fields of a module
-specification. It is a regression test for the annotations themselves,
+Hover types, diagnostics and signature help are checked only for the
+fixtures listed in the `hovers`, `diagnostics` and `signatures` fields of
+a module specification. It is a regression test for the annotations themselves,
 not for the whole LSP feature set.
 
 ## Files
@@ -73,9 +73,12 @@ For each specification the test:
    `description` field of the specification.
 8. Checks that the object members listed in `forbidden_fields` are
    not offered in completion.
-9. For every entry in `diagnostics`, opens its fixture and checks
-   that none of the listed diagnostic codes is reported.
-10. For every entry in `signatures`, opens its fixture, requests
+9. For every entry in `hovers`, opens its fixture, requests hover at
+   the marker and checks that the hover text contains the expected
+   phrase.
+10. For every entry in `diagnostics`, opens its fixture and checks
+    that none of the listed diagnostic codes is reported.
+11. For every entry in `signatures`, opens its fixture, requests
     signature help inside the call marked with `--[[@lsp:call]]` and
     checks that one of the signatures contains the expected phrase.
 

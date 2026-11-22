@@ -646,3 +646,52 @@ return mod
 
     fio.rmtree(dir)
 end
+
+g.test_global_module_table_with_class = function()
+    local dir = fio.tempdir()
+    local source = fio.pathjoin(dir, 'module.lua')
+    local output = fio.pathjoin(dir, 'module-stub.lua')
+    local fh = assert(io.open(source, 'w'))
+    fh:write([[
+---@type table
+local first = {}
+
+---A global module.
+---@class mod
+mod = {
+    ---The first value.
+    first = first,
+}
+
+return mod
+]])
+    fh:close()
+
+    local ph = assert(popen.new({
+        arg[-1], TOOL,
+        '--out', output,
+        '--return', 'mod',
+        source,
+    }, {
+        stdout = popen.opts.PIPE,
+        stderr = popen.opts.DEVNULL,
+    }))
+    local out = read_all(ph)
+    local st = ph:wait()
+    ph:close()
+    t.assert_equals(st.exit_code, 0, out)
+
+    local stub = assert(io.open(output, 'r'))
+    local text = stub:read('*a')
+    stub:close()
+    t.assert_str_contains(text, '---A global module.')
+    t.assert_str_contains(text, '---@class mod')
+    t.assert_str_contains(text, 'mod = {')
+    t.assert_str_contains(text, '---The first value.')
+    t.assert_str_contains(text, 'first = first,')
+    t.assert_str_contains(text, 'return mod')
+    t.assert(not text:find('local mod = {}', 1, true),
+        ('global module table is shadowed by a local:\n%s'):format(text))
+
+    fio.rmtree(dir)
+end

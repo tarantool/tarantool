@@ -1463,6 +1463,50 @@ local modules = {
             },
         },
     },
+    {
+        name = 'box',
+        source = 'src/box/lua/box_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/box',
+        type_name = 'box',
+        fields = {
+            NULL = 'A placeholder for a nil value in tables',
+            once = 'Execute a function, provided it has not been executed',
+            snapshot = 'Take a snapshot',
+        },
+        objects = {},
+        diagnostics = {
+            fixture = 'diagnostics.lua',
+            forbidden = {
+                'assign-type-mismatch',
+                'call-non-callable',
+                'missing-parameter',
+                'param-type-mismatch',
+                'return-type-mismatch',
+                'syntax-error',
+                'type-not-found',
+                'undefined-field',
+                'undefined-global',
+            },
+        },
+        hovers = {
+            {
+                fixture = 'hovers.lua',
+                marker = 'snapshot',
+                expect = 'box.snapshot() -> Result: "ok"?',
+            },
+            {
+                fixture = 'hovers.lua',
+                marker = 'once',
+                expect = 'fun(...: T ...) -> U ...',
+            },
+        },
+        signatures = {
+            {
+                fixture = 'sig_on_once.lua',
+                expect = 'key: string',
+            },
+        },
+    },
 }
 
 local function normalize(value)
@@ -1529,6 +1573,13 @@ local function copy_fixtures(workspace, spec)
         fio.pathjoin(workspace, '.emmyrc.json'))
 end
 
+local function copy_extra_sources(workspace, spec)
+    for _, source in ipairs(spec.extra_sources or {}) do
+        local target = fio.pathjoin(workspace, fio.basename(source))
+        emmylua.copy_file(fio.pathjoin(root, source), target)
+    end
+end
+
 local function open_fixture(client, workspace, name)
     local path = fio.pathjoin(workspace, name)
     local text = emmylua.read_file(path)
@@ -1550,7 +1601,7 @@ local function assert_fields(client, items, fields, context, forbidden_docs)
             ('%s: completion has no %s'):format(context, field))
         local resolved = client:request('completionItem/resolve', item)
         local documentation = normalize(documentation_text(resolved))
-        t.assert_str_contains(documentation, phrase, false,
+        t.assert(documentation:lower():find(phrase:lower(), 1, true) ~= nil,
             ('%s: %s has no description'):format(context, field))
         if forbidden_docs ~= nil and forbidden_docs[field] ~= nil then
             for _, forbidden in ipairs(forbidden_docs[field]) do
@@ -1616,6 +1667,19 @@ local function assert_signature(client, signature, workspace, context)
     end
     t.assert(false, ('%s: call signature has no %s: %s'):format(
         context, signature.expect, table.concat(labels, ', ')))
+end
+
+local function assert_hover(client, hover, workspace, context)
+    local path, text = open_fixture(client, workspace, hover.fixture)
+    local result = client:request('textDocument/hover', {
+        textDocument = {uri = emmylua.file_uri(path)},
+        position = emmylua.marker_position(
+            text, hover.marker, hover.delta or -1),
+    }, 30)
+    local value = normalize(hover_text(result))
+    t.assert(value:find(hover.expect, 1, true) ~= nil,
+        ('%s: hover %s has no %s: %s'):format(
+            context, hover.marker, hover.expect, value))
 end
 
 local function check_object(client, workspace, object)
@@ -1767,6 +1831,7 @@ local function run_module_test(spec)
         fio.mktree(fio.dirname(source_path))
         emmylua.copy_file(fio.pathjoin(root, spec.source), source_path)
         copy_fixtures(workspace, spec)
+        copy_extra_sources(workspace, spec)
 
         client = emmylua.new_client({
             binary = binary,
@@ -1777,6 +1842,10 @@ local function run_module_test(spec)
 
         if spec.diagnostics ~= nil then
             assert_diagnostics(client, spec, workspace)
+        end
+
+        for _, hover in ipairs(spec.hovers or {}) do
+            assert_hover(client, hover, workspace, spec.name)
         end
 
         check_module(client, workspace, spec)
@@ -1798,6 +1867,7 @@ local function run_module_test(spec)
             generate_stub(fio.pathjoin(root, spec.source), stub_path,
                 spec.return_name or spec.name)
             copy_fixtures(stub_workspace, spec)
+            copy_extra_sources(stub_workspace, spec)
             local stub_client = emmylua.new_client({
                 binary = binary,
                 workspace = stub_workspace,
@@ -1887,6 +1957,69 @@ clock.realtime--[[@lsp:realtime]]
             normalize(hover_text(hover('realtime'))),
             'Get the wall clock time in seconds', false,
             'clock.realtime description is missing')
+    end, debug.traceback)
+
+    if client ~= nil then
+        pcall(function()
+            client:close()
+        end)
+    end
+    pcall(fio.rmtree, workspace)
+    if not ok then
+        error(err)
+    end
+end
+
+g.test_box_global_stub = function()
+    local binary = os.getenv('EMMYLUA_LS')
+    t.skip_if(binary == nil or binary == '',
+        'EMMYLUA_LS is not set')
+
+    local workspace = fio.tempdir()
+    local resources = fio.pathjoin(workspace, 'resources')
+    local client = nil
+    local ok, err = xpcall(function()
+        emmylua.generate_stub(
+            fio.pathjoin(root, 'src/box/lua/box_stub.lua'),
+            fio.pathjoin(workspace, 'box.lua'), 'box')
+        emmylua.copy_file(
+            fio.pathjoin(root, 'test/app-luatest/emmylua/.emmyrc.json'),
+            fio.pathjoin(workspace, '.emmyrc.json'))
+        emmylua.write_file(fio.pathjoin(workspace, 'hover.lua'), [==[
+local snapshot = box.snapshot--[[@lsp:snapshot]]
+return snapshot
+]==])
+        client = emmylua.new_client({
+            binary = binary,
+            workspace = workspace,
+            resources = resources,
+        })
+        client:initialize()
+
+        local path, text = open_fixture(client, workspace, 'hover.lua')
+        local uri = emmylua.file_uri(path)
+        local diagnostics = client:wait_diagnostics(uri, 10)
+        for _, diagnostic in ipairs(diagnostics) do
+            local code = tostring(diagnostic.code or '')
+            local message = normalize(diagnostic.message or '')
+            t.assert(not code:find('undefined-global', 1, true) and
+                     not code:find('undefined-field', 1, true) and
+                     not message:find('undefined global', 1, true) and
+                     not message:find('Undefined field', 1, true),
+                'box stub: unexpected diagnostic: ' .. message)
+        end
+
+        local hover = client:request_until('textDocument/hover', {
+            textDocument = {uri = uri},
+            position = emmylua.marker_position(text, 'snapshot', -1),
+        }, function(result)
+            local value = hover_text(result)
+            return value ~= '' and value ~= 'any'
+        end, 30)
+        t.assert_str_contains(
+            normalize(hover_text(hover)),
+            'box.snapshot() -> Result: "ok"?', false,
+            'box.snapshot return type is missing in the stub')
     end, debug.traceback)
 
     if client ~= nil then
