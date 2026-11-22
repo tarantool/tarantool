@@ -800,6 +800,7 @@ local modules = {
         type_name = 'box',
         fields = {
             session = 'the `box.session` submodule',
+            stat = 'the `box.stat` submodule',
             space = 'the `box.space` submodule',
             slab = 'the `box.slab` submodule',
             runtime = 'the `box.runtime` submodule',
@@ -1578,6 +1579,53 @@ local modules = {
                 },
             },
         },
+    },
+    {
+        name = 'box_stat',
+        source = 'src/box/lua/stat_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/box_stat',
+        type_name = 'box.stat',
+        fields = {
+            net = 'network activity',
+            memtx = 'memtx storage engine activity',
+            vinyl = 'vinyl storage engine activity',
+            reset = 'Reset request, network and storage engine statistics',
+        },
+        objects = {
+            {
+                fixture = 'net.lua',
+                type_name = 'box.stat.net',
+                fields = {
+                    thread = 'network statistics per thread',
+                },
+            },
+            {
+                fixture = 'memtx.lua',
+                type_name = 'box.stat.memtx',
+                fields = {
+                    tx = 'statistics of the memtx transactional manager',
+                },
+            },
+            {
+                fixture = 'request.lua',
+                type_name = 'box.stat.request',
+                fields = {
+                    total = 'the total number of requests since startup',
+                    rps = 'the average number of requests per second',
+                },
+            },
+
+            {
+                fixture = 'net_thread.lua',
+                type_name = 'box.stat.net.thread',
+                fields = {},
+            },
+            {
+                fixture = 'vinyl.lua',
+                type_name = 'box.stat.vinyl',
+                fields = {},
+            },
+},
     },
 }
 
