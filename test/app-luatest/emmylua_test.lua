@@ -800,6 +800,7 @@ local modules = {
         type_name = 'box',
         fields = {
             session = 'the `box.session` submodule',
+            read_view = 'the `box.read_view` submodule',
             schema = 'the `box.schema` submodule',
             watch = 'Create a local watcher',
             watch_once = 'Get the current key value',
@@ -909,6 +910,90 @@ local modules = {
                 type_name = 'box.session.trigger_options',
                 fields = {
                     name = 'the trigger name',
+                },
+            },
+},
+    },
+    {
+        name = 'box_read_view',
+        source = 'src/box/lua/read_view.lua',
+        fixtures = 'test/app-luatest/emmylua/box_read_view',
+        type_name = 'box.read_view',
+        fields = {
+            list = 'Return an array of all active database read views',
+            open = 'Create a new read view',
+        },
+        objects = {
+            {
+                fixture = 'object.lua',
+                type_name = 'box.read_view_object',
+                fields = {
+                    id = 'a unique numeric identifier',
+                    name = 'the read view name',
+                    is_system = 'whether the read view is a system one',
+                    timestamp = '`fiber.clock()` value',
+                    vclock = '`box.info.vclock` value',
+                    signature = '`box.info.signature` value',
+                    status = 'the read view status',
+                    space = 'the database spaces included',
+                    info = 'Get information about a read view',
+                    close = 'Close a read view',
+                },
+            },
+
+            {
+                fixture = 'options.lua',
+                type_name = 'box.read_view.options',
+                fields = {
+                    name = 'a new read view name',
+                    id = 'the id of the read view to reuse',
+                },
+            },
+            {
+                fixture = 'space.lua',
+                type_name = 'box.read_view.space',
+                fields = {
+                    id = 'the space id',
+                    name = 'the space name',
+                    index = 'the space indexes',
+                },
+            },
+            {
+                fixture = 'index.lua',
+                type_name = 'box.read_view.index',
+                fields = {
+                    id = 'the index id',
+                    name = 'the index name',
+                    space = 'the space the index belongs to',
+                },
+            },
+            {
+                fixture = 'info.lua',
+                type_name = 'box.read_view.info',
+                fields = {
+                    id = 'a unique numeric identifier',
+                    name = 'the read view name',
+                    is_system = 'whether the read view is a system one',
+                    status = 'the read view status',
+                },
+            },
+            {
+                fixture = 'select_options.lua',
+                type_name = 'box.read_view.select_options',
+                fields = {
+                    iterator = 'an iterator type',
+                    offset = 'how many tuples to skip',
+                    limit = 'the maximum number of tuples to return',
+                    after = 'a position to start from',
+                    fetch_pos = 'whether to return the position',
+                },
+            },
+            {
+                fixture = 'info_result.lua',
+                type_name = 'box.read_view.info',
+                fields = {
+                    id = 'a unique numeric identifier',
+                    name = 'the read view name',
                 },
             },
 },
