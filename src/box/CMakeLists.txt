@@ -36,6 +36,7 @@ lua_stub(console FILES lua/console.lua RETURN M)
 lua_stub(xlog FILES lua/xlog.lua RETURN xlog)
 set(BOX_FILES
     lua/box_stub.lua
+    lua/read_view.lua
     lua/session.lua
 )
 lua_stub(box FILES ${BOX_FILES} RETURN box)

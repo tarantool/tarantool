@@ -432,6 +432,10 @@ local schema = {}
 ---@diagnostic disable-next-line: missing-fields
 local box_session = {}
 
+---@type box.read_view
+---@diagnostic disable-next-line: missing-fields
+local box_read_view = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -467,6 +471,11 @@ local box_session = {}
 ---SQL statements callable from Lua routines. `box.prepare()` compiles an SQL
 ---statement and returns a prepared statement object that can be executed
 ---multiple times.
+---
+---**Read views**
+---
+---The `box.read_view` submodule contains functions related to read views.
+---This API is available in the Enterprise Edition only.
 ---
 ---**Sequences**
 ---
@@ -504,6 +513,7 @@ local box_session = {}
 ---
 local box = {
     session = box_session,
+    read_view = box_read_view,
     schema = schema,
     watch = watch,
     watch_once = watch_once,
@@ -527,19 +537,19 @@ local box = {
 
 ---@class box
 ---@field session box.session The `box.session` submodule.
----@field cfg box.cfg the `box.cfg` submodule.
----@field tuple box.tuple the `box.tuple` submodule.
----@field stat box.stat the `box.stat` submodule.
----@field space box.space the `box.space` submodule.
----@field slab box.slab the `box.slab` submodule.
----@field runtime box.runtime the `box.runtime` submodule.
----@field iproto box.iproto the `box.iproto` submodule.
----@field info box.info the `box.info` submodule.
----@field index box.index the `box.index` submodule.
----@field error box.error the `box.error` submodule.
----@field ctl box.ctl the `box.ctl` submodule.
----@field backup box.backup the `box.backup` submodule.
----@field read_view box.read_view the `box.read_view` submodule.
+---@field cfg box.cfg The `box.cfg` submodule.
+---@field tuple box.tuple The `box.tuple` submodule.
+---@field stat box.stat The `box.stat` submodule.
+---@field space box.space The `box.space` submodule.
+---@field slab box.slab The `box.slab` submodule.
+---@field runtime box.runtime The `box.runtime` submodule.
+---@field iproto box.iproto The `box.iproto` submodule.
+---@field info box.info The `box.info` submodule.
+---@field index box.index The `box.index` submodule.
+---@field error box.error The `box.error` submodule.
+---@field ctl box.ctl The `box.ctl` submodule.
+---@field backup box.backup The `box.backup` submodule.
+---@field read_view box.read_view The `box.read_view` submodule.
 ---@field schema box.schema The `box.schema` submodule.
 ---@field watch fun(key: string, func: function): box.watcher Create a local
 ---    watcher.
