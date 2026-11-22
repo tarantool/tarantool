@@ -82,6 +82,7 @@ g.test_box_tuple_format_serialization = function(cg)
     cg.server:exec(function()
         local err_msg = "format should be a table"
         t.assert_error_msg_content_equals(err_msg, function()
+            ---@diagnostic disable-next-line: missing-parameter
             box.tuple.format.new()
         end)
         local f = box.tuple.format.new{}

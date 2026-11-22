@@ -118,10 +118,12 @@ end
 g1.test_errors = function()
     t.assert_error_msg_content_equals(
         'Usage: tuple:info()',
+        ---@diagnostic disable-next-line: missing-parameter
         function() box.tuple.new{0}.info() end
     )
     t.assert_error_msg_content_equals(
         'Usage: tuple:info()',
+        ---@diagnostic disable-next-line: redundant-parameter
         function() box.tuple.new{0}:info('xxx') end
     )
     t.assert_error_msg_equals(

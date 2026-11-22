@@ -534,6 +534,10 @@ local box_space = {}
 ---@diagnostic disable-next-line: missing-fields
 local box_stat = {}
 
+---@type box.tuple
+---@diagnostic disable-next-line: missing-fields
+local box_tuple = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -667,10 +671,16 @@ local box_stat = {}
 ---Data-definition requests which change an index or a format are not allowed
 ---inside transactions except as the first request after `box.begin()`.
 ---
+---**Tuples**
+---
+---The `box.tuple` submodule provides read-only access to tuple objects.
+---
 ---@class box
 box = {
     ---The `box.session` submodule.
     session = box_session,
+    ---The `box.tuple` submodule.
+    tuple = box_tuple,
     ---The `box.stat` submodule.
     stat = box_stat,
     ---The `box.space` submodule.
