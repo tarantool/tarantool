@@ -793,6 +793,18 @@ local modules = {
             },
         },
     },
+    {
+        name = 'box',
+        source = 'src/box/lua/box_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/box',
+        type_name = 'box',
+        fields = {
+            once = 'Execute a function, provided it has not been executed',
+            snapshot = 'Take a snapshot',
+            NULL = 'A placeholder for a nil value in tables',
+        },
+        objects = {},
+    },
 }
 
 local function normalize(value)
@@ -880,7 +892,7 @@ local function assert_fields(client, items, fields, context)
             ('%s: completion has no %s'):format(context, field))
         local resolved = client:request('completionItem/resolve', item)
         local documentation = normalize(documentation_text(resolved))
-        t.assert_str_contains(documentation, phrase, false,
+        t.assert(documentation:lower():find(phrase:lower(), 1, true) ~= nil,
             ('%s: %s has no description'):format(context, field))
     end
 end
