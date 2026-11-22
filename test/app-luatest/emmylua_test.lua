@@ -1049,6 +1049,7 @@ local modules = {
             rollback = 'End the transaction and discard all changes',
             rollback_to_savepoint = 'Do not end the transaction',
             savepoint = 'Get a savepoint descriptor',
+            schema = 'the `box.schema` submodule',
             snapshot = 'Take a snapshot',
             watch = 'Create a local watcher',
             watch_once = 'Get the current key value',
@@ -1070,6 +1071,25 @@ local modules = {
                 fields = {
                     csavepoint = 'the internal savepoint descriptor',
                     txn_id = 'the transaction identifier',
+                },
+            },
+            {
+                fixture = 'sequence_namespace.lua',
+                type_name = 'box.schema.sequence',
+                fields = {
+                    create = 'All functions related to sequences',
+                },
+            },
+            {
+                fixture = 'sequence_object.lua',
+                type_name = 'box.sequence_object',
+                fields = {
+                    alter = 'change sequence options',
+                    current = 'return the last retrieved value',
+                    drop = 'drop the sequence',
+                    next = 'generate and return the next value',
+                    reset = 'reset the sequence state',
+                    set = 'set the new previous value',
                 },
             },
             {
