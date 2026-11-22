@@ -34,6 +34,7 @@ end)
 box.watch('custom.key', function() end)
 
 -- Public box members.
+local _sequence = box.sequence.foo
 local _lib = box.lib.load('cfunc')
 local _txn_id = box.txn_id()
 local _txn_isolation_level = box.txn_isolation_level.READ_COMMITTED
