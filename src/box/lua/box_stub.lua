@@ -530,6 +530,10 @@ local box_runtime = {}
 ---@diagnostic disable-next-line: missing-fields
 local box_space = {}
 
+---@type box.stat
+---@diagnostic disable-next-line: missing-fields
+local box_stat = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -647,6 +651,11 @@ local box_space = {}
 ---The `box.space` submodule implements CRUD operations and contains space
 ---objects and system spaces.
 ---
+---**Stat**
+---
+---The `box.stat` submodule provides access to request and network
+---statistics.
+---
 ---**Transaction management**
 ---
 ---The `box` module contains functions for transaction management. The
@@ -662,6 +671,8 @@ local box_space = {}
 box = {
     ---The `box.session` submodule.
     session = box_session,
+    ---The `box.stat` submodule.
+    stat = box_stat,
     ---The `box.space` submodule.
     space = box_space,
     ---The `box.slab` submodule.
