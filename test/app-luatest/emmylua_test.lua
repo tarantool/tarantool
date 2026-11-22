@@ -377,6 +377,42 @@ local modules = {
         },
     },
     {
+        name = 'yaml',
+        source = 'third_party/lua-yaml/yaml-stub.lua',
+        fixtures = 'test/app-luatest/emmylua/yaml',
+        type_name = 'yaml',
+        fields = {
+            encode = 'Convert a Lua object to a YAML string',
+            decode = 'Convert a YAML string to a Lua object',
+            new = 'Create a new YAML serializer',
+            cfg = 'Set values affecting the behavior',
+            NULL = 'A value comparable to Lua',
+        },
+        objects = {
+            {
+                fixture = 'cfg.lua',
+                type_name = 'yaml.cfg',
+                fields = {
+                    encode_invalid_numbers = 'a flag saying whether to enable',
+                    encode_number_precision = 'the precision of floating',
+                    encode_load_metatables = 'a flag saying whether the',
+                    encode_use_tostring = 'a flag saying whether to use',
+                    encode_invalid_as_nil = 'a flag saying whether to use NULL',
+                    encode_sparse_convert = 'a flag saying whether to handle',
+                    encode_sparse_ratio = '1/`encode_sparse_ratio`',
+                    encode_sparse_safe = 'a limit ensuring that small Lua',
+                    decode_invalid_numbers = 'a flag saying whether to enable',
+                    decode_save_metatables = 'a flag saying whether to set',
+                },
+            },
+        },
+        signatures = {
+            {fixture = 'cfg.lua', expect = 'yaml.cfg_options'},
+            {fixture = 'encode_options.lua',
+             expect = '(yaml.tag_pair|yaml.no_tags)'},
+        },
+    },
+    {
         name = 'tarantool',
         source = 'src/lua/tarantool_stub.lua',
         fixtures = 'test/app-luatest/emmylua/tarantool',

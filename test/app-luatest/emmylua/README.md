@@ -7,7 +7,8 @@ the annotations:
 
 - the value returned by `require(<module>)` has an inferred type;
 - that type has the documented functions and fields;
-- every documented function and field has a description.
+- every documented function and field has a description;
+- a call expression exposes the documented signature.
 
 The test intentionally does not check inlay hints or generated stubs.
 Diagnostics and signature help are checked only for the fixtures listed
@@ -83,7 +84,8 @@ Only `---@field` annotations are checked as object members. A
 metamethod declared with `---@operator` is not a class member, so it
 does not show up in completion: call operators are checked with
 signature help instead, or indirectly through the type of their
-result, as the `socket` call operator is.
+result, as the `socket` call operator is. The `signatures` list also
+covers parameter types that are unions or aliases.
 
 ## Markers
 
@@ -102,6 +104,14 @@ bin.--[[@lsp:object_fields]]
 ```lua
 local f = digest.murmur
 f(--[[@lsp:call]]'x')
+```
+
+```lua
+cfg(--[[@lsp:call]]{encode_invalid_numbers = false})
+```
+
+```lua
+yaml.encode(--[[@lsp:call]]{})
 ```
 
 The test finds the marker, converts its offset to an LSP line and
