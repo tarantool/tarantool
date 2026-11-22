@@ -799,6 +799,7 @@ local modules = {
         fixtures = 'test/app-luatest/emmylua/box',
         type_name = 'box',
         fields = {
+            session = 'the `box.session` submodule',
             schema = 'the `box.schema` submodule',
             watch = 'Create a local watcher',
             watch_once = 'Get the current key value',
@@ -876,6 +877,41 @@ local modules = {
                 },
             },
         },
+    },
+    {
+        name = 'box_session',
+        source = 'src/box/lua/session.lua',
+        fixtures = 'test/app-luatest/emmylua/box_session',
+        type_name = 'box.session',
+        fields = {
+            id = 'Return the unique identifier',
+            exists = 'Check whether the session exists',
+            peer = 'Return the host address and port',
+            sync = 'Return the value of the `sync`',
+            user = 'Return the name of the current Tarantool user',
+            effective_user = 'Return the name of the effective user',
+            type = 'Return the type of connection',
+            su = "Change Tarantool's current user",
+            fd = 'Return the file descriptor',
+            uid = 'Return the user ID of the current user',
+            euid = 'Return the effective user ID',
+            storage = 'A Lua table that can hold arbitrary',
+            on_connect = 'Define a trigger for execution when a new session',
+            on_disconnect = 'Define a trigger for execution after a client',
+            on_auth = 'Define a trigger for execution during',
+            on_access_denied = "Define a trigger for reacting to user's",
+            push = 'Generate an out-of-band message',
+            new = 'Create a new session',
+        },
+        objects = {
+            {
+                fixture = 'trigger_options.lua',
+                type_name = 'box.session.trigger_options',
+                fields = {
+                    name = 'the trigger name',
+                },
+            },
+},
     },
 }
 
