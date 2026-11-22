@@ -1,0 +1,150 @@
+-- luacheck: ignore 212 unused arguments: this file only holds annotations.
+
+---The `box.space` submodule implements CRUD operations. It has the
+---data-manipulation functions `select`, `insert`, `replace`, `update`,
+---`upsert`, `delete`, `get` and `put`. It also has members such as `id` and
+---whether a space is enabled.
+
+---@class box.space_object
+---A space object, accessed as `box.space.<space>`.
+---
+---@field enabled boolean Whether the space is enabled.
+---@field field_count number The required number of fields.
+---@field id number The numeric identifier of the space.
+---@field name string The space name.
+---@field index table<string|integer, box.index_object> The space indexes.
+---@field alter fun(self: box.space_object, opts: table) Alter the space.
+---@field auto_increment fun(self: box.space_object,
+---    tuple: any): box.tuple_object Generate a key.
+---@field bsize fun(self: box.space_object): number Get the count of bytes.
+---@field count fun(self: box.space_object, key?: any,
+---    opts?: table): number Count tuples.
+---@field create_index fun(self: box.space_object, name?: string,
+---    opts?: table): box.index_object Create an index.
+---@field create_check_constraint fun(self: box.space_object, name: string,
+---    code: string) Create a check constraint.
+---@field delete fun(self: box.space_object,
+---    key: any): box.tuple_object? Delete a tuple.
+---@field drop fun(self: box.space_object) Destroy the space.
+---@field format fun(self: box.space_object,
+---    format?: table): table Declare the format.
+---@field frommap fun(self: box.space_object, map: table,
+---    opts?: table): box.tuple_object Convert a map.
+---@field get fun(self: box.space_object,
+---    key: any): box.tuple_object? Select a tuple.
+---@field insert fun(self: box.space_object,
+---    tuple: any): box.tuple_object Insert a tuple.
+---@field len fun(self: box.space_object): number Get the count of tuples.
+---@field on_replace fun(self: box.space_object, trigger?: function,
+---    old_trigger?: function) Create a replace trigger.
+---@field before_replace fun(self: box.space_object, trigger?: function,
+---    old_trigger?: function) Create a before_replace trigger.
+---@field pairs fun(self: box.space_object, key?: any,
+---    opts?: table): any Prepare for iterating.
+---@field put fun(self: box.space_object,
+---    tuple: any): box.tuple_object Insert or replace a tuple.
+---@field rename fun(self: box.space_object, name: string) Rename the space.
+---@field replace fun(self: box.space_object,
+---    tuple: any): box.tuple_object Insert or replace a tuple.
+---@field run_triggers fun(self: box.space_object,
+---    enabled: boolean) Enable or disable triggers.
+---@field select fun(self: box.space_object, key?: any,
+---    opts?: table): box.tuple_object[] Select tuples.
+---@field stat fun(self: box.space_object): table Get memory usage statistics.
+---@field truncate fun(self: box.space_object) Delete all tuples.
+---@field update fun(self: box.space_object, key: any,
+---    ops: table[]): box.tuple_object Update a tuple.
+---@field upsert fun(self: box.space_object, tuple: any,
+---    ops: table[]): nil Upsert a tuple.
+---@field upgrade fun(self: box.space_object) Upgrade the space format and
+---    tuples.
+
+---The `box.space` submodule implements CRUD operations. It has the
+---data-manipulation functions `select`, `insert`, `replace`, `update`,
+---`upsert`, `delete`, `get` and `put`. It also has members such as `id` and
+---whether a space is enabled.
+---
+---To create a space, use `box.schema.space.create()`.
+---
+---**Example:**
+---
+---```lua
+---s = box.space.tester
+---s:insert{1, 'hello'}
+---s:select{1}
+---s:update({1}, {{'=', 2, 'bye'}})
+---s:delete{1}
+---```
+---
+---@class box.space
+---@field enabled boolean Whether the space is enabled.
+---@field field_count number The required number of fields.
+---@field id number The numeric identifier of the space.
+---@field name string The space name.
+---@field index table<string|integer, box.index_object> The space indexes.
+---@field alter fun(self: box.space, opts: table) Alter the space.
+---@field auto_increment fun(self: box.space,
+---    tuple: any): box.tuple_object Generate a key.
+---@field bsize fun(self: box.space): number Get the count of bytes.
+---@field count fun(self: box.space, key?: any,
+---    opts?: table): number Count tuples.
+---@field create_index fun(self: box.space, name?: string,
+---    opts?: table): box.index_object Create an index.
+---@deprecated
+---@field create_check_constraint fun(self: box.space, name: string,
+---    code: string) Create a check constraint.
+---@field delete fun(self: box.space,
+---    key: any): box.tuple_object? Delete a tuple.
+---@field drop fun(self: box.space) Destroy the space.
+---@field format fun(self: box.space, format?: table): table Declare the format.
+---@field frommap fun(self: box.space, map: table,
+---    opts?: table): box.tuple_object Convert a map.
+---@field get fun(self: box.space, key: any): box.tuple_object? Select a tuple.
+---@field insert fun(self: box.space,
+---    tuple: any): box.tuple_object Insert a tuple.
+---@field len fun(self: box.space): number Get the count of tuples.
+---@field on_replace fun(self: box.space, trigger?: function,
+---    old_trigger?: function) Create a replace trigger.
+---@field before_replace fun(self: box.space, trigger?: function,
+---    old_trigger?: function) Create a before_replace trigger.
+---@field pairs fun(self: box.space, key?: any,
+---    opts?: table): any Prepare for iterating.
+---@field put fun(self: box.space,
+---    tuple: any): box.tuple_object Insert or replace a tuple.
+---@field rename fun(self: box.space, name: string) Rename the space.
+---@field replace fun(self: box.space,
+---    tuple: any): box.tuple_object Insert or replace a tuple.
+---@field run_triggers fun(self: box.space,
+---    enabled: boolean) Enable or disable triggers.
+---@field select fun(self: box.space, key?: any,
+---    opts?: table): box.tuple_object[] Select tuples.
+---@field stat fun(self: box.space): table Get memory usage statistics.
+---@field truncate fun(self: box.space) Delete all tuples.
+---@field update fun(self: box.space, key: any,
+---    ops: table[]): box.tuple_object Update a tuple.
+---@field upsert fun(self: box.space, tuple: any,
+---    ops: table[]): nil Upsert a tuple.
+---@field upgrade fun(self: box.space) Upgrade the space format and tuples.
+---@field _cluster box.space_object Metadata: list of replica sets.
+---@field _func box.space_object Metadata: list of function tuples.
+---@field _index box.space_object Metadata: list of indexes.
+---@field _vindex box.space_object Metadata: list of accessible indexes.
+---@field _priv box.space_object Metadata: list of privileges.
+---@field _vpriv box.space_object Metadata: list of accessible privileges.
+---@field _schema box.space_object Metadata: list of schemas.
+---@field _sequence box.space_object Metadata: list of sequences.
+---@field _sequence_data box.space_object Metadata: sequence data.
+---@field _space box.space_object Metadata: list of spaces.
+---@field _vspace box.space_object Metadata: list of accessible spaces.
+---@field _space_sequence box.space_object Metadata: space-sequence links.
+---@field _vspace_sequence box.space_object Metadata: accessible
+---    space-sequence links.
+---@field _user box.space_object Metadata: list of users.
+---@field _vuser box.space_object Metadata: list of accessible users.
+---@field _ck_constraint box.space_object Metadata: list of check constraints.
+---@field _collation box.space_object Metadata: list of collations.
+---@field _vcollation box.space_object Metadata: accessible collations.
+---@field _session_settings box.space_object Metadata: session settings.
+---@field system_views table<string, box.space_object> System views.
+
+return nil
