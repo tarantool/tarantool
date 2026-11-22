@@ -457,6 +457,10 @@ local box_backup = {}
 ---@diagnostic disable-next-line: missing-fields
 local box_ctl = {}
 
+---@type box.error
+---@diagnostic disable-next-line: missing-fields
+local box_error = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -471,6 +475,16 @@ local box_ctl = {}
 ---
 ---The contents of the `box` module can be inspected at runtime with `box`,
 ---with no arguments. The `box` module contains:
+---
+---**Backups**
+---
+---The `box.backup` submodule contains functions that are helpful for backup
+---in certain situations.
+---
+---**Errors**
+---
+---The `box.error` submodule is used to work with errors in an application.
+---It can get information about the last error or raise custom errors.
 ---
 ---**Event watchers**
 ---
@@ -540,6 +554,8 @@ local box_ctl = {}
 box = {
     ---The `box.session` submodule.
     session = box_session,
+    ---The `box.error` submodule.
+    error = box_error,
     ---The `box.ctl` submodule.
     ctl = box_ctl,
     ---The `box.backup` submodule.

@@ -1476,6 +1476,7 @@ local modules = {
             broadcast = 'Update a state and notify',
             commit = 'End the transaction and save all changes',
             ctl = 'the `box.ctl` submodule',
+            error = 'the `box.error` submodule',
             execute = 'Make SQL statements callable from Lua functions',
             is_in_txn = 'State whether a transaction is in progress',
             on_commit = 'Define a trigger that will be activated by box.commit',
@@ -1606,6 +1607,7 @@ local modules = {
         name = 'box_session',
         source = 'src/box/lua/session.lua',
         fixtures = 'test/app-luatest/emmylua/box_session',
+        extra_sources = {'src/box/lua/error_stub.lua'},
         type_name = 'box.session',
         fields = {
             effective_user = 'Return the name of the effective user',
@@ -1635,7 +1637,26 @@ local modules = {
                     name = 'the trigger name',
                 },
             },
-},
+        },
+        diagnostics = {
+            fixture = 'diagnostics.lua',
+            forbidden = {
+                'assign-type-mismatch',
+                'param-type-mismatch',
+                'return-type-mismatch',
+                'syntax-error',
+                'type-not-found',
+                'undefined-field',
+                'undefined-global',
+            },
+        },
+        hovers = {
+            {
+                fixture = 'hovers.lua',
+                marker = 'push',
+                expect = 'boolean?, box.error_object?',
+            },
+        },
     },
     {
         name = 'box_read_view',
@@ -1783,6 +1804,44 @@ local modules = {
             wait_rw = 'Wait until `box.info.ro` is false',
         },
         objects = {},
+    },
+    {
+        name = 'box_error',
+        source = 'src/box/lua/error_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/box_error',
+        type_name = 'box.error',
+        fields = {
+            clear = 'Clear the errors',
+            is = 'Verify whether the argument is an error cdata object',
+            last = 'Get the last raised error',
+            new = 'Create an error but do not raise it',
+            set = 'Set the specified error',
+        },
+        objects = {
+            {
+                fixture = 'object.lua',
+                type_name = 'box.error_object',
+                fields = {
+                    code = 'the error code',
+                    errno = 'a C standard error number',
+                    leader_id = 'the replica set leader id',
+                    leader_uuid = 'the replica set leader UUID',
+                    message = 'the error message',
+                    name = 'the error name',
+                    prev = 'the previous error',
+                    queue_owner_id = 'the synchronous queue owner id',
+                    queue_owner_uuid = 'the synchronous queue owner UUID',
+                    raise = 'Raise the current error',
+                    reason = 'the `box.info.ro_reason` value',
+                    set_prev = 'Set the previous error',
+                    state = 'the election state',
+                    term = 'the election term',
+                    trace = 'the error trace',
+                    type = 'the error type',
+                    unpack = 'Get error details',
+                },
+            },
+        },
     },
 }
 

@@ -69,7 +69,7 @@ g.test_custom_payload = function()
 
     -- Test `box.error()' with payload fields of various types.
     local my_uuid = uuid.new()
-    local _, e = pcall(box.error, {
+    local _, err = pcall(box.error, {
         type = "MyAppError",
         reason = "Keyboard not found, press F1 to continue",
         num = 42,
@@ -82,6 +82,8 @@ g.test_custom_payload = function()
         interval = datetime.interval.new{min = 10},
         varbinary = varbinary.new('foo'),
     })
+    ---@type box.error_object
+    local e = err
     t.assert_covers(e:unpack(), {
         num = 42,
         str = "abc",
