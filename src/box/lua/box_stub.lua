@@ -428,6 +428,10 @@ local function broadcast(key, value) end
 ---@diagnostic disable-next-line: missing-fields
 local schema = {}
 
+---@type box.session
+---@diagnostic disable-next-line: missing-fields
+local box_session = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -499,6 +503,7 @@ local schema = {}
 ---inside transactions except as the first request after `box.begin()`.
 ---
 local box = {
+    session = box_session,
     schema = schema,
     watch = watch,
     watch_once = watch_once,
@@ -521,7 +526,7 @@ local box = {
 }
 
 ---@class box
----@field session box.session the `box.session` submodule.
+---@field session box.session The `box.session` submodule.
 ---@field cfg box.cfg the `box.cfg` submodule.
 ---@field tuple box.tuple the `box.tuple` submodule.
 ---@field stat box.stat the `box.stat` submodule.
