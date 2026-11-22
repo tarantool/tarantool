@@ -205,6 +205,103 @@ local function once(key, func, ...) end
 ---@return string Result 'ok' if the snapshot is taken.
 local function snapshot() end
 
+---@class box.txn_options
+---@field timeout? number A timeout in seconds after which the transaction is
+---    rolled back.
+---@field txn_isolation? string The transaction isolation level.
+---@field is_sync? boolean Whether the transaction is synchronous.
+---@field wait? boolean Whether to wait for the transaction to finish.
+
+---@class box.savepoint
+---@field csavepoint ffi.cdata* The internal savepoint descriptor.
+---@field txn_id number The transaction identifier.
+
+---Begin the transaction. Disable implicit yields until the transaction ends.
+---Signal that writes to the write-ahead log will be deferred until the
+---transaction ends.
+---
+---**Possible errors:** an error if this operation is not permitted because
+---there is already an active transaction, if memory cannot be allocated, or
+---if the timeout is exceeded.
+---
+---@param opts? box.txn_options Transaction options.
+local function begin(opts) end
+
+---End the transaction and make all its data-change operations permanent.
+---
+---**Possible errors:** an error and transaction abort in case of a conflict,
+---an error if the operation fails to write to disk, or an error if memory
+---cannot be allocated.
+---@return nil
+local function commit() end
+
+---End the transaction, but cancel all its data-change operations.
+---
+---An explicit call to functions outside `box.space` that always yield, such
+---as `fiber.sleep()` or `fiber.yield()`, will have the same effect.
+---@return nil
+local function rollback() end
+
+---Return a descriptor of a savepoint, which can be used later by
+---`box.rollback_to_savepoint(savepoint)`.
+---
+---Savepoints can only be created while a transaction is active, and they are
+---destroyed when a transaction ends.
+---
+---@return box.savepoint Savepoint the savepoint descriptor.
+local function savepoint() end
+
+---Do not end the transaction, but cancel all its data-change and
+---`box.savepoint()` operations that were done after the specified savepoint.
+---
+---@param savepoint box.savepoint A savepoint returned by `box.savepoint()`.
+local function rollback_to_savepoint(savepoint) end
+
+---Execute a function, acting as if the function starts with an implicit
+---`box.begin()` and ends with an implicit `box.commit()` if successful, or
+---ends with an implicit `box.rollback()` if there is an error.
+---
+---@overload fun(func: function, ...: any): any...
+---@overload fun(opts: box.txn_options, func: function, ...: any): any...
+---@param opts_or_func box.txn_options|function Transaction options or a
+---    function to execute.
+---@param func? function The function to execute when options are passed.
+---@param ... any Arguments passed to the function.
+---@return any ... result of the function passed to `atomic()`.
+local function atomic(opts_or_func, func, ...) end
+
+---Define a trigger for execution when a transaction ends due to an event such
+---as `box.commit`.
+---
+---The trigger function may take an iterator parameter. The trigger function
+---should not access any database spaces. If the trigger execution fails and
+---raises an error, the effect is severe and should be avoided -- use Lua's
+---`pcall()` mechanism around code that might fail.
+---
+---`box.on_commit()` must be invoked within a transaction, and the trigger
+---ceases to exist when the transaction ends.
+---
+---@param trigger function The trigger function.
+---@param old_trigger? function An existing trigger function to replace.
+---@return function|nil Result the installed trigger or nil.
+local function on_commit(trigger, old_trigger) end
+
+---Define a trigger for execution when a transaction ends due to an event such
+---as `box.rollback`.
+---
+---The parameters and warnings are exactly the same as for `box.on_commit()`.
+---
+---@param trigger function The trigger function.
+---@param old_trigger? function An existing trigger function to replace.
+---@return function|nil Result the installed trigger or nil.
+local function on_rollback(trigger, old_trigger) end
+
+---Return whether a transaction is in progress.
+---
+---@return boolean Result true if a transaction is in progress, otherwise
+---    false.
+local function is_in_txn() end
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -219,7 +316,27 @@ local function snapshot() end
 ---
 ---The contents of the `box` module can be inspected at runtime with `box`,
 ---with no arguments. The `box` module contains:
+---
+---**Transaction management**
+---
+---The `box` module contains functions for transaction management. The
+---requests in a transaction must be sent to a server as a single block: put
+---them in a function, put them all on one line, or use a delimiter so that
+---multi-line requests are handled together.
+---
+---All database operations in a transaction should use the same storage engine.
+---Data-definition requests which change an index or a format are not allowed
+---inside transactions except as the first request after `box.begin()`.
 local box = {
+    begin = begin,
+    commit = commit,
+    rollback = rollback,
+    savepoint = savepoint,
+    rollback_to_savepoint = rollback_to_savepoint,
+    atomic = atomic,
+    on_commit = on_commit,
+    on_rollback = on_rollback,
+    is_in_txn = is_in_txn,
     once = once,
     snapshot = snapshot,
     ---A placeholder for a nil value in tables.
@@ -227,6 +344,19 @@ local box = {
 }
 
 ---@class box
+---@field begin fun(opts?: box.txn_options) Begin the transaction.
+---@field commit fun() End the transaction and save all changes.
+---@field rollback fun() End the transaction and discard all changes.
+---@field savepoint fun(): box.savepoint Get a savepoint descriptor.
+---@field rollback_to_savepoint fun(savepoint: box.savepoint) Do not end the
+---    transaction and discard all changes made after a savepoint.
+---@field atomic fun(opts_or_func: box.txn_options|function, func?: function,
+---    ...: any): any... Execute a function, treating it as a transaction.
+---@field on_commit fun(trigger: function, old_trigger?: function):
+---    function|nil Define a trigger that will be activated by box.commit.
+---@field on_rollback fun(trigger: function, old_trigger?: function):
+---    function|nil Define a trigger that will be activated by box.rollback.
+---@field is_in_txn fun(): boolean State whether a transaction is in progress.
 ---@field once fun(key: string, func: function, ...: any): any... Execute
 ---    a function, provided it has not been executed before.
 ---@field snapshot fun(): string Take a snapshot and return 'ok'.
