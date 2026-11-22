@@ -391,6 +391,56 @@ local function watch_once(key) end
 ---@return nil
 local function broadcast(key, value) end
 
+---@class box.schema.sequence.create_options
+---@field start? integer The STARTS WITH value. Default: 1.
+---@field min? integer The MINIMUM value. Default: 1.
+---@field max? integer The MAXIMUM value. Default: 9223372036854775807.
+---@field cycle? boolean The CYCLE value. Default: false.
+---@field cache? integer The CACHE value. Currently ignored. Default: 0.
+---@field step? integer The INCREMENT BY value. Default: 1.
+
+---@class box.schema.sequence
+---All functions related to sequences require appropriate privileges.
+---
+---@field create fun(name: string,
+---    opts?: box.schema.sequence.create_options): box.sequence_object,
+---    string?
+---Create a new sequence generator.
+
+---@class box.sequence_object
+---A sequence object returned by `box.schema.sequence.create()`.
+---
+---@field next fun(self: box.sequence_object): integer Generate and return the
+---    next value.
+---@field alter fun(self: box.sequence_object,
+---    opts: box.schema.sequence.create_options) Change sequence options.
+---@field reset fun(self: box.sequence_object) Reset the sequence state.
+---@field set fun(self: box.sequence_object, value: integer) Set the new
+---    previous value.
+---@field current fun(self: box.sequence_object): integer Return the last
+---    retrieved value.
+---@field drop fun(self: box.sequence_object) Drop the sequence.
+
+---@class box.schema
+---@field space box.schema.space the `box.schema.space` namespace.
+---@field user box.schema.user the `box.schema.user` namespace.
+---@field role box.schema.role the `box.schema.role` namespace.
+---@field func box.schema.func the `box.schema.func` namespace.
+---@field sequence box.schema.sequence The `box.schema.sequence` namespace.
+---@field create_space fun(name: string,
+---    opts?: table): box.space_object Create a space (alias for
+---    box.schema.space.create).
+---@field upgrade fun() Upgrade a database.
+---@field downgrade fun() Downgrade a database.
+---@field downgrade_issues fun(version: string): string[] List downgrade
+---    issues for the specified Tarantool version.
+---@field downgrade_versions fun(): string[] List available downgrade
+---    versions.
+
+---@type box.schema
+---@diagnostic disable-next-line: missing-fields
+local schema = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -419,6 +469,7 @@ local function broadcast(key, value) end
 ---
 ---System events have names starting with the reserved `box.` prefix:
 ---`box.id`, `box.status`, `box.election`, `box.schema` and `box.shutdown`.
+---
 ---**Functions for SQL**
 ---
 ---The `box` module contains functions related to SQL. `box.execute()` makes
@@ -426,6 +477,29 @@ local function broadcast(key, value) end
 ---statement and returns a prepared statement object that can be executed
 ---multiple times.
 ---
+---**Sequences**
+---
+---An introduction to sequences is in the Sequences section of the Data model
+---chapter. All functions related to sequences require appropriate privileges.
+---
+---**Example:**
+---
+---```lua
+---s = box.schema.sequence.create(
+---               'S2',
+---               {start=100,
+---               min=100,
+---               max=200,
+---               cache=100000,
+---               cycle=false,
+---               step=100
+---               })
+---s:alter({step=6})
+---s:next()
+---s:reset()
+---s:set(150)
+---s:drop()
+---```
 ---**Transaction management**
 ---
 ---The `box` module contains functions for transaction management. The
@@ -439,6 +513,8 @@ local function broadcast(key, value) end
 ---
 ---@class box
 box = {
+    ---The `box.schema` submodule.
+    schema = schema,
     ---Create a local watcher.
     watch = watch,
     ---Get the current key value.
