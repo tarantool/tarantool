@@ -25,3 +25,10 @@ box.once('key', function(a, b)
     local _a = a
     local _b = b
 end, 1, 'x')
+
+-- System events and custom keys are accepted by `box.watch()`.
+box.watch('box.status', function(key, value)
+    local _key = key
+    local _value = value
+end)
+box.watch('custom.key', function() end)
