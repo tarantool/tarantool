@@ -445,6 +445,10 @@ local schema = {}
 ---@diagnostic disable-next-line: missing-fields
 local box_session = {}
 
+---@type box.read_view
+---@diagnostic disable-next-line: missing-fields
+local box_read_view = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -480,6 +484,10 @@ local box_session = {}
 ---SQL statements callable from Lua routines. `box.prepare()` compiles an SQL
 ---statement and returns a prepared statement object that can be executed
 ---multiple times.
+---
+---**Read views**
+---
+---The `box.read_view` submodule contains functions related to read views.
 ---
 ---**Sequences**
 ---
@@ -519,6 +527,8 @@ local box_session = {}
 box = {
     ---The `box.session` submodule.
     session = box_session,
+    ---The `box.read_view` submodule.
+    read_view = box_read_view,
     ---The `box.schema` submodule.
     schema = schema,
     ---Create a local watcher.

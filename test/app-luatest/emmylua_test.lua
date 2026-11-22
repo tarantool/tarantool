@@ -1480,6 +1480,7 @@ local modules = {
             on_rollback = 'Define a trigger that will be activated by',
             once = 'Execute a function, provided it has not been executed',
             prepare = 'Prepare an SQL statement',
+            read_view = 'the `box.read_view` submodule',
             rollback = 'End the transaction and discard all changes',
             rollback_to_savepoint = 'Do not end the transaction',
             savepoint = 'Get a savepoint descriptor',
@@ -1630,6 +1631,90 @@ local modules = {
                 type_name = 'box.session.trigger_options',
                 fields = {
                     name = 'the trigger name',
+                },
+            },
+},
+    },
+    {
+        name = 'box_read_view',
+        source = 'src/box/lua/read_view.lua',
+        fixtures = 'test/app-luatest/emmylua/box_read_view',
+        type_name = 'box.read_view',
+        fields = {
+            list = 'Return an array of all active database read views',
+            open = 'Create a new read view',
+        },
+        objects = {
+            {
+                fixture = 'object.lua',
+                type_name = 'box.read_view_object',
+                fields = {
+                    close = 'Close a read view',
+                    id = 'a unique numeric identifier',
+                    info = 'Get information about a read view',
+                    is_system = 'whether the read view is a system one',
+                    name = 'the read view name',
+                    signature = '`box.info.signature` value',
+                    space = 'the database spaces included',
+                    status = 'the read view status',
+                    timestamp = '`fiber.clock()` value',
+                    vclock = '`box.info.vclock` value',
+                },
+            },
+
+            {
+                fixture = 'options.lua',
+                type_name = 'box.read_view.options',
+                fields = {
+                    id = 'the id of the read view to reuse',
+                    name = 'a new read view name',
+                },
+            },
+            {
+                fixture = 'space.lua',
+                type_name = 'box.read_view.space',
+                fields = {
+                    id = 'the space id',
+                    index = 'the space indexes',
+                    name = 'the space name',
+                },
+            },
+            {
+                fixture = 'index.lua',
+                type_name = 'box.read_view.index',
+                fields = {
+                    id = 'the index id',
+                    name = 'the index name',
+                    space = 'the space the index belongs to',
+                },
+            },
+            {
+                fixture = 'info.lua',
+                type_name = 'box.read_view.info',
+                fields = {
+                    id = 'a unique numeric identifier',
+                    is_system = 'whether the read view is a system one',
+                    name = 'the read view name',
+                    status = 'the read view status',
+                },
+            },
+            {
+                fixture = 'select_options.lua',
+                type_name = 'box.read_view.select_options',
+                fields = {
+                    after = 'a position to start from',
+                    fetch_pos = 'whether to return the position',
+                    iterator = 'an iterator type',
+                    limit = 'the maximum number of tuples to return',
+                    offset = 'how many tuples to skip',
+                },
+            },
+            {
+                fixture = 'info_result.lua',
+                type_name = 'box.read_view.info',
+                fields = {
+                    id = 'a unique numeric identifier',
+                    name = 'the read view name',
                 },
             },
 },
@@ -2109,6 +2194,10 @@ g.test_box_global_stub = function()
         emmylua.generate_stub(
             fio.pathjoin(root, 'src/box/lua/box_stub.lua'),
             fio.pathjoin(workspace, 'box.lua'), 'box')
+        local stub_text = emmylua.read_file(
+            fio.pathjoin(workspace, 'box.lua'))
+        t.assert(not stub_text:find('Enterprise Edition only', 1, true),
+            'box stub still mentions Enterprise Edition only')
         emmylua.copy_file(
             fio.pathjoin(root, 'test/app-luatest/emmylua/.emmyrc.json'),
             fio.pathjoin(workspace, '.emmyrc.json'))
