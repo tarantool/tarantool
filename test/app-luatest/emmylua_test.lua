@@ -799,6 +799,7 @@ local modules = {
         fixtures = 'test/app-luatest/emmylua/box',
         type_name = 'box',
         fields = {
+            schema = 'the `box.schema` submodule',
             watch = 'Create a local watcher',
             watch_once = 'Get the current key value',
             broadcast = 'Update a state and notify',
@@ -834,6 +835,25 @@ local modules = {
                 fields = {
                     csavepoint = 'the internal savepoint descriptor',
                     txn_id = 'the transaction identifier',
+                },
+            },
+            {
+                fixture = 'sequence_namespace.lua',
+                type_name = 'box.schema.sequence',
+                fields = {
+                    create = 'All functions related to sequences',
+                },
+            },
+            {
+                fixture = 'sequence_object.lua',
+                type_name = 'box.sequence_object',
+                fields = {
+                    next = 'generate and return the next value',
+                    alter = 'change sequence options',
+                    reset = 'reset the sequence state',
+                    set = 'set the new previous value',
+                    current = 'return the last retrieved value',
+                    drop = 'drop the sequence',
                 },
             },
             {
