@@ -37,6 +37,7 @@ lua_stub(xlog FILES lua/xlog.lua RETURN xlog)
 set(BOX_FILES
     lua/backup.lua
     lua/box_stub.lua
+    lua/cfg_stub.lua
     lua/ctl_stub.lua
     lua/error_stub.lua
     lua/index_stub.lua
