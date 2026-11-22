@@ -1038,6 +1038,7 @@ local modules = {
             NULL = 'A placeholder for a nil value in tables',
             atomic = 'Execute a function, treating it as a transaction',
             begin = 'Begin the transaction',
+            broadcast = 'Update a state and notify',
             commit = 'End the transaction and save all changes',
             execute = 'Make SQL statements callable from Lua functions',
             is_in_txn = 'State whether a transaction is in progress',
@@ -1049,6 +1050,8 @@ local modules = {
             rollback_to_savepoint = 'Do not end the transaction',
             savepoint = 'Get a savepoint descriptor',
             snapshot = 'Take a snapshot',
+            watch = 'Create a local watcher',
+            watch_once = 'Get the current key value',
         },
         objects = {
             {
@@ -1067,6 +1070,13 @@ local modules = {
                 fields = {
                     csavepoint = 'the internal savepoint descriptor',
                     txn_id = 'the transaction identifier',
+                },
+            },
+            {
+                fixture = 'watcher.lua',
+                type_name = 'box.watcher',
+                fields = {
+                    unregister = 'Unregister the watcher',
                 },
             },
             {
