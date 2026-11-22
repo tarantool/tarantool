@@ -461,6 +461,10 @@ local box_ctl = {}
 ---@diagnostic disable-next-line: missing-fields
 local box_error = {}
 
+---@type box.index
+---@diagnostic disable-next-line: missing-fields
+local box_index = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -506,6 +510,12 @@ local box_error = {}
 ---SQL statements callable from Lua routines. `box.prepare()` compiles an SQL
 ---statement and returns a prepared statement object that can be executed
 ---multiple times.
+---
+---**Indexes**
+---
+---The `box.index` submodule provides read-only access for index definitions
+---and index keys. Indexes are contained in `box.space.<space>.index` within
+---each space object and provide an API for ordered iteration over tuples.
 ---
 ---**Read views**
 ---
@@ -554,6 +564,8 @@ local box_error = {}
 box = {
     ---The `box.session` submodule.
     session = box_session,
+    ---The `box.index` submodule.
+    index = box_index,
     ---The `box.error` submodule.
     error = box_error,
     ---The `box.ctl` submodule.

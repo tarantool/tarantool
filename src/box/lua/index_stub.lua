@@ -1,0 +1,99 @@
+-- luacheck: ignore 212 unused arguments: this file only holds annotations.
+
+---The `box.index` submodule provides read-only access for index definitions
+---and index keys. Indexes are contained in `box.space.<space>.index` within
+---each space object. They provide an API for ordered iteration over tuples.
+---This API is a direct binding to corresponding methods of index objects of
+---type `box.index` in the storage engine.
+---
+---**Example:**
+---
+---```lua
+---for _, tuple in box.space.t.index.i:pairs() do
+---    print(tuple)
+---end
+---```
+---
+---To create an index, use `space_object:create_index()` [1].
+---
+---[1]: /doc/latest/reference/reference_lua/box_space/create_index/
+---
+---Any function or method can be added to an index object as a user-defined
+---extension. Such extensions are not part of the built-in API.
+---
+---@class box.index
+---@field EQ integer The equality iterator.
+---@field REQ integer The reverse equality iterator.
+---@field ALL integer The all iterator.
+---@field LT integer The less-than iterator.
+---@field LE integer The less-than-or-equal iterator.
+---@field GE integer The greater-than-or-equal iterator.
+---@field GT integer The greater-than iterator.
+---@field BITS_ALL_SET integer The bits-all-set iterator.
+---@field BITS_ANY_SET integer The bits-any-set iterator.
+---@field BITS_ALL_NOT_SET integer The bits-all-not-set iterator.
+---@field NEIGHBOR integer The neighbor iterator.
+---@field unique boolean Whether the index is unique.
+---@field type string The index type, for example, 'TREE' or 'HASH'.
+---@field parts table[] The index parts.
+---@field pairs fun(self: box.index, key?: any,
+---    opts?: table): any Create an iterator.
+---@field select fun(self: box.index, key?: any,
+---    opts?: table): box.tuple_object[] Select tuples.
+---@field get fun(self: box.index, key: any): box.tuple_object? Select a tuple.
+---@field min fun(self: box.index,
+---    key?: any): box.tuple_object? Find the minimum value.
+---@field max fun(self: box.index,
+---    key?: any): box.tuple_object? Find the maximum value.
+---@field random fun(self: box.index,
+---    seed?: number): box.tuple_object? Find a random value.
+---@field count fun(self: box.index, key?: any,
+---    opts?: table): number Count tuples.
+---@field update fun(self: box.index, key: any,
+---    ops: table[]): box.tuple_object Update a tuple.
+---@field delete fun(self: box.index,
+---    key: any): box.tuple_object? Delete a tuple.
+---@field alter fun(self: box.index, opts: table) Alter the index.
+---@field drop fun(self: box.index) Drop the index.
+---@field rename fun(self: box.index, name: string) Rename the index.
+---@field bsize fun(self: box.index): number Get the byte size.
+---@field stat fun(self: box.index): table Get statistics.
+---@field compact fun(self: box.index) Remove unused index space.
+---@field tuple_pos fun(self: box.index, tuple: any): string Get the
+---    tuple position.
+
+---@class box.index_object
+---An index object, accessed as `box.space.<space>.index.<index>`.
+---
+---@field unique boolean Whether the index is unique.
+---@field type string The index type, for example, 'TREE' or 'HASH'.
+---@field parts table[] The index parts.
+---@field pairs fun(self: box.index_object, key?: any,
+---    opts?: table): any Create an iterator.
+---@field select fun(self: box.index_object, key?: any,
+---    opts?: table): box.tuple_object[] Select tuples.
+---@field get fun(self: box.index_object,
+---    key: any): box.tuple_object? Select a tuple.
+---@field min fun(self: box.index_object,
+---    key?: any): box.tuple_object? Find the minimum value.
+---@field max fun(self: box.index_object,
+---    key?: any): box.tuple_object? Find the maximum value.
+---@field random fun(self: box.index_object,
+---    seed?: number): box.tuple_object? Find a random value.
+---@field count fun(self: box.index_object, key?: any,
+---    opts?: table): number Count tuples.
+---@field update fun(self: box.index_object, key: any,
+---    ops: table[]): box.tuple_object Update a tuple.
+---@field delete fun(self: box.index_object,
+---    key: any): box.tuple_object? Delete a tuple.
+---@field alter fun(self: box.index_object, opts: table) Alter the index.
+---@field drop fun(self: box.index_object) Drop the index.
+---@field rename fun(self: box.index_object, name: string) Rename the index.
+---@field bsize fun(self: box.index_object): number Get the byte size.
+---@field stat fun(self: box.index_object): table Get statistics.
+---@field compact fun(self: box.index_object) Remove unused index space.
+---@field tuple_pos fun(self: box.index_object, tuple: any): string Get the
+---    tuple position.
+
+
+return nil
