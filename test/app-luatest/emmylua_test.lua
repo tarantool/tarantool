@@ -1036,10 +1036,38 @@ local modules = {
         type_name = 'box',
         fields = {
             NULL = 'A placeholder for a nil value in tables',
+            atomic = 'Execute a function, treating it as a transaction',
+            begin = 'Begin the transaction',
+            commit = 'End the transaction and save all changes',
+            is_in_txn = 'State whether a transaction is in progress',
+            on_commit = 'Define a trigger that will be activated by box.commit',
+            on_rollback = 'Define a trigger that will be activated by',
             once = 'Execute a function, provided it has not been executed',
+            rollback = 'End the transaction and discard all changes',
+            rollback_to_savepoint = 'Do not end the transaction',
+            savepoint = 'Get a savepoint descriptor',
             snapshot = 'Take a snapshot',
         },
-        objects = {},
+        objects = {
+            {
+                fixture = 'txn_options.lua',
+                type_name = 'box.txn_options',
+                fields = {
+                    is_sync = 'whether the transaction is synchronous',
+                    timeout = 'a timeout in seconds',
+                    txn_isolation = 'the transaction isolation level',
+                    wait = 'whether to wait for the transaction to finish',
+                },
+            },
+            {
+                fixture = 'savepoint.lua',
+                type_name = 'box.savepoint',
+                fields = {
+                    csavepoint = 'the internal savepoint descriptor',
+                    txn_id = 'the transaction identifier',
+                },
+            },
+        },
     },
 }
 
