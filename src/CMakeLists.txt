@@ -94,6 +94,7 @@ lua_stub(socket FILES lua/socket.lua RETURN socket)
 lua_stub(tarantool FILES lua/tarantool_stub.lua RETURN tarantool)
 lua_stub(ulid FILES lua/ulid.lua RETURN ulid)
 lua_stub(varbinary FILES lua/varbinary.lua RETURN varbinary)
+lua_stub(yaml FILES ../third_party/lua-yaml/yaml-stub.lua RETURN yaml)
 
 # 3rd party lua sources
 lua_source(lua_sources ../third_party/luafun/fun.lua fun_lua)
