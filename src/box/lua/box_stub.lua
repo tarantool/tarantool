@@ -1,0 +1,235 @@
+-- luacheck: ignore 212 unused arguments: this file only holds annotations.
+---@diagnostic disable: missing-return
+
+---There are some major problems with using Lua `nil` values in tables.
+---For example, you cannot correctly assess the length of a table that is not
+---a sequence.
+---
+---**Example:**
+---
+---```tarantoolsession
+---tarantool> t = {0, nil, 1, 2, nil}
+------
+---...
+---
+---tarantool> t
+------
+---- - 0
+---  - null
+---  - 1
+---  - 2
+---...
+---
+---tarantool> #t
+------
+---- 4
+---...
+---```
+---
+---The console output of `t` processes `nil` values in the middle and at the
+---end of the table differently. This is due to undefined behavior.
+---
+---To avoid this problem, use Tarantool's `box.NULL` constant instead of
+---`nil`. `box.NULL` is a placeholder for a `nil` value in tables to
+---preserve a key without a value.
+---
+---**Using box.NULL**
+---
+---`box.NULL` is a value of the `cdata` type representing a NULL pointer.
+---It is similar to `msgpack.NULL`, `json.NULL` and `yaml.NULL`. So it is
+---some not `nil` value, even if it is a pointer to NULL.
+---
+---Use `box.NULL` only with capitalized NULL (`box.null` is incorrect).
+---
+---Technically speaking, `box.NULL` equals to `ffi.cast('void *', 0)`.
+---
+---**Example:**
+---
+---```tarantoolsession
+---tarantool> t = {0, box.NULL, 1, 2, box.NULL}
+------
+---...
+---
+---tarantool> t
+------
+---- - 0
+---  - null # cdata
+---  - 1
+---  - 2
+---  - null # cdata
+---...
+---
+---tarantool> #t
+------
+---- 5
+---...
+---```
+---
+---**Distinction of nil and box.NULL**
+---
+---Use the expression `if x == nil` to check if `x` is either a `nil` or a
+---`box.NULL`.
+---
+---To check whether `x` is a `nil` but not a `box.NULL`, use the following
+---condition expression:
+---
+---```lua
+---type(x) == 'nil'
+---```
+---
+---If it is true, then `x` is a `nil`, but not a `box.NULL`.
+---
+---You can use the following for `box.NULL`:
+---
+---```lua
+---x == nil and type(x) == 'cdata'
+---```
+---
+---If the expression above is true, then `x` is a `box.NULL`.
+---
+---By converting data to different formats (JSON, YAML, msgpack), you shall
+---expect that it is possible that `nil` in sparse arrays will be converted to
+---`box.NULL`.
+---
+---```tarantoolsession
+---tarantool> type(({1, nil, 2})[2])
+------
+---- nil
+---...
+---
+---tarantool> type(json.decode(json.encode({1, nil, 2}))[2])
+------
+---- cdata
+---...
+---```
+---
+---Use the explicit comparison `x == nil` for checking for NULL in nullable
+---values. It will detect both `nil` and `box.NULL`.
+---@type ffi.cdata*
+---@diagnostic disable-next-line: missing-fields
+local NULL = {}
+
+---Execute a function, provided it has not been executed before. A passed
+---value is checked to see whether the function has already been executed.
+---If it has been executed before, nothing happens. If it has not been
+---executed before, the function is invoked.
+---
+---The `key` will be stored in the `_schema` system space after `box.once()`
+---is called in order to prevent a double run. These keys are global per
+---replica set. So a simultaneous call of `box.once()` with the same key on
+---two instances of the same replica set may succeed on both of them, but it
+---will lead to a transaction conflict.
+---
+---**Warning:** If an error occurs inside `box.once()` when initializing a
+---database, you can re-execute the failed `box.once()` block without
+---stopping the database. The solution is to delete the `once` object from
+---the `_schema` system space.
+---
+---**Example:**
+---
+---```tarantoolsession
+---app:instance001> box.space._schema:select{}
+------
+---- - - ['oncebye']
+---  - ['oncehello']
+---  - ['replicaset_name', 'replicaset001']
+---  - ['replicaset_uuid', '72d2d9bf-5d9f-48c4-ba80-9d657e128fee']
+---  - ['version', 3, 1, 0]
+---...
+---
+---app:instance001> box.space._schema:delete('oncehello')
+------
+---- ['oncehello']
+---...
+---
+---app:instance001> box.once('hello', function() end)
+------
+---...
+---
+---app:instance001> box.space._schema:select{}
+------
+---- - - ['oncebye']
+---  - ['oncehello']
+---  - ['replicaset_name', 'replicaset001']
+---  - ['replicaset_uuid', '72d2d9bf-5d9f-48c4-ba80-9d657e128fee']
+---  - ['version', 3, 1, 0]
+---...
+---```
+---@param key string A value that will be checked.
+---@param func function A function to execute.
+---@param ... any Arguments that must be passed to the function.
+---@return any ... results of the function.
+local function once(key, func, ...) end
+
+---Take a snapshot of all data and store it in the snapshot directory.
+---
+---To take a snapshot, Tarantool first enters the delayed garbage collection
+---mode for all data. In this mode, the garbage collector does not remove
+---files that were created before the snapshot started. To preserve
+---consistency of the primary key used to iterate over tuples, a
+---copy-on-write technique is employed.
+---
+---Since a snapshot is written sequentially, you can expect a very high write
+---performance. You may restrict the speed with the
+---`snapshot.snap_io_rate_limit` configuration option.
+---
+---As long as there are changes to the parent index memory through concurrent
+---updates, there are going to be page splits, so some extra free memory is
+---needed to run this command. 10% of `memtx_memory` is, on average,
+---sufficient. This statement waits until a snapshot is taken and returns
+---the operation result.
+---
+---**Example:**
+---
+---```tarantoolsession
+---tarantool> box.info.version
+------
+---- 1.7.0-1216-g73f7154
+---...
+---
+---tarantool> box.snapshot()
+------
+---- ok
+---...
+---
+---tarantool> box.snapshot()
+------
+---- error: can't save snapshot, errno 17 (File exists)
+---...
+---```
+---
+---In vinyl, inserted data is stacked in memory until the `vinyl_memory`
+---limit is reached. Then vinyl automatically dumps it to the disk.
+---`box.snapshot()` forces this dump in order to have the ability to recover
+---from this checkpoint.
+---@return string Result 'ok' if the snapshot is taken.
+local function snapshot() end
+
+---As well as executing Lua chunks or defining your own functions, you can
+---exploit Tarantool's storage functionality with the `box` module and its
+---submodules.
+---
+---Every submodule contains one or more Lua functions. A few submodules
+---contain members as well as functions. The functions allow data definition
+---(create alter drop), data manipulation (insert delete update upsert
+---select replace), and introspection (inspecting contents of spaces,
+---accessing server configuration).
+---
+---To catch errors that functions in box submodules may throw, use `pcall`.
+---
+---The contents of the `box` module can be inspected at runtime with `box`,
+---with no arguments. The `box` module contains:
+local box = {
+    once = once,
+    snapshot = snapshot,
+    ---A placeholder for a nil value in tables.
+    NULL = NULL,
+}
+
+---@class box
+---@field once fun(key: string, func: function, ...: any): any... Execute
+---    a function, provided it has not been executed before.
+---@field snapshot fun(): string Take a snapshot and return 'ok'.
+---@field NULL ffi.cdata* A placeholder for a nil value in tables.
+
+return box
