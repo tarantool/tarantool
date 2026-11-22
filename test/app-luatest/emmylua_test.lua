@@ -800,6 +800,7 @@ local modules = {
         type_name = 'box',
         fields = {
             session = 'the `box.session` submodule',
+            ctl = 'the `box.ctl` submodule',
             backup = 'the `box.backup` submodule',
             read_view = 'the `box.read_view` submodule',
             schema = 'the `box.schema` submodule',
@@ -1041,6 +1042,26 @@ local modules = {
                 },
             },
         },
+    },
+    {
+        name = 'box_ctl',
+        source = 'src/box/lua/ctl_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/box_ctl',
+        type_name = 'box.ctl',
+        fields = {
+            wait_ro = 'Wait until `box.info.ro` is true',
+            wait_rw = 'Wait until `box.info.ro` is false',
+            on_schema_init = 'Create a schema_init trigger',
+            on_shutdown = 'Create a shutdown trigger',
+            on_recovery_state = 'Create a trigger executed on different stages',
+            on_election = 'Create a trigger executed when the election state',
+            set_on_shutdown_timeout = 'Set a timeout in seconds',
+            is_recovery_finished = 'Check if recovery has finished',
+            promote = 'Wait, then choose replication leader',
+            demote = 'Revoke the leader role',
+            make_bootstrap_leader = 'Make the instance a bootstrap leader',
+        },
+        objects = {},
     },
 }
 

@@ -436,6 +436,14 @@ local box_session = {}
 ---@diagnostic disable-next-line: missing-fields
 local box_read_view = {}
 
+---@type box.backup
+---@diagnostic disable-next-line: missing-fields
+local box_backup = {}
+
+---@type box.ctl
+---@diagnostic disable-next-line: missing-fields
+local box_ctl = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -500,6 +508,11 @@ local box_read_view = {}
 ---s:set(150)
 ---s:drop()
 ---```
+---**Server control**
+---
+---The `box.ctl` submodule contains functions for controlling the server
+---state, recovery and triggers.
+---
 ---**Transaction management**
 ---
 ---The `box` module contains functions for transaction management. The
@@ -513,6 +526,8 @@ local box_read_view = {}
 ---
 local box = {
     session = box_session,
+    ctl = box_ctl,
+    backup = box_backup,
     read_view = box_read_view,
     schema = schema,
     watch = watch,

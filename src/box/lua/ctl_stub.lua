@@ -1,0 +1,55 @@
+-- luacheck: ignore 212 unused arguments: this file only holds annotations.
+
+---The `box.ctl` submodule contains functions for controlling the server
+---state, recovery and triggers.
+---
+---The `wait_ro` (wait until read-only) and `wait_rw` (wait until read-write)
+---functions are useful during server initialization. To see whether a
+---function is already in read-only or read-write mode, check `box.info.ro`.
+---
+---A particular use is for `box.once()`. For example, when a replica is
+---initializing, it may call a `box.once()` function while the server is still
+---in read-only mode, and fail to make changes that are necessary only once
+---before the replica is fully initialized. Waiting until "read only mode =
+---false" solves this problem.
+---
+---**Example:**
+---
+---```tarantoolsession
+---tarantool> box.info().ro
+------
+---- false
+---...
+---
+---tarantool> n = box.ctl.wait_ro(0.1)
+------
+---- error: timed out
+---...
+---```
+---
+---The `on_recovery_state` trigger is executed on different stages of a node
+---recovery or initial configuration: `snapshot_recovered` (snapshot files
+---are recovered), `wal_recovered` (WAL files are recovered), `indexes_built`
+---(secondary indexes for memtx spaces are built) and `synced` (the node has
+---synced with enough remote peers).
+---
+---@class box.ctl
+---@field wait_ro fun(timeout?: number): nil Wait until `box.info.ro` is true.
+---@field wait_rw fun(timeout?: number): nil Wait until `box.info.ro` is false.
+---@field on_schema_init fun(trigger?: function,
+---    old_trigger?: function): function|nil Create a schema_init trigger.
+---@field on_shutdown fun(trigger?: function,
+---    old_trigger?: function): function|nil Create a shutdown trigger.
+---@field on_recovery_state fun(trigger: function): function|nil Create a
+---    trigger executed on different stages of node recovery.
+---@field on_election fun(trigger: function): function|nil Create a trigger
+---    executed when the election state changes.
+---@field set_on_shutdown_timeout fun(timeout: number): nil Set a timeout in
+---    seconds for the on_shutdown trigger.
+---@field is_recovery_finished fun(): boolean Check if recovery has finished.
+---@field promote fun(): nil Wait, then choose replication leader.
+---@field demote fun(): nil Revoke the leader role from the instance.
+---@field make_bootstrap_leader fun(opts?: {graceful?: boolean}): nil Make
+---    the instance a bootstrap leader of a replica set.
+
+return nil

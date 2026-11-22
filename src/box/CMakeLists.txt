@@ -34,7 +34,7 @@ lua_source(lua_sources lua/healthcheck_defaults.lua healthcheck_defaults_lua)
 
 lua_stub(console FILES lua/console.lua RETURN M)
 lua_stub(xlog FILES lua/xlog.lua RETURN xlog)
-lua_stub(box FILES lua/session.lua lua/box_stub.lua lua/read_view.lua lua/backup.lua RETURN box)
+lua_stub(box FILES lua/session.lua lua/box_stub.lua lua/read_view.lua lua/backup.lua lua/ctl_stub.lua RETURN box)
 
 # {{{ config
 lua_source(lua_sources lua/config/applier/app.lua          config_applier_app_lua)
