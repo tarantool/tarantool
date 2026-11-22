@@ -1472,6 +1472,7 @@ local modules = {
             NULL = 'A placeholder for a nil value in tables',
             atomic = 'Execute a function, treating it as a transaction',
             begin = 'Begin the transaction',
+            broadcast = 'Update a state and notify',
             commit = 'End the transaction and save all changes',
             execute = 'Make SQL statements callable from Lua functions',
             is_in_txn = 'State whether a transaction is in progress',
@@ -1486,6 +1487,8 @@ local modules = {
             snapshot = 'Take a snapshot',
             txn_id = 'Return the current transaction identifier',
             txn_isolation_level = 'transaction isolation levels',
+            watch = 'Create a local watcher',
+            watch_once = 'Get the current key value',
         },
         objects = {
             {
@@ -1504,6 +1507,13 @@ local modules = {
                 fields = {
                     csavepoint = 'the internal savepoint descriptor',
                     txn_id = 'the transaction identifier',
+                },
+            },
+            {
+                fixture = 'watcher.lua',
+                type_name = 'box.watcher',
+                fields = {
+                    unregister = 'Unregister the watcher',
                 },
             },
             {
@@ -1546,6 +1556,11 @@ local modules = {
             },
             {
                 fixture = 'hovers.lua',
+                marker = 'watch',
+                expect = 'key: (box.system_event|string)',
+            },
+            {
+                fixture = 'hovers.lua',
                 marker = 'on_commit',
                 expect = 'trigger: fun(iterator: any)',
             },
@@ -1556,6 +1571,10 @@ local modules = {
             },
         },
         signatures = {
+            {
+                fixture = 'sig_watch.lua',
+                expect = 'key: (box.system_event|string)',
+            },
             {
                 fixture = 'sig_on_once.lua',
                 expect = 'key: string',
@@ -2042,6 +2061,10 @@ g.test_box_global_stub = function()
             fio.pathjoin(workspace, '.emmyrc.json'))
         emmylua.write_file(fio.pathjoin(workspace, 'hover.lua'), [==[
 local snapshot = box.snapshot--[[@lsp:snapshot]]
+box.watch('box.status', function(key, value)
+    local _key = key
+    local _value = value
+end)
 return snapshot
 ]==])
         client = emmylua.new_client({

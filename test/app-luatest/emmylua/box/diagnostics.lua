@@ -26,6 +26,13 @@ box.once('key', function(a, b)
     local _b = b
 end, 1, 'x')
 
+-- System events and custom keys are accepted by `box.watch()`.
+box.watch('box.status', function(key, value)
+    local _key = key
+    local _value = value
+end)
+box.watch('custom.key', function() end)
+
 -- Public box members.
 local _lib = box.lib.load('cfunc')
 local _txn_id = box.txn_id()
