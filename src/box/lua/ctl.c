@@ -221,6 +221,45 @@ lbox_ctl_txn_sync(struct lua_State *L)
 	return 0;
 }
 
+/** Lua binding for the downstream replication barrier. */
+static int
+lbox_ctl_replication_sync(struct lua_State *L)
+{
+	if (box_check_configured() != 0)
+		return luaT_error(L);
+	double timeout = TIMEOUT_INFINITY;
+	bool include_anon = false;
+	if (lua_gettop(L) > 1 ||
+	    (!lua_isnoneornil(L, 1) && !lua_istable(L, 1)))
+		return luaL_error(L, "Usage: box.ctl.replication_sync([opts])");
+	if (lua_istable(L, 1)) {
+		lua_getfield(L, 1, "timeout");
+		if (!lua_isnil(L, -1)) {
+			if (lua_type(L, -1) != LUA_TNUMBER ||
+			    !(lua_tonumber(L, -1) >= 0)) {
+				diag_set(IllegalParams, "timeout must be a "
+					 "nonnegative number");
+				return luaT_error(L);
+			}
+			timeout = lua_tonumber(L, -1);
+		}
+		lua_pop(L, 1);
+		lua_getfield(L, 1, "include_anon");
+		if (!lua_isnil(L, -1)) {
+			if (!lua_isboolean(L, -1)) {
+				diag_set(IllegalParams,
+					 "include_anon must be a boolean");
+				return luaT_error(L);
+			}
+			include_anon = lua_toboolean(L, -1);
+		}
+		lua_pop(L, 1);
+	}
+	if (replication_sync(timeout, include_anon) != 0)
+		return luaT_error(L);
+	return 0;
+}
+
 static int
 lbox_ctl_replica_gc(struct lua_State *L)
 {
@@ -268,6 +307,7 @@ static const struct luaL_Reg lbox_ctl_lib[] = {
 	{"iproto_lockdown", lbox_ctl_set_iproto_lockdown},
 	{"wal_sync", lbox_ctl_wal_sync},
 	{"txn_sync", lbox_ctl_txn_sync},
+	{"replication_sync", lbox_ctl_replication_sync},
 	{"replica_gc", lbox_ctl_replica_gc},
 	{"liveness_probe", lbox_ctl_liveness_probe},
 	{NULL, NULL}

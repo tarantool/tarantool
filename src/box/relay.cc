@@ -659,6 +659,7 @@ tx_status_update(struct cmsg *msg)
 
 	struct replication_ack ack;
 	ack.source = status->relay->replica->id;
+	ack.source_uuid = &status->relay->replica->uuid;
 	ack.vclock = &status->vclock;
 	ack.vclock_sync = status->vclock_sync;
 	bool anon = status->relay->replica->anon;
@@ -684,6 +685,7 @@ tx_status_update(struct cmsg *msg)
 	 */
 	if (!anon && ack.source != REPLICA_ID_NIL)
 		trigger_run(&replicaset.on_ack, &ack);
+	trigger_run(&replicaset.on_ack_all, &ack);
 
 	if (!relay->tx.is_paired) {
 		/*
