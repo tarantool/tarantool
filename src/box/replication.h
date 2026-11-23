@@ -331,6 +331,8 @@ typedef rb_tree(struct replica) replica_hash_t;
 struct replication_ack {
 	/** Replica ID of the ACK source. */
 	uint32_t source;
+	/** Source UUID. */
+	const struct tt_uuid *source_uuid;
 	/** Confirmed vclock. */
 	const struct vclock *vclock;
 	/** Vclock sync received with ACK. */
@@ -415,8 +417,10 @@ struct replicaset {
 		/* Shared applier diagnostic area. */
 		struct diag diag;
 	} applier;
-	/** Triggers are invoked on each ACK from each replica. */
+	/** ACKs from registered non-anonymous replicas. */
 	struct rlist on_ack;
+	/** ACKs from all replicas. */
+	struct rlist on_ack_all;
 	/** Triggers invoked once relay thread becomes operational. */
 	struct rlist on_relay_thread_start;
 	/** Map of all known replica_id's to correspponding replica's. */
@@ -697,6 +701,14 @@ replicaset_add_anon(const struct tt_uuid *replica_uuid);
 int
 replicaset_collect_confirmed_vclock(struct vclock *confirmed_vclock,
 				    double deadline);
+
+/**
+ * Wait for captured replicas to acknowledge the current instance vclock.
+ * Includes all registered replicas and optionally connected anonymous ones.
+ * Ignores component zero. Returns -1 with a diagnostic on timeout/cancellation.
+ */
+int
+replication_sync(double timeout, bool include_anon);
 
 #if defined(__cplusplus)
 } /* extern "C" */
