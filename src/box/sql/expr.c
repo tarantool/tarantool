@@ -1154,6 +1154,17 @@ sqlExprAssignVarNumber(Parse * pParse, Expr * pExpr, u32 n)
 	assert(z != 0);
 	assert(z[0] != 0);
 	assert(n == sqlStrlen30(z));
+	if (pParse->mix_anon_vars == 2) {
+		pParse->mix_anon_vars = pExpr->op == TK_VAR_ANON;
+	} else if (pParse->mix_anon_vars != (pExpr->op == TK_VAR_ANON)) {
+		if ((current_session()->sql_flags & SQL_MixedAnonVars) == 0) {
+			diag_set(ClientError, ER_SQL_BIND_MIXED);
+			pParse->is_aborted = true;
+			return;
+		} else {
+			pParse->bind_vars_mixed = true;
+		}
+	}
 	if (z[1] == 0) {
 		/* Wildcard of the form "?".  Assign the next variable number */
 		assert(z[0] == '?');

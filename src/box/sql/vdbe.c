@@ -57,6 +57,7 @@
 #include "box/space.h"
 #include "box/sequence.h"
 #include "box/session_settings.h"
+#include "box/session.h"
 
 #ifdef SQL_DEBUG
 
@@ -862,6 +863,11 @@ case OP_Blob: {                /* out2 */
  */
 case OP_Variable: {            /* out2 */
 	assert(pOp->p1 >= 0);
+	if ((current_session()->sql_flags & SQL_MixedAnonVars) == 0 &&
+	    p->bind_vars_mixed) {
+		diag_set(ClientError, ER_SQL_BIND_MIXED);
+		goto abort_due_to_error;
+	}
 	pOut = vdbe_prepare_null_out(p, pOp->p2);
 	uint32_t pos = 0;
 	if (pOp->p4.z != NULL) {

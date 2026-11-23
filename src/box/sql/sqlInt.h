@@ -871,6 +871,7 @@ struct sql {
 enum {
 	SQL_SeqScan = 0x00000008,
 	SQL_NamedVarDefaultNull = 0x00000010,
+	SQL_MixedAnonVars = 0x00000020,
 	SQL_DEFAULT_FLAGS = SQL_EnableTrigger | SQL_AutoIndex |
 			    SQL_RecTriggers | SQL_SeqScan,
 };
@@ -1874,6 +1875,21 @@ struct Parse {
 		/** Position of last named variable. */
 		int pos;
 	} var;
+	/**
+	 * Checks whether anonymous variables mix with other bound variables.
+	 * 0 - only numbered or named variables have been encountered so far;
+	 * 1 - only anonymous variables have been encountered so far;
+	 * 2 - the current variable is the first one encountered.
+	 */
+	int mix_anon_vars;
+	/**
+	 * Result of check on mix anonymous bind variables
+	 * with named or nimbered.
+	 * Used during the execute phase,
+	 * provided the `sql_mixed_anon_vars = true` option was set
+	 * during the prepare phase.
+	 */
+	bool bind_vars_mixed;
 	TriggerPrg *pTriggerPrg;	/* Linked list of coded triggers */
 	With *pWith;		/* Current WITH clause, or NULL */
 	With *pWithToFree;	/* Free this WITH object at the end of the parse */

@@ -513,6 +513,7 @@ t;
  |   305: box.error.NO_SUCH_READ_VIEW
  |   306: box.error.READ_VIEW_THROTTLED
  |   307: box.error.SQL_BIND_NO_VALUE
+ |   308: box.error.SQL_BIND_MIXED
  | ...
 
 test_run:cmd("setopt delimiter ''");

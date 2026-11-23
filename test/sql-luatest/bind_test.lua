@@ -128,6 +128,7 @@ end
 g.test_12733_bind_variables = function()
     g.server:exec(function()
         box.execute([[SET SESSION "sql_named_var_default_null" = true;]])
+
         local sql = [[SELECT $3, $1, $2, $10;]]
         local res = box.execute(sql, {'a', 'b', 'c'})
         t.assert_equals(res.rows, {{'c', 'a', 'b', nil}})
@@ -144,22 +145,28 @@ g.test_12733_bind_variables = function()
         res = box.execute([[select $1, :a;]], {321, {[':a'] = 123}})
         t.assert_equals(res.rows, {{321, 123}})
 
+        box.execute([[SET SESSION "sql_mixed_anon_vars" = true;]])
         local parameters = {111, {['#a'] = 222}, {[':a'] = 333}}
         res = box.execute([[select #a, ?, :a;]], parameters)
         t.assert_equals(res.rows, {{222, 333, 333}})
+        box.execute([[SET SESSION "sql_mixed_anon_vars" = false;]])
 
         res = box.execute([[SELECT ?, ?;]], {1, 2})
         t.assert_equals(res.rows, {{1, 2}})
 
+        box.execute([[SET SESSION "sql_mixed_anon_vars" = true;]])
         res = box.execute([[SELECT $1, ?;]], {1, 2})
         t.assert_equals(res.rows, {{1, 2}})
 
         res = box.execute([[SELECT :a, $1, ?;]], {1, 2, {[':a'] = 3}})
         t.assert_equals(res.rows, {{3, 1, 2}})
+        box.execute([[SET SESSION "sql_mixed_anon_vars" = false;]])
 
         res = box.execute([[SELECT $1, $2;]], {1, {['$1'] = 2}})
         t.assert_equals(res.rows, {{1, 2}})
 
+
+        box.execute([[SET SESSION "sql_mixed_anon_vars" = true;]])
         res = box.execute([[SELECT :a, $2, ?;]], {1})
         t.assert_equals(res.rows, {{nil, nil, nil}})
 
@@ -207,6 +214,7 @@ g.test_12733_bind_variables = function()
         t.assert_equals(s.params, exp)
         res = box.execute(s.stmt_id, {1, 2})
         t.assert_equals(res.rows, {{1, 2, nil, nil}})
+        box.execute([[SET SESSION "sql_mixed_anon_vars" = false;]])
 
         -- The next asymmetry represents, in part, incorrect behavior.
         local s = box.prepare([[SELECT $1, :a;]])
@@ -239,6 +247,7 @@ g.test_12733_bind_variables = function()
         box.space.t:insert({1, 10})
         box.space.t:insert({2, 20})
 
+        box.execute([[SET SESSION "sql_mixed_anon_vars" = true;]])
         res = box.execute('SELECT id FROM SEQSCAN t WHERE x = ? AND id = :a',
                           {20, {[':a'] = 2}})
         t.assert_equals(res.rows, {{2}})
@@ -247,6 +256,7 @@ g.test_12733_bind_variables = function()
         res = box.execute([[SELECT id + ?, :b, id + ? FROM SEQSCAN t;]],
                           parameters)
         t.assert_equals(res.rows, {{101, 2, 201}, {102, 2, 202}})
+        box.execute([[SET SESSION "sql_mixed_anon_vars" = false;]])
 
         box.execute([[DROP TABLE t;]])
         box.execute([[SET SESSION "sql_named_var_default_null" = false;]])
@@ -272,6 +282,54 @@ g.test_sql_named_var_default_null = function()
 
         res = box.execute([[SELECT :a;]], {1})
         t.assert_equals(res.rows, {{nil}})
+
+        box.execute([[SET SESSION "sql_named_var_default_null" = false;]])
+    end)
+end
+
+g.test_sql_mixed_anon_vars = function()
+    g.server:exec(function()
+        local exp_err = "Mixing anonymous variables with other types "..
+                        "of variables is not permitted"
+        local _, err = box.execute([[SELECT :a, ?;]], {{[':a'] = 1}, 2})
+        t.assert_equals(tostring(err), exp_err)
+
+        _, err = box.execute([[SELECT $1, ?;]], {1, 2})
+        t.assert_equals(tostring(err), exp_err)
+
+        _, err = box.execute([[SELECT ?, :a;]], {1, {[':a'] = 2}})
+        t.assert_equals(tostring(err), exp_err)
+
+        _, err = box.execute([[SELECT ?, $2;]], {1, 2})
+        t.assert_equals(tostring(err), exp_err)
+
+        _, err = box.execute([[SELECT :a, ?, $1, ?;]], {{[':a'] = 1}, 2})
+        t.assert_equals(tostring(err), exp_err)
+
+        _, err = box.execute([[SELECT ? UNION ALL SELECT $2;]], {1, 2})
+
+        box.execute([[SET SESSION "sql_mixed_anon_vars" = true;]])
+        t.assert_equals(tostring(err), exp_err)
+
+        local res = box.execute([[SELECT :a, ?;]], {{[':a'] = 1}, 2})
+        t.assert_equals(res.rows, {{1, 2}})
+
+        res = box.execute([[SELECT $1, ?;]], {1, 2})
+        t.assert_equals(res.rows, {{1, 2}})
+
+        res = box.execute([[SELECT ?, :a;]], {1, {[':a'] = 2}})
+        t.assert_equals(res.rows, {{1, 2}})
+
+        res = box.execute([[SELECT ?, $2;]], {1, 2})
+        t.assert_equals(res.rows, {{1, 2}})
+
+        res = box.execute([[SELECT :a, ?, $1, ?;]], {{[':a'] = 1}, 2})
+        t.assert_equals(res.rows, {{1, 2, 1, 2}})
+
+        res = box.execute([[SELECT ? UNION ALL SELECT $2;]], {1, 2})
+        t.assert_equals(res.rows, {{1}, {2}})
+
+        box.execute([[SET SESSION "sql_mixed_anon_vars" = false;]])
     end)
 end
 
@@ -335,6 +393,7 @@ g.test_3401_box_execute_parameter_binding = function(cg)
         res = _G.execute('SELECT ?, ?, ?;', {1, 2, 3})
         t.assert_equals(res.rows, {{1, 2, 3}})
 
+        _G.execute([[SET SESSION "sql_mixed_anon_vars" = true;]])
         parameters = {}
         parameters[1] = 10
         parameters[2] = {}
@@ -357,6 +416,7 @@ g.test_3401_box_execute_parameter_binding = function(cg)
         sql = 'SELECT :value3, ?, :value1, ?, ?, @value2, ?, :value3;'
         res = _G.execute(sql, parameters)
         t.assert_equals(res.rows, {{1, 2, 3, 4, 5, 6, nil, 1}})
+        _G.execute([[SET SESSION "sql_mixed_anon_vars" = false;]])
 
         -- Try not-integer types.
         local msgpack = require('msgpack')
@@ -364,9 +424,11 @@ g.test_3401_box_execute_parameter_binding = function(cg)
         res = _G.execute(sql, {'abc', -123.456, msgpack.NULL, true, false})
         t.assert_equals(res.rows, {{'abc', -123.456, nil, true, false}})
 
+        _G.execute([[SET SESSION "sql_mixed_anon_vars" = true;]])
         -- Try to replace '?' in meta with something meaningful.
         res = _G.execute('SELECT ? AS kek, ? AS kek2;', {1, 2})
         t.assert_equals(res.rows, {{1, 2}})
+        _G.execute([[SET SESSION "sql_mixed_anon_vars" = false;]])
 
         -- Try to bind not existing name.
         parameters = {}
@@ -472,15 +534,19 @@ end
 --
 g.test_bind_numbering_in_compound_select = function(cg)
     cg.server:exec(function()
+        _G.execute([[SET SESSION "sql_mixed_anon_vars" = true;]])
         local sql = [[SELECT ?, 1 UNION SELECT $2, 2 UNION SELECT ?, 3;]]
         local res = _G.execute(sql, {1, 2, 3})
         t.assert_equals(res.rows, {{1, 1}, {2, 2}, {3, 3}})
+        _G.execute([[SET SESSION "sql_mixed_anon_vars" = false;]])
 
         sql = [[SELECT ? UNION ALL SELECT ? UNION ALL SELECT ?;]]
         res = _G.execute(sql, {10, 20, 30})
         t.assert_equals(res.rows, {{10}, {20}, {30}})
 
+        _G.execute([[SET SESSION "sql_mixed_anon_vars" = true;]])
         res = _G.execute([[VALUES (?, 1), ($2, 2), (?, 3);]], {1, 2, 3})
         t.assert_equals(res.rows, {{1, 1}, {2, 2}, {3, 3}})
+        _G.execute([[SET SESSION "sql_mixed_anon_vars" = false;]])
     end)
 end

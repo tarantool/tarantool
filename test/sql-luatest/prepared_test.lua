@@ -445,6 +445,7 @@ g.test_4760_make_sure_names_bindings_parsed_correctly = function(cg)
         t.assert_equals(s.params[2], exp)
         _G.unprepare(s.stmt_id)
 
+        _G.execute([[SET SESSION "sql_mixed_anon_vars" = true;]])
         s = _G.prepare("SELECT ?, :id, :name, ?, @name2, ?")
         exp = {
             name = "?",
@@ -482,6 +483,7 @@ g.test_4760_make_sure_names_bindings_parsed_correctly = function(cg)
         }
         t.assert_equals(s.params[6], exp)
         _G.unprepare(s.stmt_id)
+        _G.execute([[SET SESSION "sql_mixed_anon_vars" = false;]])
     end)
 end
 
