@@ -1218,12 +1218,7 @@ struct Expr {
 		char *zToken;	/* Token value. Zero terminated and dequoted */
 		int iValue;	/* Non-negative integer value if EP_IntValue */
 	} u;
-	/**
-	 * For anonymous variable it is a position in PVList of last name before
-	 * this variable (?). If it takes the value 0 then there is no named
-	 * variable before or then the last variable was numeric ($N).
-	 * For named variable it is its own position in PVList.
-	 */
+	/** Position in PVList for named variable. */
 	int var_base;
 
 	/* If the EP_TokenOnly flag is set in the Expr.flags mask, then no
@@ -1864,17 +1859,6 @@ struct Parse {
 	int iSelectId;		/* ID of current select for EXPLAIN output */
 	int iNextSelectId;	/* Next available select ID for EXPLAIN output */
 	VList *pVList;		/* Mapping between variable names and numbers */
-	/** Information about last named variable before anonymous variables. */
-	struct {
-		/**
-		 * Relative position of the next anonymous variable (?):
-		 * an offset from the named variable when it is set,
-		 * otherwise an absolute position.
-		 */
-		int offset;
-		/** Position of last named variable. */
-		int pos;
-	} var;
 	/**
 	 * Checks whether anonymous variables mix with other bound variables.
 	 * 0 - only numbered or named variables have been encountered so far;
@@ -1890,6 +1874,8 @@ struct Parse {
 	 * during the prepare phase.
 	 */
 	bool bind_vars_mixed;
+	/** Position of last anonymous variable. */
+	int anon_pos;
 	TriggerPrg *pTriggerPrg;	/* Linked list of coded triggers */
 	With *pWith;		/* Current WITH clause, or NULL */
 	With *pWithToFree;	/* Free this WITH object at the end of the parse */

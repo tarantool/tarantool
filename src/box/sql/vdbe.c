@@ -878,10 +878,11 @@ case OP_Variable: {            /* out2 */
 				 pOp->p4.z);
 			goto abort_due_to_error;
 		}
-		if (pos == 0)
-			break;
+	if (pos == 0)
+		break;
+	} else {
+		pos += pOp->p1;
 	}
-	pos += pOp->p1;
 	if (pos > p->bind_count)
 		break;
 	mem_set_bind(pOut, &p->bind[pos - 1]);
