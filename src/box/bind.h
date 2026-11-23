@@ -145,10 +145,13 @@ sql_bind(struct Vdbe *stmt, const struct sql_bind *bind, uint32_t bind_count);
 /**
  * This function finds the position among bind variables
  * whose name matches the specified one.
+ * The position of the found variable is placed into `pos`.
+ * Returns -1 if the variable is not found and
+ * the `sql_named_var_default_null` flag in the current session is false.
  */
-uint32_t
+int
 sql_bind_lookup(const struct sql_bind *bind, uint32_t bind_count,
-		const char *name);
+		const char *name, uint32_t *pos);
 
 #if defined(__cplusplus)
 } /* extern "C" { */
