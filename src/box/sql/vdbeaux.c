@@ -45,6 +45,7 @@
 #include "vdbeInt.h"
 #include "tarantoolInt.h"
 #include "box/execute.h"
+#include "box/bind.h"
 
 /*
  * Create a new virtual database engine.
@@ -80,6 +81,22 @@ sql_vdbe_prepare(struct Vdbe *vdbe)
 	assert(vdbe != NULL);
 	struct txn *txn = in_txn();
 	vdbe->auto_commit = txn == NULL;
+
+	if (((current_session()->sql_flags & SQL_NamedVarDefaultNull) != 0) ||
+	    (vdbe->pVList == NULL))
+		return 0;
+	int i = 2;
+	int n = vdbe->pVList[1];
+	while (i < n) {
+		const char *name = (const char *)&vdbe->pVList[i + 2];
+		if ((name != NULL) && (name[0] != '$') &&
+		    (sql_bind_lookup(vdbe->bind, vdbe->bind_count, name) ==
+		    0)) {
+			diag_set(ClientError, ER_SQL_BIND_NO_VALUE, name);
+			return -1;
+		}
+		i += vdbe->pVList[i + 1];
+	}
 	return 0;
 }
 
