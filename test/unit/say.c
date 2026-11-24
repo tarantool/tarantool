@@ -45,8 +45,10 @@ parse_syslog_opts(const char *input)
 	}
 	if (opts.identity)
 		note("identity: %s", opts.identity);
-	if (opts.facility)
+	if (opts.facility != syslog_facility_MAX)
 		note("facility: %i", opts.facility);
+	if (opts.format != say_syslog_format_MAX)
+		note("format: %i", opts.format);
 	say_free_syslog_opts(&opts);
 	return 0;
 }
@@ -170,7 +172,7 @@ int main()
 	fiber_init(fiber_c_invoke);
 	say_logger_init("/dev/null", S_INFO, 0, "plain");
 
-	plan(36);
+	plan(45);
 
 #define PARSE_LOGGER_TYPE(input, rc) \
 	ok(parse_logger_type(input) == rc, "%s", input)
@@ -202,6 +204,20 @@ int main()
 	PARSE_SYSLOG_OPTS("invalid=", -1);
 	PARSE_SYSLOG_OPTS("facility=local1,facility=local2", -1);
 	PARSE_SYSLOG_OPTS("identity=foo,identity=bar", -1);
+	PARSE_SYSLOG_OPTS("format=rfc3164", 0);
+	PARSE_SYSLOG_OPTS("format=rfc5424", 0);
+	PARSE_SYSLOG_OPTS("format=foo", -1);
+	PARSE_SYSLOG_OPTS("format=rfc5424,format=rfc3164", -1);
+	PARSE_SYSLOG_OPTS("identity=foo,format=rfc5424", 0);
+	/* The APP-NAME field in RFC 5424 is limited to 48 characters. */
+	PARSE_SYSLOG_OPTS(
+		"identity=0123456789012345678901234567890123456789+++---xxx"
+		",format=rfc5424", -1);
+	PARSE_SYSLOG_OPTS(
+		"identity=0123456789012345678901234567890123456789++++----"
+		",format=rfc5424", 0);
+	PARSE_SYSLOG_OPTS("identity=,format=rfc5424", -1);
+	PARSE_SYSLOG_OPTS("identity=й,format=rfc5424", -1);
 	char template[] = "/tmp/tmpdir.XXXXXX";
 	const char *tmp_dir = mkdtemp(template);
 	if (tmp_dir == NULL) {

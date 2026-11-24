@@ -110,6 +110,16 @@ enum say_syslog_server_type {
 	SAY_SYSLOG_REMOTE
 };
 
+/** Syslog format. */
+enum say_syslog_format {
+	/** Format in accordance with RFC 3164. */
+	SAY_SYSLOG_FORMAT_RFC3164 = 0,
+	/** Format in accordance with RFC 5424. */
+	SAY_SYSLOG_FORMAT_RFC5424,
+	/** Count of formats. */
+	say_syslog_format_MAX
+};
+
 enum say_logger_type {
 	/**
 	 * Before the app server core is initialized, we do not
@@ -158,6 +168,12 @@ enum syslog_facility {
 	syslog_facility_MAX,
 };
 
+/** Misc syslog constants. */
+enum {
+	/** Max allowed APP-NAME length in RFC 5424. */
+	SAY_SYSLOG_APP_NAME_LEN_MAX = 48,
+};
+
 struct log;
 
 typedef int (*log_format_func_t)(struct log *log, char *buf, int len, int level,
@@ -193,6 +209,11 @@ struct log {
 	pid_t pid;
 	/* Application identifier used to group syslog messages. */
 	char *syslog_ident;
+	/**
+	 * Syslog message format (RFC 3164 or RFC 5424). It is set
+	 * on logger initialization and can't be changed later.
+	 */
+	enum say_syslog_format syslog_format;
 	/**
 	 * Counter identifying number of threads executing log_rotate.
 	 * Protected by rotate_mutex as it is accessed from different
@@ -550,6 +571,8 @@ struct say_syslog_opts {
 	const char *server_path;
 	const char *identity;
 	enum syslog_facility facility;
+	/* Syslog message format (RFC 3164 or RFC 5424). */
+	enum say_syslog_format format;
 	/* Input copy (content unspecified). */
 	char *copy;
 };

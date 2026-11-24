@@ -267,9 +267,8 @@ local function log_destination(log)
     elseif log.to == 'pipe' then
         return ('pipe:%s'):format(log.pipe)
     elseif log.to == 'syslog' then
-        local res = ('syslog:identity=%s,facility=%s'):format(
-            log.syslog.identity,
-            log.syslog.facility)
+        local res = ('syslog:identity=%s,facility=%s,format=%s'):format(
+            log.syslog.identity, log.syslog.facility, log.syslog.format)
         -- TODO: Syslog's URI format is different from tarantool's
         -- one for Unix domain sockets: `unix:/path/to/socket` vs
         -- `unix/:/path/to/socket`. We expect syslog's format
