@@ -1545,14 +1545,7 @@ sqlVdbeSetNumCols(Vdbe * p, int nResColumn)
 {
 	vdbe_metadata_delete(p);
 	p->nResColumn = (u16) nResColumn;
-	p->metadata = (struct sql_column_metadata *)
-		calloc(nResColumn, sizeof(struct sql_column_metadata));
-	if (p->metadata == NULL) {
-		diag_set(OutOfMemory,
-			 nResColumn * sizeof(struct sql_column_metadata),
-			 "calloc", "metadata");
-		return;
-	}
+	p->metadata = xcalloc(nResColumn, sizeof(struct sql_column_metadata));
 	for (int i = 0; i < nResColumn; ++i)
 		p->metadata[i].nullable = -1;
 
