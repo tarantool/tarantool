@@ -322,6 +322,15 @@ I['compat.box_cfg_replication_sync_timeout'] = format_text([[
     - `old` (2.x default): 300 seconds
 ]])
 
+I['compat.box_cfg_replication_mode'] = format_text([[
+    Define how to configure synchronous and asynchronous replication:
+
+    - `new` (4.x default): use `replication.mode` for the whole replicaset
+    - `old` (3.x default): use per-space and per-transaction `is_sync` options
+
+    This option is dynamic and can be set only at global or replicaset scope.
+]])
+
 I['compat.box_consider_system_spaces_synchronous'] = format_text([[
     Whether to consider most system spaces as synchronized regardless
     of the `is_sync` space option:
@@ -1272,6 +1281,10 @@ I['failover.replicasets.*.synchro_min_quorum'] = format_text([[
 ]])
 
 I['failover.replicasets.*.synchro_mode'] = format_text([[
+    Legacy supervised replication policy. Explicit values, including `false`,
+    are rejected under `compat.box_cfg_replication_mode = new`. Use
+    `replication.mode` to select the supervised policy in that case.
+
     The coordinator supports two leader appoint modes: one suits
     better for asynchronous replication, the other one better
     works for the quorum synchronous replication.
@@ -2520,6 +2533,28 @@ I['replication.election_timeout'] = format_duration_text([[
     timeouts to 300, 310, and 320 respectively, or to 305, 302, and 324, and
     so on. In that way, the votes will never be split because the election on
     different nodes won't be restarted simultaneously.
+]])
+
+I['replication.mode'] = format_text([[
+    A replication mode for newly originated replicated transactions.
+
+    The possible values are:
+
+    - `async` (default): commit transactions without waiting for
+      acknowledgments from replicas.
+    - `sync`: wait for acknowledgments from a quorum of replicas before
+      committing transactions.
+
+    This dynamic option can be set only at global or replicaset scope.
+    Synchronous YAML configurations require `replication.failover = election` or
+    `supervised`.
+
+    Before changing modes, pause replicated writes, call `box.ctl.txn_sync()`
+    on every writer, and wait for `box.ctl.replication_sync()` on every writer
+    (include anonymous replicas with `include_anon = true`). Entering async
+    requires an empty synchronous queue and no unfinished promotion or demotion.
+    An existing owner keeps async nodes read-only until `box.ctl.demote()` on
+    that owner clears ownership.
 ]])
 
 I['replication.failover'] = format_text([[

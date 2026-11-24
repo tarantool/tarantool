@@ -354,7 +354,7 @@ function methods._initialize(self)
     end
 
     self:_register_applier(require('internal.config.applier.lua'))
-    self:_register_applier(require('internal.config.applier.compat'))
+    self:_register_applier(require('internal.config.applier.compat').stage_1)
     self:_register_applier(require('internal.config.applier.mkdir'))
     self:_register_applier(require('internal.config.applier.console'))
     self:_register_applier(require('internal.config.applier.runtime_priv'))
@@ -363,6 +363,7 @@ function methods._initialize(self)
     self:_register_applier(require('internal.config.applier.roles').stage_1)
     self:_register_applier(require('internal.config.applier.app').stage_1)
     self:_register_applier(require('internal.config.applier.box_cfg'))
+    self:_register_applier(require('internal.config.applier.compat').stage_2)
     self:_register_applier(require('internal.config.applier.box_status'))
     self:_register_applier(require('internal.config.applier.credentials'))
     self:_register_applier(require('internal.config.applier.fiber'))
@@ -563,7 +564,7 @@ end
 function methods._apply_on_startup(self, opts)
     local first_phase_appliers = {
         lua = true,
-        compat = true,
+        ['compat.stage_1'] = true,
         mkdir = true,
         console = true,
         runtime_priv = true,

@@ -593,12 +593,9 @@ local function set_supervised_failover_mode(configdata, box_cfg)
 
     local synchro_mode = instance_config:is_sync(
         configdata._iconfig_def, configdata._replicaset_name)
-    if not synchro_mode then
-        return
-    end
 
     local is_anon = configdata:get('replication.anon', {use_default = true})
-    box_cfg.election_mode = is_anon and 'off' or 'manual'
+    box_cfg.election_mode = synchro_mode and not is_anon and 'manual' or 'off'
 end
 
 -- }}} failover.replicasets.*.synchro_mode
