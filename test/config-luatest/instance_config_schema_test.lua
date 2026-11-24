@@ -341,6 +341,7 @@ g.test_log = function()
                 identity = 'three',
                 facility = 'four',
                 server = 'five',
+                format = 'rfc5424',
             },
             nonblock = true,
             level = 'debug',
@@ -371,6 +372,19 @@ g.test_log = function()
         instance_config:validate(iconfig)
     end)
 
+    iconfig = {
+        log = {
+            syslog = {
+                format = 'foo',
+            },
+        },
+    }
+    err = '[instance_config] log.syslog.format: Got foo, but only the '..
+          'following values are allowed: rfc3164, rfc5424'
+    t.assert_error_msg_content_equals(err, function()
+        instance_config:validate(iconfig)
+    end)
+
     local exp = {
         to = 'stderr',
         file = 'var/log/{{ instance_name }}/tarantool.log',
@@ -379,6 +393,7 @@ g.test_log = function()
             identity = 'tarantool',
             facility = 'local7',
             server = box.NULL,
+            format = 'rfc3164',
         },
         nonblock = false,
         level = 5,

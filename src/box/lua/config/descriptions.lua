@@ -2109,6 +2109,16 @@ I['log.syslog.facility'] = format_text([[
     To write logs to syslog, you need to set `log.to` to `syslog`.
 ]])
 
+I['log.syslog.format'] = format_text([[
+    Set a syslog message format. This option accepts one of the following
+    values:
+
+    - `rfc3164`: use format described in RFC3164.
+    - `rfc5424`: use format described in RFC5424.
+
+    To write logs to syslog, you need to set `log.to` to `syslog`.
+]])
+
 I['log.syslog.identity'] = format_text([[
     Specify an application name used to identify Tarantool messages in
     syslog logs. To write logs to syslog, you need to set `log.to` to `syslog`.

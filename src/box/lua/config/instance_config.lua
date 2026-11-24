@@ -662,6 +662,12 @@ return schema.new('instance_config', schema.record({
                 -- /var/run/syslog if no server is provided.
                 default = box.NULL,
             }),
+            format = schema.enum({
+                'rfc3164',
+                'rfc5424',
+            }, {
+                default = 'rfc3164',
+            }),
         }),
         nonblock = schema.scalar({
             type = 'boolean',
