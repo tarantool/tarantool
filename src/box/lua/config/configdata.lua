@@ -625,6 +625,7 @@ local function validate_failover(found, peers, failover, leader)
     -- 'failover: supervised'.
     --
     -- The actual box.cfg.election_mode value is deduced from
+    -- replication.mode or, under old compat,
     -- failover.replicasets.<replicaset_name>.synchro_mode (and
     -- replication.anon).
     --
@@ -648,15 +649,21 @@ local function validate_failover(found, peers, failover, leader)
             end
 
             if election_mode ~= nil and election_mode ~= expected then
+                local mode_option = 'replication.mode'
+                if instance_config:get(peer.iconfig_def,
+                    'compat.box_cfg_replication_mode') ~= 'new' then
+                    mode_option = 'failover.replicasets.' ..
+                        found.replicaset_name .. '.synchro_mode'
+                end
                 error(('replication.election_mode = %q is set for instance ' ..
                     '%q of replicaset %q of group %q, but this option is ' ..
                     'to be deduced from ' ..
-                    'failover.replicasets.%s.synchro_mode when ' ..
+                    '%s and replication.anon when ' ..
                     'replication.failover = "supervised"; the suggestion is ' ..
                     'to leave the replication.election_mode option ' ..
                     'unset'):format(election_mode, peer_name,
                     found.replicaset_name, found.group_name,
-                    found.replicaset_name), 0)
+                    mode_option), 0)
             end
         end
     end
@@ -737,6 +744,63 @@ local function validate_failover_config(instances, failover_config)
         -- specific replicaset.
         for _, instance_name in ipairs(replicaset.learners or {}) do
             verify_instance_in_replicaset(instance_name, replicaset_name)
+        end
+    end
+end
+
+-- A couple of replication.mode specific checks.
+local function validate_replication_mode(found, peers, iconfig_def)
+    local mode_path = 'replication.mode'
+    local mode = instance_config:get(iconfig_def, mode_path)
+    local compat_path = 'compat.box_cfg_replication_mode'
+    local compat_value = instance_config:get(iconfig_def, compat_path)
+    local failover = instance_config:get(iconfig_def, 'replication.failover')
+    if compat_value == 'new' and mode == 'async' and failover == 'election' then
+        error(('replication.mode = "async" cannot be used with ' ..
+            'replication.failover = "election" in replicaset %q')
+            :format(found.replicaset_name), 0)
+    end
+    for name, peer in pairs(peers) do
+        local peer_mode = instance_config:get(peer.iconfig_def, mode_path)
+        local peer_compat = instance_config:get(peer.iconfig_def, compat_path)
+        -- Scope restrictions ensure agreement in YAML. Environment overrides
+        -- bypass these restrictions, so compare the local effective values
+        -- with peer configurations built from the shared YAML.
+        if peer_compat ~= compat_value or peer_mode ~= mode then
+            error(('replication.mode and compat.box_cfg_replication_mode ' ..
+                'must agree across replicaset %q, including instance %q')
+                :format(found.replicaset_name, name), 0)
+        end
+        if compat_value == 'new' then
+            local path = {'failover', 'replicasets', found.replicaset_name,
+                'synchro_mode'}
+            if instance_config:get(peer.iconfig, path) ~= nil then
+                error(('failover.replicasets.%s.synchro_mode is forbidden ' ..
+                    'under compat.box_cfg_replication_mode = "new"; use ' ..
+                    'replication.mode'):format(found.replicaset_name), 0)
+            end
+            if mode == 'sync' and failover ~= 'election' and
+               failover ~= 'supervised' then
+                assert(failover == 'off' or failover == 'manual')
+                error('replication.mode = "sync" requires ' ..
+                    'replication.failover = "election" or "supervised"', 0)
+            end
+            local anon = instance_config:get(peer.iconfig_def,
+                'replication.anon')
+            local election = instance_config:get(peer.iconfig_def,
+                'replication.election_mode')
+            if election == nil then
+                if failover == 'supervised' then
+                    election = mode == 'sync' and not anon and 'manual' or 'off'
+                else
+                    election = failover == 'election' and not anon and
+                        'candidate' or 'off'
+                end
+            end
+            if (election == 'off') ~= (mode == 'async' or anon) then
+                error(('replication.mode = %q conflicts with election mode ' ..
+                    '%q for instance %q'):format(mode, election, name), 0)
+            end
         end
     end
 end
@@ -1101,6 +1165,11 @@ local function new(iconfig, cconfig, instance_name)
 
     local failover_config = instance_config:get(iconfig_def, 'failover')
     validate_failover_config(instances, failover_config)
+
+    -- Verify that replication.mode and its compat setting agree
+    -- across the replicaset and are consistent with the failover
+    -- and election settings.
+    validate_replication_mode(found, peers, iconfig_def)
 
     local bootstrap_strategy = instance_config:get(iconfig_def,
         'replication.bootstrap_strategy')

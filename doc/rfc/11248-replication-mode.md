@@ -319,6 +319,11 @@ switch of the `compat.box_cfg_replication_mode` to `'new'`:
 2. Before entering async, require an empty limbo and no unfinished promotions
    or demotions. An existing limbo owner is allowed.
 
+A failed YAML reload does not undo earlier successful configuration changes.
+For example, enabling `'new'` in async mode may fail due to a non-empty
+synchronous queue. Compat stays `'old'`, while `replication.mode = 'async'`
+and `box.cfg.election_mode = 'off'` remain applied.
+
 These checks are local. The caller must coordinate the nodes. There are no
 checks for transactions in progress, replication status, or vclocks of connected
 replicas: the switch of mode happens like never, so no need to protect it that
