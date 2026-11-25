@@ -531,6 +531,11 @@ struct txn {
 	 * Link in tx_manager::read_view_txs.
 	 */
 	struct rlist in_read_view_txs;
+	/**
+	 * Uncommitted writes whose memtx history was discarded by invalidation.
+	 * Linked by memtx_tx_discarded_history_tracker::in_txn.
+	 */
+	struct rlist memtx_discarded_history_trackers;
 	/** List of tx_read_trackers with stories that the TX have read. */
 	struct rlist read_set;
 	/** List of point hole reads. @sa struct point_hole_item. */

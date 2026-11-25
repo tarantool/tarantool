@@ -131,6 +131,18 @@ struct memtx_del_story_link {
 	struct txn_stmt *next_del_stmt;
 };
 
+/** An uncommitted write whose history was discarded by space invalidation. */
+struct memtx_tx_discarded_history_tracker {
+	/** First affected statement. A savepoint rollback can undo it. */
+	struct txn_stmt *stmt;
+	/** Affected incarnation of the space, or NULL after its deletion. */
+	struct memtx_space *space;
+	/** Link in memtx_space::discarded_history_trackers. */
+	struct rlist in_space;
+	/** Link in txn::memtx_discarded_history_trackers. */
+	struct rlist in_txn;
+};
+
 /**
  * A part of a history of a value in space.
  * It's a story about a tuple, from the point it was added to space to the
@@ -717,6 +729,7 @@ memtx_tx_region_object_to_type(enum memtx_tx_alloc_object alloc_obj)
 	case MEMTX_TX_OBJECT_CONFLICT_TRACKER:
 	case MEMTX_TX_OBJECT_READ_TRACKER:
 	case MEMTX_TX_OBJECT_STMT_DEL_STORY_LINK:
+	case MEMTX_TX_OBJECT_DISCARDED_HISTORY_TRACKER:
 		alloc_type = MEMTX_TX_ALLOC_TRACKER;
 		break;
 	default:
@@ -748,6 +761,12 @@ memtx_tx_xregion_alloc_object(struct txn *txn,
 		alloc = xregion_alloc_object(&txn->region,
 					     struct memtx_del_story_link);
 		size = sizeof(struct memtx_del_story_link);
+		break;
+	case MEMTX_TX_OBJECT_DISCARDED_HISTORY_TRACKER:
+		alloc = xregion_alloc_object(
+			&txn->region,
+			struct memtx_tx_discarded_history_tracker);
+		size = sizeof(struct memtx_tx_discarded_history_tracker);
 		break;
 	default:
 		unreachable();
@@ -952,6 +971,7 @@ memtx_tx_statistics_collect(struct memtx_tx_statistics *stats)
 void
 memtx_tx_register_txn(struct txn *tx)
 {
+	rlist_create(&tx->memtx_discarded_history_trackers);
 	tx->memtx_tx_alloc_stats =
 		xregion_alloc_array(&tx->region,
 				    typeof(*tx->memtx_tx_alloc_stats),
@@ -2887,6 +2907,8 @@ memtx_tx_add_stmt(struct space *space, struct tuple *old_tuple,
 	 */
 	bool use_mvcc = memtx_tx_manager_use_mvcc_engine &&
 			!space->def->opts.is_ephemeral;
+	if (use_mvcc && memtx_tx_check_invalidation_conflict(in_txn(), space) != 0)
+		return -1;
 	struct txn_stmt *stmt = use_mvcc ? txn_current_stmt(in_txn()) : NULL;
 	if (use_mvcc && new_tuple == NULL) {
 		/*
@@ -3687,6 +3709,11 @@ memtx_tx_prepare_finalize_slow(struct txn *txn)
 void
 memtx_tx_history_commit_stmt(struct txn_stmt *stmt)
 {
+	if (stmt->add_story != NULL || stmt->del_stories != NULL) {
+		struct memtx_space *space = (struct memtx_space *)stmt->space;
+		space->last_committed_psn =
+			MAX(space->last_committed_psn, stmt->txn->psn);
+	}
 	if (stmt->add_story != NULL) {
 		assert(stmt->add_story->add_stmt == stmt);
 		memtx_space_update_tuple_stat(stmt->space, NULL,
@@ -3822,27 +3849,110 @@ detect_whether_prepared_ok(struct txn *txn, struct space *space)
 	return !stailq_empty(&txn->stmts);
 }
 
+int
+memtx_tx_check_invalidation_conflict_slow(struct txn *txn, struct space *space)
+{
+	/* Internal commit and rollback triggers also read system indexes. */
+	if (txn != NULL && txn->status != TXN_INPROGRESS &&
+	    txn->status != TXN_IN_READ_VIEW)
+		return 0;
+	struct memtx_space *memtx_space = (struct memtx_space *)space;
+	int64_t psn = memtx_space->discarded_committed_psn;
+	struct memtx_tx_discarded_history_tracker *item;
+	rlist_foreach_entry(item, &memtx_space->discarded_history_trackers,
+			    in_space) {
+		struct txn *writer = item->stmt->txn;
+		if (item->stmt->space == NULL || writer == txn)
+			continue;
+		if (writer->psn == 0 || !detect_whether_prepared_ok(txn, space))
+			goto conflict;
+		psn = MAX(psn, writer->psn);
+	}
+	if (txn != NULL && txn->rv_psn != 0 && txn->rv_psn <= psn)
+		goto conflict;
+	return 0;
+conflict:
+	if (txn != NULL)
+		txn_abort_with_conflict(txn);
+	diag_set(ClientError, ER_TRANSACTION_CONFLICT);
+	return -1;
+}
+
+void
+memtx_tx_track_discarded_history(struct space *space, struct txn_stmt *stmt)
+{
+	struct memtx_space *memtx_space = (struct memtx_space *)space;
+	struct txn *txn = stmt->txn;
+	struct memtx_tx_discarded_history_tracker *item;
+	rlist_foreach_entry(item, &txn->memtx_discarded_history_trackers,
+			    in_txn) {
+		if (item->space == memtx_space && item->stmt == stmt)
+			return;
+	}
+	item = memtx_tx_xregion_alloc_object(
+		txn, MEMTX_TX_OBJECT_DISCARDED_HISTORY_TRACKER);
+	item->stmt = stmt;
+	item->space = memtx_space;
+	rlist_add_entry(&txn->memtx_discarded_history_trackers, item, in_txn);
+	rlist_add_entry(&memtx_space->discarded_history_trackers, item,
+			in_space);
+}
+
+void
+memtx_tx_unlink_discarded_history(struct space *space)
+{
+	struct memtx_space *memtx_space = (struct memtx_space *)space;
+	struct memtx_tx_discarded_history_tracker *item, *tmp;
+	rlist_foreach_entry_safe(item, &memtx_space->discarded_history_trackers,
+				 in_space, tmp) {
+		rlist_del(&item->in_space);
+		item->space = NULL;
+	}
+}
+
+void
+memtx_tx_complete_discarded_history(struct txn *txn)
+{
+	struct memtx_tx_discarded_history_tracker *item;
+	rlist_foreach_entry(item, &txn->memtx_discarded_history_trackers,
+			    in_txn) {
+		struct memtx_space *space = item->space;
+		if (space == NULL)
+			continue;
+		if (txn->status == TXN_COMMITTED && item->stmt->space != NULL)
+			space->discarded_committed_psn =
+				MAX(space->discarded_committed_psn, txn->psn);
+		rlist_del(&item->in_space);
+	}
+	rlist_create(&txn->memtx_discarded_history_trackers);
+}
+
 /**
  * Helper of @sa memtx_tx_index_entry_clarify.
  * Detect is_prepared_ok flag and pass the job to
  * `memtx_tx_index_entry_clarify_impl`.
  */
-struct tuple *
+int
 memtx_tx_index_entry_clarify_slow(struct txn *txn, struct space *space,
 				  struct index *index,
 				  struct memtx_index_entry entry,
-				  bool force_read_prepared)
+				  bool force_read_prepared,
+				  struct tuple **result)
 {
-	if (!tuple_has_flag(entry.tuple, TUPLE_IS_DIRTY)) {
+	if (entry.tuple == NULL) {
+		*result = NULL;
+	} else if (!tuple_has_flag(entry.tuple, TUPLE_IS_DIRTY)) {
 		memtx_tx_track_read(txn, space, entry.tuple);
-		return entry.tuple;
+		*result = entry.tuple;
+	} else {
+		bool is_prepared_ok = force_read_prepared ||
+			detect_whether_prepared_ok(txn, space);
+		*result = memtx_tx_index_entry_clarify_impl(txn, space,
+							    index, entry,
+							    is_prepared_ok);
 	}
-	bool is_prepared_ok = force_read_prepared ||
-		detect_whether_prepared_ok(txn, space);
-	struct tuple *res =
-		memtx_tx_index_entry_clarify_impl(txn, space, index, entry,
-						  is_prepared_ok);
-	return res;
+	/* Clarification can move the transaction to an older read view. */
+	return memtx_tx_check_invalidation_conflict(txn, space);
 }
 
 /**
@@ -3870,12 +3980,14 @@ do {									       \
 	}								       \
 } while (0)
 
-uint32_t
+int
 memtx_tx_index_invisible_count_matching_until_slow(
 	struct txn *txn, struct space *space, struct index *index,
 	enum iterator_type type, const char *key, uint32_t part_count,
-	struct tuple *until, hint_t until_hint)
+	struct tuple *until, hint_t until_hint, uint32_t *result)
 {
+	if (memtx_tx_check_invalidation_conflict(txn, space) != 0)
+		return -1;
 	struct key_def *cmp_def = index->def->cmp_def;
 
 	/*
@@ -3907,7 +4019,8 @@ memtx_tx_index_invisible_count_matching_until_slow(
 		if (visible == NULL)
 			res++;
 	});
-	return res;
+	*result = res;
+	return 0;
 }
 
 /**
@@ -4142,6 +4255,25 @@ memtx_tx_invalidate_space(struct space *space, struct txn *ddl_owner)
 	 */
 	struct txn *txn;
 	rlist_foreach_entry(txn, &txns, in_txns) {
+		/*
+		 * A prepared writer or the DDL's own DML has become visible
+		 * without its stories. Its PSN is final only on commit.
+		 * Track the first surviving change. Rolling it back to a
+		 * savepoint also rolls back all later changes to this space.
+		 */
+		if (txn->status == TXN_PREPARED ||
+		    (txn == ddl_owner && txn->status == TXN_INPROGRESS)) {
+			struct txn_stmt *stmt;
+			stailq_foreach_entry(stmt, &txn->stmts, next) {
+				if (stmt->space == space &&
+				    stmt->engine_savepoint != NULL) {
+					memtx_tx_track_discarded_history(
+						space, stmt);
+					break;
+				}
+			}
+			continue;
+		}
 		if (txn == ddl_owner ||
 		    txn->status != TXN_ABORTED || txn->psn != 0)
 			continue;
@@ -4154,6 +4286,30 @@ memtx_tx_invalidate_space(struct space *space, struct txn *ddl_owner)
 					memtx_stmt_rollback_info_delete(undo);
 				stmt->engine_savepoint = NULL;
 			}
+		}
+	}
+
+	/*
+	 * Both incarnations lose these versions. A rollback can put the old
+	 * space back into the cache, but cannot put its stories back.
+	 */
+	struct memtx_space *memtx_space = (struct memtx_space *)space;
+	memtx_space->discarded_committed_psn =
+		MAX(memtx_space->discarded_committed_psn,
+		    memtx_space->last_committed_psn);
+	struct memtx_space *replacement =
+		(struct memtx_space *)space_by_id(space->def->id);
+	if (replacement != NULL) {
+		replacement->discarded_committed_psn =
+			MAX(replacement->discarded_committed_psn,
+			    memtx_space->discarded_committed_psn);
+		struct memtx_tx_discarded_history_tracker *item;
+		rlist_foreach_entry(item,
+				    &memtx_space->discarded_history_trackers,
+				    in_space) {
+			if (item->stmt->space != NULL)
+				memtx_tx_track_discarded_history(
+					&replacement->base, item->stmt);
 		}
 	}
 
@@ -4541,15 +4697,17 @@ memtx_tx_index_full_count_recorded_already(struct index *index, struct txn *txn)
  * that count tuples in indexes (for example, index:size or index:count) or if
  * tuples are skipped by a transaction without reading.
  *
- * @return the amount of invisible tuples counted.
+ * @param[out] result The amount of invisible tuples counted.
+ * @return 0 on success, -1 on error.
  *
  * @pre The @a until tuple (if not NULL) must be clarified by @a txn.
  */
-uint32_t
+int
 memtx_tx_track_count_until_slow(struct txn *txn, struct space *space,
 				struct index *index, enum iterator_type type,
 				const char *key, uint32_t part_count,
-				struct tuple *until, hint_t until_hint)
+				struct tuple *until, hint_t until_hint,
+				uint32_t *result)
 {
 	struct key_def *cmp_def = index->def->cmp_def;
 
@@ -4568,7 +4726,7 @@ memtx_tx_track_count_until_slow(struct txn *txn, struct space *space,
 	    memtx_tx_index_full_count_recorded_already(index, txn)) {
 		return memtx_tx_index_invisible_count_matching_until(
 			txn, space, index, type, key,
-			part_count, until, until_hint);
+			part_count, until, until_hint, result);
 	}
 
 	if (txn != NULL && txn->status == TXN_INPROGRESS) {
@@ -4624,7 +4782,10 @@ memtx_tx_track_count_until_slow(struct txn *txn, struct space *space,
 			invisible_count++;
 	});
 
-	return invisible_count;
+	if (memtx_tx_check_invalidation_conflict(txn, space) != 0)
+		return -1;
+	*result = invisible_count;
+	return 0;
 }
 
 /**

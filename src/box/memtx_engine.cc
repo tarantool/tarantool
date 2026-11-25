@@ -2594,6 +2594,13 @@ memtx_iterator_next(struct iterator *it, struct tuple **ret)
 {
 	if (it->next_internal(it, ret) != 0)
 		return -1;
-	struct space *space = index_weak_ref_get_space_checked(&it->index_ref);
+	struct space *space;
+	struct index *index;
+	index_weak_ref_get_checked(&it->index_ref, &space, &index);
+	/* An exhausted iterator can resume in another transaction. */
+	if (*ret == NULL && memtx_tx_index_entry_clarify(in_txn(), space, index,
+							 memtx_index_entry_null,
+							 ret) != 0)
+		return -1;
 	return memtx_prepare_result_tuple(space, ret);
 }

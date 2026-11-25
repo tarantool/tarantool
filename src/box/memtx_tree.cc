@@ -529,17 +529,16 @@ tree_iterator_next_base(struct iterator *iterator, struct tuple **ret)
 	} else {
 		tree_iterator_set_last<USE_HINT>(it, res);
 		struct txn *txn = in_txn();
-		*ret = memtx_tx_index_entry_clarify(txn, space, index_base,
-						    entry);
+		if (memtx_tx_index_entry_clarify(txn, space, index_base,
+						 entry, ret) != 0)
+			return -1;
 	}
 	/*
 	 * Pass no key because any write to the gap between that
 	 * two tuples must lead to conflict.
 	 */
-	memtx_tx_track_gap(in_txn(), space, index_base, entry, ITER_GE,
-			   NULL, 0);
-
-	return 0;
+	return memtx_tx_track_gap(in_txn(), space, index_base, entry, ITER_GE,
+				  NULL, 0);
 }
 
 template <bool USE_HINT>
@@ -568,24 +567,28 @@ tree_iterator_prev_base(struct iterator *iterator, struct tuple **ret)
 	*ret = res != NULL ? res->tuple : NULL;
 	struct memtx_index_entry entry =
 		memtx_tree_index_entry(index_base, res);
+	int rc = 0;
 	if (*ret == NULL) {
 		iterator->next_internal = exhausted_iterator_next;
 	} else {
 		tree_iterator_set_last<USE_HINT>(it, res);
 		struct txn *txn = in_txn();
-		*ret = memtx_tx_index_entry_clarify(txn, space, index_base,
-						    entry);
+		rc = memtx_tx_index_entry_clarify(txn, space, index_base,
+						  entry, ret);
+		if (rc != 0)
+			goto out;
 	}
 	/*
 	 * Pass no key because any write to the gap between that
 	 * two tuples must lead to conflict.
 	 */
-	memtx_tx_track_gap(in_txn(), space, index_base, successor_entry,
-			   ITER_LE, NULL, 0);
+	rc = memtx_tx_track_gap(in_txn(), space, index_base, successor_entry,
+				ITER_LE, NULL, 0);
 
+out:
 	if (successor_entry.tuple != NULL)
 		tuple_unref(successor_entry.tuple);
-	return 0;
+	return rc;
 }
 
 template <bool USE_HINT>
@@ -624,23 +627,22 @@ tree_iterator_next_equal_base(struct iterator *iterator, struct tuple **ret)
 		 * Got end of key. Store gap from the previous tuple to the
 		 * key boundary in nearby tuple.
 		 */
-		memtx_tx_track_gap(in_txn(), space, index_base, entry,
-				   ITER_EQ, it->key_data.key,
-				   it->key_data.part_count);
+		return memtx_tx_track_gap(in_txn(), space, index_base, entry,
+					  ITER_EQ, it->key_data.key,
+					  it->key_data.part_count);
 	} else {
 		tree_iterator_set_last<USE_HINT>(it, res);
 		struct txn *txn = in_txn();
-		*ret = memtx_tx_index_entry_clarify(txn, space, index_base,
-						    entry);
+		if (memtx_tx_index_entry_clarify(txn, space, index_base,
+						 entry, ret) != 0)
+			return -1;
 		/*
 		 * Pass no key because any write to the gap between that
 		 * two tuples must lead to conflict.
 		 */
-		memtx_tx_track_gap(in_txn(), space, index_base, entry,
-				   ITER_GE, NULL, 0);
+		return memtx_tx_track_gap(in_txn(), space, index_base, entry,
+					  ITER_GE, NULL, 0);
 	}
-
-	return 0;
 }
 
 template <bool USE_HINT>
@@ -667,6 +669,7 @@ tree_iterator_prev_equal_base(struct iterator *iterator, struct tuple **ret)
 	struct memtx_tree_data<USE_HINT> *res =
 		memtx_tree_iterator_get_elem(&index->tree, &it->tree_iterator);
 	/* Use user key def to save a few loops. */
+	int rc;
 	if (res == NULL ||
 	    tuple_compare_with_key(res->tuple, res->hint,
 				   it->key_data.key,
@@ -680,26 +683,30 @@ tree_iterator_prev_equal_base(struct iterator *iterator, struct tuple **ret)
 		 * Got end of key. Store gap from the key boundary to the
 		 * previous tuple in nearby tuple.
 		 */
-		memtx_tx_track_gap(in_txn(), space, index_base, successor_entry,
-				   ITER_REQ, it->key_data.key,
-				   it->key_data.part_count);
+		rc = memtx_tx_track_gap(in_txn(), space, index_base,
+					successor_entry, ITER_REQ,
+					it->key_data.key,
+					it->key_data.part_count);
 	} else {
 		tree_iterator_set_last<USE_HINT>(it, res);
 		struct txn *txn = in_txn();
 		struct memtx_index_entry entry =
 			memtx_tree_index_entry(index_base, res);
-		*ret = memtx_tx_index_entry_clarify(txn, space, index_base,
-						    entry);
+		rc = memtx_tx_index_entry_clarify(txn, space, index_base,
+						  entry, ret);
+		if (rc != 0)
+			goto out;
 		/*
 		 * Pass no key because any write to the gap between that
 		 * two tuples must lead to conflict.
 		 */
-		memtx_tx_track_gap(in_txn(), space, index_base, successor_entry,
-				   ITER_LE, NULL, 0);
+		rc = memtx_tx_track_gap(in_txn(), space, index_base,
+					successor_entry, ITER_LE, NULL, 0);
 	}
+out:
 	if (successor_entry.tuple != NULL)
 		tuple_unref(successor_entry.tuple);
-	return 0;
+	return rc;
 }
 
 #define WRAP_ITERATOR_METHOD(name)						\
@@ -947,10 +954,13 @@ tree_iterator_start(struct iterator *iterator, struct tuple **ret)
 		 * be invisible to the current transaction. Let's skip further
 		 * if required AND if we haven't reached the end of the index.
 		 */
-		size_t skip_more_visible = res == NULL ? 0 :
-			memtx_tx_index_invisible_count_matching_until(
+		uint32_t skip_more_visible = 0;
+		if (res != NULL &&
+		    memtx_tx_index_invisible_count_matching_until(
 				txn, space, index_base, type, start_data.key,
-				start_data.part_count, res->tuple, res->hint);
+				start_data.part_count, res->tuple, res->hint,
+				&skip_more_visible) != 0)
+			return -1;
 		memtx_tree_iterator_t<USE_HINT> *iterator = &it->tree_iterator;
 		while (skip_more_visible != 0 && res != NULL) {
 			struct memtx_index_entry entry =
@@ -988,8 +998,9 @@ tree_iterator_start(struct iterator *iterator, struct tuple **ret)
 		tree_iterator_set_next_method(it);
 		struct memtx_index_entry entry =
 			memtx_tree_index_entry(index_base, res);
-		*ret = memtx_tx_index_entry_clarify(txn, space, index_base,
-						    entry);
+		if (memtx_tx_index_entry_clarify(txn, space, index_base,
+						 entry, ret) != 0)
+			return -1;
 	}
 
 	/*
@@ -999,6 +1010,7 @@ tree_iterator_start(struct iterator *iterator, struct tuple **ret)
 	struct key_def *cmp_def = index->base.def->cmp_def;
 	bool key_is_full = start_data.part_count == cmp_def->part_count;
 	if (it->offset != 0) {
+		uint32_t unused;
 		if (res == NULL || !eq_match) {
 			/*
 			 * We have stepped over some amount of tuples and got to
@@ -1008,9 +1020,11 @@ tree_iterator_start(struct iterator *iterator, struct tuple **ret)
 			 * key. Insertion or deletion of any matching tuple into
 			 * the index will conflict with us.
 			 */
-			memtx_tx_track_count(txn, space, index_base,
-					     type, start_data.key,
-					     start_data.part_count);
+			if (memtx_tx_track_count(txn, space, index_base, type,
+						 start_data.key,
+						 start_data.part_count,
+						 &unused) != 0)
+				return -1;
 
 		} else {
 			/*
@@ -1023,10 +1037,12 @@ tree_iterator_start(struct iterator *iterator, struct tuple **ret)
 			 * The approached tuple itself is read above, so its
 			 * replacement or deletion is tracked already.
 			 */
-			memtx_tx_track_count_until(txn, space, index_base,
-						   type, start_data.key,
-						   start_data.part_count,
-						   res->tuple, res->hint);
+			if (memtx_tx_track_count_until(txn, space, index_base,
+						       type, start_data.key,
+						       start_data.part_count,
+						       res->tuple,
+						       res->hint, &unused) != 0)
+				return -1;
 		}
 		/*
 		 * We track all the skipped tuples using one of count trackers,
@@ -1035,8 +1051,9 @@ tree_iterator_start(struct iterator *iterator, struct tuple **ret)
 		 */
 		goto end;
 	}
-	if (key_is_full && !eq_match)
-		memtx_tx_track_point(txn, space, index_base, it->key_data.key);
+	if (key_is_full && !eq_match &&
+	    memtx_tx_track_point(txn, space, index_base, it->key_data.key) != 0)
+		return -1;
 	/*
 	 * Since MVCC operates with `key_def` of index but `start_data` can
 	 * contain key extracted with `cmp_def`, we should crop it by passing
@@ -1044,11 +1061,13 @@ tree_iterator_start(struct iterator *iterator, struct tuple **ret)
 	 */
 	if (!key_is_full ||
 	    ((type == ITER_GE || type == ITER_LE) && !equals) ||
-	    (type == ITER_GT || type == ITER_LT))
-		memtx_tx_track_gap(txn, space, index_base, successor_entry,
-				   type, start_data.key,
-				   MIN(start_data.part_count,
-				       index_base->def->key_def->part_count));
+	    (type == ITER_GT || type == ITER_LT)) {
+		uint32_t part_count = MIN(start_data.part_count,
+					  index_base->def->key_def->part_count);
+		if (memtx_tx_track_gap(txn, space, index_base, successor_entry,
+				       type, start_data.key, part_count) != 0)
+			return -1;
+	}
 
 end:
 
@@ -1188,9 +1207,11 @@ memtx_tree_index_size(struct index *base)
 	struct memtx_tree_index<USE_HINT> *index =
 		(struct memtx_tree_index<USE_HINT> *)base;
 	struct space *space = space_by_id(base->def->space_id);
-	/* Substract invisible count. */
-	return memtx_tree_size(&index->tree) -
-	       memtx_tx_track_count(in_txn(), space, base, ITER_GE, NULL, 0);
+	uint32_t invisible_count;
+	if (memtx_tx_track_count(in_txn(), space, base, ITER_GE, NULL, 0,
+				 &invisible_count) != 0)
+		return -1;
+	return memtx_tree_size(&index->tree) - invisible_count;
 }
 
 template <bool USE_HINT>
@@ -1276,11 +1297,14 @@ memtx_tree_index_random(struct index *base, uint32_t rnd, struct tuple **result)
 		(struct memtx_tree_index<USE_HINT> *)base;
 	struct txn *txn = in_txn();
 	struct space *space = space_by_id(base->def->space_id);
-	if (memtx_tree_index_size<USE_HINT>(base) == 0) {
+	ssize_t size = memtx_tree_index_size<USE_HINT>(base);
+	if (size < 0)
+		return -1;
+	if (size == 0) {
 		*result = NULL;
-		memtx_tx_track_gap(txn, space, base, memtx_index_entry_null,
-				   ITER_GE, NULL, 0);
-		return 0;
+		return memtx_tx_track_gap(txn, space, base,
+					  memtx_index_entry_null, ITER_GE,
+					  NULL, 0);
 	}
 
 	do {
@@ -1289,7 +1313,9 @@ memtx_tree_index_random(struct index *base, uint32_t rnd, struct tuple **result)
 		assert(res != NULL);
 		struct memtx_index_entry entry =
 			memtx_tree_index_entry(base, res);
-		*result = memtx_tx_index_entry_clarify(txn, space, base, entry);
+		if (memtx_tx_index_entry_clarify(txn, space, base, entry,
+						 result) != 0)
+			return -1;
 	} while (*result == NULL);
 	return memtx_prepare_result_tuple(space, result);
 }
@@ -1339,8 +1365,7 @@ memtx_tree_index_count(struct index *base, enum iterator_type type,
 		 * found nothing. Insertion of this exact key into the tree
 		 * will conflict with us.
 		 */
-		memtx_tx_track_point(txn, space, base, start_data.key);
-		return 0; /* No tuple matching the full key. */
+		return memtx_tx_track_point(txn, space, base, start_data.key);
 	}
 
 	/* Fast path: not found with reverse iterator. */
@@ -1355,9 +1380,9 @@ memtx_tree_index_count(struct index *base, enum iterator_type type,
 		 */
 		struct memtx_index_entry entry =
 			memtx_tree_index_entry(base, initial_elem);
-		memtx_tx_track_gap(txn, space, base, entry, type,
-				   start_data.key, start_data.part_count);
-		return 0; /* No tuples prior to the first one. */
+		return memtx_tx_track_gap(txn, space, base, entry, type,
+					  start_data.key,
+					  start_data.part_count);
 	}
 
 	/* Fast path: not found with forward iterator. */
@@ -1370,9 +1395,10 @@ memtx_tree_index_count(struct index *base, enum iterator_type type,
 		 * pair at the end of the tree it will conflict with us. The
 		 * tree can be empty here.
 		 */
-		memtx_tx_track_gap(txn, space, base, memtx_index_entry_null,
-				   type, start_data.key, start_data.part_count);
-		return 0; /* No tuples beyond the last one. */
+		return memtx_tx_track_gap(txn, space, base,
+					  memtx_index_entry_null, type,
+					  start_data.key,
+					  start_data.part_count);
 	}
 
 	/*
@@ -1397,11 +1423,11 @@ memtx_tree_index_count(struct index *base, enum iterator_type type,
 	 * Inform MVCC that we have counted tuples in the index by our key and
 	 * iterator. Insertion or deletion of any matching tuple anywhere in the
 	 * index will conflict with us.
-	 *
-	 * It returns the amount of invisible counted tuples BTW.
 	 */
-	size_t invisible_count = memtx_tx_track_count(
-		txn, space, base, type, start_data.key, start_data.part_count);
+	uint32_t invisible_count;
+	if (memtx_tx_track_count(txn, space, base, type, start_data.key,
+				 start_data.part_count, &invisible_count) != 0)
+		return -1;
 
 	return full_count - invisible_count;
 }
@@ -1429,14 +1455,13 @@ memtx_tree_index_get_internal(struct index *base, const char *key,
 	if (res == NULL) {
 		*result = NULL;
 		assert(part_count == cmp_def->unique_part_count);
-		memtx_tx_track_point(txn, space, base, key);
-		return 0;
+		return memtx_tx_track_point(txn, space, base, key);
 	}
 	struct memtx_index_entry entry = memtx_tree_index_entry(base, res);
-	*result = is_rw ?
-		memtx_tx_index_entry_clarify_rw(txn, space, base, entry) :
-		memtx_tx_index_entry_clarify(txn, space, base, entry);
-	return 0;
+	return is_rw ?
+		memtx_tx_index_entry_clarify_rw(txn, space, base, entry,
+						result) :
+		memtx_tx_index_entry_clarify(txn, space, base, entry, result);
 }
 
 /**

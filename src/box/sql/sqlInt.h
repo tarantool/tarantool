@@ -981,14 +981,16 @@ enum trim_side_mask {
 #define SQL_NOTNULL      0x90	/* Assert that operands are never NULL */
 
 /**
- * Return logarithm of tuple count in space.
+ * Estimate logarithm of tuple count in space.
  *
  * @param space Space to be examined.
- * @retval Logarithm of tuple count in space, or default values,
- *         if there is no corresponding space for given table.
+ * @param[out] result Logarithm of tuple count in space, or default values,
+ *                    if there is no corresponding space for given table.
+ * @retval 0 on success.
+ * @retval -1 on error.
  */
-LogEst
-sql_space_tuple_log_count(struct space *space);
+int
+sql_space_tuple_log_count(struct space *space, LogEst *result);
 
 /*
  * Each foreign key constraint is an instance of the following structure.
@@ -4026,16 +4028,18 @@ char *
 rename_trigger(char const *sql_stmt, char const *table_name, bool *is_quoted);
 
 /**
- * This function returns average size of tuple in given index.
+ * Estimate average size of tuple in given index.
  * Currently, all indexes from one space feature the same size,
  * due to the absence of partial indexes.
  *
  * @param space Index belongs to this space.
  * @param idx Index to be examined.
- * @retval Average size of tuple in given index.
+ * @param[out] result Average size of tuple in given index.
+ * @retval 0 on success.
+ * @retval -1 on error.
  */
-ssize_t
-sql_index_tuple_size(struct space *space, struct index *idx);
+int
+sql_index_tuple_size(struct space *space, struct index *idx, size_t *result);
 
 /**
  * Increment the reference counter of a key_info object.

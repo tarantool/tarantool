@@ -765,6 +765,8 @@ txn_complete_fail(struct txn *txn)
 	}
 	txn->status = TXN_ABORTED;
 	txn_set_flags(txn, TXN_IS_ROLLED_BACK);
+	if (!rlist_empty(&txn->memtx_discarded_history_trackers))
+		memtx_tx_complete_discarded_history(txn);
 	struct txn_stmt *stmt;
 	stailq_reverse(&txn->stmts);
 	stailq_foreach_entry(stmt, &txn->stmts, next)
@@ -802,6 +804,8 @@ txn_complete_success(struct txn *txn)
 		assert(!stmt->has_triggers || rlist_empty(&stmt->on_commit));
 #endif
 	txn->status = TXN_COMMITTED;
+	if (!rlist_empty(&txn->memtx_discarded_history_trackers))
+		memtx_tx_complete_discarded_history(txn);
 	for (size_t i = 0; i < MAX_TX_ENGINE_COUNT; i++) {
 		if (txn->engines[i] != NULL)
 			engine_commit(txn->engines[i], txn);
