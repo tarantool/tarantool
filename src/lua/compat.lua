@@ -334,8 +334,9 @@ local options = {
         default = 'new',
         obsolete = nil,
         brief = BOX_TUPLE_EXTENSION_BRIEF,
-        run_action_now = true,
-        action = tweak_action('box_tuple_extension', false, true)
+        action = function(is_new)
+            box.iproto.internal.set_tuple_extension(is_new)
+        end,
     },
     box_space_max = {
         default = 'new',
