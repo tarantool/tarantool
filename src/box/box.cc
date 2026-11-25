@@ -2372,14 +2372,21 @@ box_set_auth_type(void)
 	return 0;
 }
 
+/** Apply a validated election mode without yielding or failing. */
+static void
+box_apply_election_mode(enum election_mode mode)
+{
+	box_raft_cfg_election_mode(mode);
+	box_broadcast_ballot();
+}
+
 int
 box_set_election_mode(void)
 {
 	enum election_mode mode;
 	if (box_check_election_mode(&mode) != 0)
 		return -1;
-	box_raft_cfg_election_mode(mode);
-	box_broadcast_ballot();
+	box_apply_election_mode(mode);
 	return 0;
 }
 
@@ -2444,23 +2451,12 @@ box_update_replication(void)
 	box_sync_replication(demand_quorum, keep_connect, wait_all);
 }
 
-void
-box_set_replication(void)
+/** Apply validated upstreams. Connecting may yield and fail. */
+static void
+box_apply_replication(const struct uri_set *uri_set)
 {
-	if (!is_box_configured) {
-		/*
-		 * Do nothing, we're in local hot standby mode, this instance
-		 * will automatically begin following the replica when local
-		 * hot standby mode is finished, see box_cfg().
-		 */
-		return;
-	}
-	struct uri_set uri_set;
-	if (box_check_replication(&uri_set) != 0)
-		diag_raise();
-	bool unchanged = uri_set_is_equal(&uri_set, &replication_uris);
-	uri_set_destroy(&uri_set);
-	if (unchanged) {
+	assert(is_box_configured);
+	if (uri_set_is_equal(uri_set, &replication_uris)) {
 		/*
 		 * No need to reconnect or sync in case the configuration is
 		 * the same. However, we should still reload the URIs because
@@ -2480,6 +2476,26 @@ box_set_replication(void)
 	replicaset_follow();
 	/* Wait until appliers are in sync */
 	replicaset_sync();
+}
+
+void
+box_set_replication(void)
+{
+	if (!is_box_configured) {
+		/*
+		 * Do nothing, we're in local hot standby mode, this instance
+		 * will automatically begin following the replica when local
+		 * hot standby mode is finished, see box_cfg().
+		 */
+		return;
+	}
+	struct uri_set uri_set;
+	if (box_check_replication(&uri_set) != 0)
+		diag_raise();
+	auto guard = make_scoped_guard([&] {
+		uri_set_destroy(&uri_set);
+	});
+	box_apply_replication(&uri_set);
 }
 
 void
@@ -2786,12 +2802,12 @@ box_register_on_master(void)
 	replicaset_sync();
 }
 
-void
-box_set_replication_anon(void)
+/** Apply a validated anonymous setting. Registration may yield and fail. */
+static void
+box_apply_replication_anon(bool new_anon)
 {
 	assert(is_box_configured);
 	assert(cfg_replication_anon == box_is_anon());
-	bool new_anon = box_check_replication_anon();
 	if (new_anon == cfg_replication_anon)
 		return;
 	auto guard = make_scoped_guard([&]{
@@ -2813,6 +2829,13 @@ box_set_replication_anon(void)
 			  " has finished");
 	}
 	guard.is_active = false;
+}
+
+void
+box_set_replication_anon(void)
+{
+	bool anon = box_check_replication_anon();
+	box_apply_replication_anon(anon);
 }
 
 int
