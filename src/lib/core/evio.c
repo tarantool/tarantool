@@ -215,6 +215,18 @@ evio_service_entry_accept_cb(ev_loop *loop, ev_io *watcher, int events)
 	diag_log();
 }
 
+/**
+ * Initialize a Unix socket address with the given path.
+ *
+ * @pre The path length was checked by evio_service_check_unix_paths().
+ */
+static void
+evio_unix_addr_create(struct sockaddr_un *addr, const char *path)
+{
+	*addr = (struct sockaddr_un){.sun_family = AF_UNIX};
+	strlcpy(addr->sun_path, path, sizeof(addr->sun_path));
+}
+
 /*
  * Check if the UNIX socket exists and no one is
  * listening on it. Unlink the file if it's the case.
@@ -225,10 +237,9 @@ evio_service_entry_reuse_addr(const struct uri *u)
 	if (u->host == NULL || strcmp(u->host, URI_HOST_UNIX) != 0)
 		return 0;
 
-	struct sockaddr_un un = { 0 };
+	struct sockaddr_un un;
 	assert(u->service != NULL);
-	strlcpy(un.sun_path, u->service, sizeof(un.sun_path));
-	un.sun_family = AF_UNIX;
+	evio_unix_addr_create(&un, u->service);
 
 	int cl_fd = sio_socket(un.sun_family, SOCK_STREAM, 0);
 	if (cl_fd < 0)
@@ -362,6 +373,9 @@ evio_service_bind_uri(struct evio_service *service, const struct uri *u)
 {
 	assert(u->service != NULL);
 	if (u->host != NULL && strcmp(u->host, URI_HOST_UNIX) == 0) {
+		struct sockaddr_un un;
+		evio_unix_addr_create(&un, u->service);
+
 		struct evio_service_entry *entry =
 			xmalloc(sizeof(struct evio_service_entry));
 		evio_service_entry_create(entry, service);
@@ -377,11 +391,8 @@ evio_service_bind_uri(struct evio_service *service, const struct uri *u)
 		uri_destroy(&entry->uri);
 		uri_copy(&entry->uri, u);
 
-		/* UNIX domain socket */
-		struct sockaddr_un *un = (struct sockaddr_un *)&entry->addr;
-		entry->addr_len = sizeof(*un);
-		strlcpy(un->sun_path, u->service, sizeof(un->sun_path));
-		un->sun_family = AF_UNIX;
+		memcpy(&entry->addrstorage, &un, sizeof(un));
+		entry->addr_len = sizeof(un);
 		return evio_service_entry_bind_addr(entry);
 	}
 	/* IP socket */
@@ -636,10 +647,30 @@ evio_service_stop(struct evio_service *service)
 	assert(service->entry_count == 0);
 }
 
+/** Check all paths before stale socket cleanup can unlink any of them. */
+static int
+evio_service_check_unix_paths(const struct uri_set *uri_set)
+{
+	struct sockaddr_un un;
+	for (int i = 0; i < uri_set->uri_count; i++) {
+		const struct uri *uri = &uri_set->uris[i];
+		if (uri->host == NULL || strcmp(uri->host, URI_HOST_UNIX) != 0)
+			continue;
+		assert(uri->service != NULL);
+		if (strlen(uri->service) >= sizeof(un.sun_path)) {
+			diag_set(IllegalParams, "Unix socket path is too long");
+			return -1;
+		}
+	}
+	return 0;
+}
+
 /** Bind service to specified URI. */
 static int
 evio_service_bind(struct evio_service *service, const struct uri_set *uri_set)
 {
+	if (evio_service_check_unix_paths(uri_set) != 0)
+		return -1;
 	if (evio_service_reuse_addr(uri_set) != 0)
 		return -1;
 	for (int i = 0; i < uri_set->uri_count; i++) {
