@@ -31,7 +31,10 @@
 #include "lua/socket.h"
 
 #include <errno.h>
+#include <limits.h>
+#include <math.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <sys/types.h>
 #include <string.h>
@@ -185,7 +188,12 @@ struct lbox_sockopt_reg {
 	const char *name;
 	/** Option key */
 	int value;
-	/** 0 - unknown, 1 - int option, 2 - size_t option */
+	/**
+	 * - 0: unknown
+	 * - 1: int option
+	 * - 2: size_t option
+	 * - 3: struct timeval option
+	 */
 	int type;
 	/** true if option is writable */
 	bool rw;
@@ -248,10 +256,10 @@ static const struct lbox_sockopt_reg so_opts[] = {
 	{"SO_SNDLOWAT",		SO_SNDLOWAT,		1,	1, },
 #endif
 #ifdef SO_RCVTIMEO
-	{"SO_RCVTIMEO",		SO_RCVTIMEO,		1,	1, },
+	{"SO_RCVTIMEO",		SO_RCVTIMEO,		3,	1, },
 #endif
 #ifdef SO_SNDTIMEO
-	{"SO_SNDTIMEO",		SO_SNDTIMEO,		1,	1, },
+	{"SO_SNDTIMEO",		SO_SNDTIMEO,		3,	1, },
 #endif
 #ifdef SO_REUSEADDR
 	{"SO_REUSEADDR",	SO_REUSEADDR,		1,	1, },
@@ -1012,6 +1020,58 @@ lbox_socket_getprotobyname(struct lua_State *L)
 	return 1;
 }
 
+/** Set a socket timeout in seconds; return errno only on failure. */
+static int
+lbox_socket_setsockopt_timeout(struct lua_State *L)
+{
+	int fd = lua_tointeger(L, 1);
+	int level = lua_tointeger(L, 2);
+	int name = lua_tointeger(L, 3);
+	double timeout = lua_tonumber(L, 4);
+	double sec;
+	double usec = round(modf(timeout, &sec) * 1e6);
+	if (usec == 1e6) {
+		sec += 1;
+		usec = 0;
+	} else if (timeout > 0 && sec == 0 && usec == 0) {
+		/* A zero timeval disables the timeout. */
+		usec = 1;
+	}
+
+	struct timeval tv = {0};
+	/* Use an exclusive bound: the signed maximum may round up. */
+	double sec_limit = ldexp(1, sizeof(tv.tv_sec) * CHAR_BIT - 1);
+	if (!(timeout >= 0 && sec < sec_limit)) {
+		lua_pushinteger(L, EINVAL);
+		return 1;
+	}
+	tv.tv_sec = sec;
+	tv.tv_usec = usec;
+	if (setsockopt(fd, level, name, &tv, sizeof(tv)) == 0)
+		return 0;
+	lua_pushinteger(L, errno);
+	return 1;
+}
+
+/** Return the kernel's timeout in seconds, or nil and errno on failure. */
+static int
+lbox_socket_getsockopt_timeout(struct lua_State *L)
+{
+	int fd = lua_tointeger(L, 1);
+	int level = lua_tointeger(L, 2);
+	int name = lua_tointeger(L, 3);
+	struct timeval tv = {0};
+	socklen_t len = sizeof(tv);
+	if (getsockopt(fd, level, name, &tv, &len) != 0) {
+		int err = errno;
+		lua_pushnil(L);
+		lua_pushinteger(L, err);
+		return 2;
+	}
+	lua_pushnumber(L, tv.tv_sec + tv.tv_usec / 1e6);
+	return 1;
+}
+
 static void
 lbox_socket_pushsockopt(lua_State *L, const struct lbox_sockopt_reg *reg)
 {
@@ -1047,6 +1107,8 @@ tarantool_lua_socket_init(struct lua_State *L)
 		{ "recvfrom",		lbox_socket_recvfrom	},
 		{ "accept",		lbox_socket_accept	},
 		{ "getprotobyname",	lbox_socket_getprotobyname},
+		{ "setsockopt_timeout", lbox_socket_setsockopt_timeout },
+		{ "getsockopt_timeout", lbox_socket_getsockopt_timeout },
 		{ NULL,			NULL			}
 	};
 
