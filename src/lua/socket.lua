@@ -470,6 +470,14 @@ local function socket_setsockopt(self, level, name, value)
 
     self._errno = nil
 
+    if info.type == 3 then
+        if type(value) ~= 'number' then
+            error(format("Socket option %s expects a number", name))
+        end
+        self._errno = internal.setsockopt_timeout(fd, level, info.iname, value)
+        return self._errno == nil
+    end
+
     if type(value) == 'boolean' then
         if value then
             value = 1
@@ -550,6 +558,12 @@ local function socket_getsockopt(self, level, name)
         end
         value = ffi.string(value, tonumber(len[0]))
         cord_ibuf_put(ibuf)
+        return value
+    end
+
+    if info.type == 3 then
+        local value, err = internal.getsockopt_timeout(fd, level, info.iname)
+        self._errno = err
         return value
     end
 
