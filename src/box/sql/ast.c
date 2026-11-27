@@ -403,6 +403,26 @@ ast_expr_new_function(struct region *region, const struct Token *name,
 }
 
 struct ast_expr *
+ast_expr_new_substring(struct sql_parser_context *ctx, const struct Token *name,
+		struct ast_expr *str, struct ast_expr *start, 
+		struct ast_expr *length)
+{
+	if (name->n != strlen("SUBSTRING") ||
+		sql_strnicmp(name->z, "SUBSTRING", name->n) != 0) {
+        diag_set(ClientError, ER_SQL_PARSER_GENERIC,
+		tt_sprintf("FROM clause is only allowed for SUBSTRING, got '%.*s'",
+                            name->n, name->z));
+        ctx->is_aborted = true;
+        return NULL;
+	}
+	struct ast_expr_list *args = ast_expr_list_append(ctx->region, NULL, str);
+	args = ast_expr_list_append(ctx->region, args, start);
+	if (length != NULL)
+		args = ast_expr_list_append(ctx->region, args, length);
+	return ast_expr_new_function(ctx->region, name, false, args);
+}
+
+struct ast_expr *
 ast_expr_new_in(struct region *region, struct ast_expr *value,
 		struct ast_expr_list *list, struct ast_select *select)
 {
