@@ -182,6 +182,7 @@ extern char session_lua[],
 	config_applier_sharding_lua[],
 	config_applier_box_status_lua[],
 	config_cluster_config_lua[],
+	config_clusterdata_lua[],
 	config_descriptions_lua[],
 	config_discriminators_lua[],
 	config_validators_lua[],
@@ -447,6 +448,10 @@ static const char * const lua_sources_main[] = {
 	"config/cluster_config",
 	"internal.config.cluster_config",
 	config_cluster_config_lua,
+
+	"config/clusterdata",
+	"internal.config.clusterdata",
+	config_clusterdata_lua,
 
 	"config/configdata",
 	"internal.config.configdata",

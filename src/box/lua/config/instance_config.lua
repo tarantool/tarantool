@@ -64,7 +64,12 @@ local function sensitive(schema_node)
     return schema_node
 end
 
-local function vshard_since_apply_default_if(_data, w)
+local function vshard_since_apply_default_if(_data, w, opts)
+    -- The inspecting process does not know the target's vshard version
+    -- and must not load a module to determine it.
+    if opts ~= nil and opts.detached then
+        return false
+    end
     -- Apply the default only when the installed vshard accepts the option.
     --
     -- Note: it is not the place to verify the module availability: the
@@ -247,16 +252,34 @@ local function instance_uri(self, iconfig, advertise_type, opts)
     return uri
 end
 
-local function apply_vars_f(data, w, vars)
+local function substitute_vars(data, vars, unknown)
     if data ~= nil and type(data) == 'string' then
         return (data:gsub('{{ *(.-) *}}', function(var_name)
             if vars[var_name] ~= nil then
                 return vars[var_name]
             end
-            w.error(('Unknown variable %q'):format(var_name))
+            return unknown(var_name)
         end))
     end
     return data
+end
+
+local function apply_vars_f(data, w, ctx)
+    local unresolved = false
+    local res = substitute_vars(data, ctx.vars, function(name)
+        if ctx.unresolved[name] then
+            unresolved = true
+            return nil -- Keep the placeholder verbatim.
+        end
+        w.error(('Unknown variable %q'):format(name))
+    end)
+    if unresolved then
+        ctx.has_unresolved = true
+        if ctx.keep_templates then
+            return data
+        end
+    end
+    return res
 end
 
 -- The file path is interpreted as relative to `process.work_dir`.
@@ -286,7 +309,7 @@ end
 
 -- Read a config.context[name] variable depending on its "from"
 -- type.
-local function read_context_var_noexc(base_dir, def)
+local function read_context_var_noexc(base_dir, def, cache)
     -- Scalar shorthand: the value is defined right in
     -- config.context.
     if type(def) ~= 'table' then
@@ -300,29 +323,91 @@ local function read_context_var_noexc(base_dir, def)
     end
     -- Record form: resolve the value from env/file.
     if def.from == 'env' then
-        local value = os.getenv(def.env)
+        local value = cache and cache.env[def.env]
+        if value ~= nil then
+            return true, value
+        end
+        value = os.getenv(def.env)
         if value == nil then
             return false, ('no %q environment variable'):format(def.env)
         end
+        if cache ~= nil then
+            cache.env[def.env] = value
+        end
         return true, value
     elseif def.from == 'file' then
-        local path = file.rebase_file_path(base_dir, def.file)
-        return pcall(file.universal_read, path, 'file')
+        if cache == nil then
+            local path = file.rebase_file_path(base_dir, def.file)
+            return pcall(file.universal_read, path, 'file')
+        end
+        local path = file.rebase_file_abspath(base_dir, def.file)
+        local value = cache.file[path]
+        if value ~= nil then
+            return true, value
+        end
+        local ok, res = pcall(file.universal_read, path, 'file')
+        if ok then
+            cache.file[path] = res
+        end
+        return ok, res
     else
         assert(false)
     end
 end
 
-local function apply_vars(self, iconfig, vars)
+-- Substitute the given variables and config.context.* ones.
+--
+-- Without opts, resolve context paths using the runtime working directory
+-- rules. Inspection can override those rules with:
+--     cwd: string
+--         Use this directory instead of the runtime working directory.
+--         For a named instance, resolve process.work_dir against it.
+--     global: boolean
+--         Keep name placeholders and context backed by relative files:
+--         neither has an instance working directory in the global view.
+--     context_cache: table
+--         Share raw context values across the views of one load.
+local function apply_vars(self, iconfig, vars, opts, validate_result)
     vars = table.copy(vars)
+    local context_cache = opts and opts.context_cache
 
-    local base_dir = self:base_dir(iconfig)
+    local base_dir, unresolved_work_dir
+    if opts == nil or opts.cwd == nil then
+        base_dir = self:base_dir(iconfig)
+    else
+        base_dir = opts.cwd
+        local work_dir = self:get(iconfig, 'process.work_dir')
+        if not opts.global and work_dir ~= nil then
+            work_dir = substitute_vars(work_dir, vars, function()
+                unresolved_work_dir = true
+                return nil
+            end)
+            base_dir = file.rebase_file_abspath(base_dir, work_dir)
+        end
+    end
 
     -- Read config.context.* variables and add them into the
     -- variables list.
     local context_vars = self:get(iconfig, 'config.context')
+    local unresolved = {}
+    if opts ~= nil and opts.global then
+        unresolved.instance_name = true
+        unresolved.replicaset_name = true
+        unresolved.group_name = true
+    end
     for name, def in pairs(context_vars or {}) do
-        local ok, res = read_context_var_noexc(base_dir, def)
+        local relative_file = type(def) == 'table' and def.from == 'file' and
+                              not def.file:startswith('/')
+        if relative_file and opts ~= nil and opts.cwd ~= nil then
+            if opts.global then
+                unresolved['context.' .. name] = true
+                goto continue
+            elseif unresolved_work_dir then
+                error(('Cannot resolve config.context.%s.file relative to ' ..
+                       'process.work_dir %q'):format(name, base_dir), 0)
+            end
+        end
+        local ok, res = read_context_var_noexc(base_dir, def, context_cache)
         if not ok then
             error(('Unable to read config.context.%s variable value: ' ..
                 '%s'):format(name, res), 0)
@@ -331,9 +416,25 @@ local function apply_vars(self, iconfig, vars)
             res = res:rstrip()
         end
         vars['context.' .. name] = res
+        ::continue::
     end
 
-    return self:map(iconfig, apply_vars_f, vars)
+    local ctx = {
+        vars = vars,
+        unresolved = unresolved,
+    }
+    local res = self:map(iconfig, apply_vars_f, ctx)
+    if validate_result then
+        local data = res
+        if ctx.has_unresolved then
+            -- For incomplete values, validate the original templates rather
+            -- than treating partial substitutions as final values.
+            ctx.keep_templates = true
+            data = self:map(iconfig, apply_vars_f, ctx)
+        end
+        self:validate(data)
+    end
+    return res
 end
 
 local function feedback_apply_default_if(_data, _w)

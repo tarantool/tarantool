@@ -90,31 +90,37 @@ local function read_config_file(path)
     return res
 end
 
-local function new()
-    return setmetatable({
-        name = 'file',
-        type = 'cluster',
-        _values = {},
-    }, mt)
-end
-
-function methods.sync(self, config_module, _iconfig)
-    assert(config_module._config_file ~= nil)
-
-    local config_paths = new_stack({config_module._config_file})
+-- Read a cluster configuration from the given file and all the
+-- files it includes.
+--
+-- Each of the files is validated, its conditional sections are
+-- applied.
+local function read(config_file)
+    local config_paths = new_stack({config_file})
     local processed_paths = {}
     local cconfig = {}
 
     -- Do a DFS traversal using stack.
     local config
     for config_path in config_paths:iterator() do
+        local key = fio.abspath(config_path)
+        if ('/' .. config_path .. '/'):find('/../', 1, true) then
+            -- A preceding symlink can change what '..' resolves to.
+            local original = fio.stat(config_path)
+            local normalized = fio.stat(key)
+            if original == nil or normalized == nil or
+               original.dev ~= normalized.dev or
+               original.inode ~= normalized.inode then
+                key = config_path
+            end
+        end
         -- Prevent recursion.
-        if processed_paths[config_path] then
+        if processed_paths[key] then
             log.warn('skipping already processed config file: %q',
                      config_path)
             goto continue
         end
-        processed_paths[config_path] = true
+        processed_paths[key] = true
 
         log.debug('processing config file %q', config_path)
         config = read_config_file(config_path)
@@ -156,7 +162,21 @@ function methods.sync(self, config_module, _iconfig)
         ::continue::
     end
 
-    self._values = cconfig
+    return cconfig
+end
+
+local function new()
+    return setmetatable({
+        name = 'file',
+        type = 'cluster',
+        _values = {},
+    }, mt)
+end
+
+function methods.sync(self, config_module, _iconfig)
+    assert(config_module._config_file ~= nil)
+
+    self._values = read(config_module._config_file)
 end
 
 function methods.get(self)
@@ -165,4 +185,5 @@ end
 
 return {
     new = new,
+    read = read,
 }
