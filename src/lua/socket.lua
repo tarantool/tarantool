@@ -659,9 +659,14 @@ local function getsol(level)
     return level
 end
 
----Set socket flags.
+---Set a socket option.
 ---
----The argument values are the same as in the Linux setsockopt(2) man page.
+---For the `SOL_SOCKET` options `SO_RCVTIMEO` and `SO_SNDTIMEO`, pass a finite,
+---nonnegative Lua number in seconds. Fractional values are allowed, and zero
+---disables the timeout. The OS may limit large values; Linux can treat them
+---as a disabled timeout. These options do not set deadlines for `sock:read()`
+---or `sock:write()`.
+---For other options, see the Linux setsockopt(2) man page.
 ---Setting `SO_LINGER` is done with `sock:linger(active)`.
 ---
 ---@param level any socket level, for example `'SOL_SOCKET'`.
@@ -687,6 +692,14 @@ function socket_methods:setsockopt(level, name, value)
     end
 
     self._errno = nil
+
+    if info.type == 3 then
+        if type(value) ~= 'number' then
+            error(format("Socket option %s expects a number", name))
+        end
+        self._errno = internal.setsockopt_timeout(fd, level, info.iname, value)
+        return self._errno == nil
+    end
 
     if type(value) == 'boolean' then
         if value then
@@ -724,9 +737,12 @@ function socket_methods:setsockopt(level, name, value)
     error(format("Unsupported socket option: %s", name))
 end
 
----Get socket flags.
+---Get a socket option.
 ---
----For a list of possible flags see `sock:setsockopt()`.
+---For `SO_RCVTIMEO` and `SO_SNDTIMEO`, the result is a Lua number in seconds
+---at the operating system's precision. Zero means the timeout is disabled.
+---If reading either timeout fails, the method returns `nil`.
+---For a list of options, see `sock:setsockopt()`.
 ---
 ---@param level any socket level, for example `'SOL_SOCKET'`.
 ---@param name any option name.
@@ -775,6 +791,12 @@ function socket_methods:getsockopt(level, name)
         end
         value = ffi.string(value, tonumber(len[0]))
         cord_ibuf_put(ibuf)
+        return value
+    end
+
+    if info.type == 3 then
+        local value, err = internal.getsockopt_timeout(fd, level, info.iname)
+        self._errno = err
         return value
     end
 
