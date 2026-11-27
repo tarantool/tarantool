@@ -1,4 +1,5 @@
 local errno = require('errno')
+local ffi = require('ffi')
 local socket = require('socket')
 local t = require('luatest')
 
@@ -81,4 +82,92 @@ g.test_socketpair = function()
     t.assert_equals(s2:recv(), 'foo')
     t.assert(s1:close())
     t.assert(s2:close())
+end
+
+local timeout_group = t.group('socket_timeout', {
+    {option = 'SO_RCVTIMEO'},
+    {option = 'SO_SNDTIMEO'},
+})
+
+timeout_group.before_each(function(cg)
+    cg.sock = socket('AF_INET', 'SOCK_STREAM', 'tcp')
+    t.assert(cg.sock)
+end)
+
+timeout_group.after_each(function(cg)
+    if cg.sock then
+        cg.sock:close()
+        cg.sock = nil
+    end
+end)
+
+timeout_group.test_round_trip = function(cg)
+    local s, option = cg.sock, cg.params.option
+    t.assert(s:setsockopt('SOL_SOCKET', option, 1.5))
+    local timeout = s:getsockopt('SOL_SOCKET', option)
+    t.assert_type(timeout, 'number')
+    -- Darwin stores the timeval directly; Linux can round to a kernel tick.
+    local margin = jit.os == 'OSX' and 0 or 0.01
+    t.assert_almost_equals(timeout, 1.5, margin)
+
+    t.assert(s:setsockopt('SOL_SOCKET', option, 0))
+    t.assert_equals(s:getsockopt('SOL_SOCKET', option), 0)
+end
+
+timeout_group.test_submicrosecond = function(cg)
+    local s, option = cg.sock, cg.params.option
+    -- A positive value below timeval precision must not disable the timeout.
+    t.assert(s:setsockopt('SOL_SOCKET', option, 2.5e-7))
+    local timeout = s:getsockopt('SOL_SOCKET', option)
+    t.assert_gt(timeout, 0)
+
+    -- One microsecond gives the minimum after any kernel rounding.
+    t.assert(s:setsockopt('SOL_SOCKET', option, 1e-6))
+    local minimum = s:getsockopt('SOL_SOCKET', option)
+    if jit.os == 'OSX' then
+        t.assert_equals(minimum, 1e-6)
+    end
+    t.assert_equals(timeout, minimum)
+end
+
+timeout_group.test_fractional_carry = function(cg)
+    local s, option = cg.sock, cg.params.option
+    -- Rounding to 1000000 microseconds must carry into the seconds field.
+    t.assert(s:setsockopt('SOL_SOCKET', option, 1 - 2.5e-7))
+    t.assert_equals(s:getsockopt('SOL_SOCKET', option), 1)
+end
+
+timeout_group.test_large_timeout = function(cg)
+    t.skip_if(jit.os ~= 'OSX' and jit.os ~= 'Linux',
+              '64-bit socket timeouts are checked on Darwin and Linux')
+    t.skip_if(ffi.sizeof('long') < 8, 'requires 64-bit timeval seconds')
+    local s, option = cg.sock, cg.params.option
+    t.assert(s:setsockopt('SOL_SOCKET', option, 2^31))
+    t.assert_equals(s:getsockopt('SOL_SOCKET', option), 2^31)
+end
+
+timeout_group.test_invalid_values = function(cg)
+    local s, option = cg.sock, cg.params.option
+    t.assert_error_msg_content_equals(
+        ('Socket option %s expects a number'):format(option),
+        s.setsockopt, s, 'SOL_SOCKET', option, '1.5')
+    for _, value in ipairs({-1, math.huge, 0 / 0, 2^63}) do
+        t.assert_equals(s:setsockopt('SOL_SOCKET', option, value), false)
+        t.assert_equals(s:errno(), errno.EINVAL)
+    end
+    t.assert(s:setsockopt('SOL_SOCKET', option, 0))
+    t.assert_equals(s:errno(), 0)
+end
+
+timeout_group.test_invalid_fd = function(cg)
+    local option = cg.params.option
+    local fd = cg.sock:fd()
+    t.assert(cg.sock:close())
+    cg.sock = socket.from_fd(fd)
+    local s = cg.sock
+
+    t.assert_equals(s:setsockopt('SOL_SOCKET', option, 1.5), false)
+    t.assert_equals(s:errno(), errno.EBADF)
+    t.assert_is(s:getsockopt('SOL_SOCKET', option), nil)
+    t.assert_equals(s:errno(), errno.EBADF)
 end
