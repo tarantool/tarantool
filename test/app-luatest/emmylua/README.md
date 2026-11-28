@@ -47,9 +47,9 @@ looks like this:
         {
             fixture = 'object.lua',
             type_name = 'varbinary_object',
-            fields = {
-                __tostring = 'Returns the binary data',
-            },
+            fields = {},
+            forbidden_fields = {'__tostring'},
+            description = 'variable-length binary object',
         },
     },
 }
@@ -68,11 +68,16 @@ For each specification the test:
    documentation contains the expected phrase.
 6. Repeats the field and documentation checks for every object
    fixture of the module.
-7. For every entry in `diagnostics`, opens its fixture and checks
+7. Checks that the class description of the object, declared with
+   comment lines before `---@class`, contains the phrase from the
+   `description` field of the specification.
+8. Checks that the object members listed in `forbidden_fields` are
+   not offered in completion.
+9. For every entry in `diagnostics`, opens its fixture and checks
    that none of the listed diagnostic codes is reported.
-8. For every entry in `signatures`, opens its fixture, requests
-   signature help inside the call marked with `--[[@lsp:call]]` and
-   checks that one of the signatures contains the expected phrase.
+10. For every entry in `signatures`, opens its fixture, requests
+    signature help inside the call marked with `--[[@lsp:call]]` and
+    checks that one of the signatures contains the expected phrase.
 
 An object fixture obtains the object type either with the module's
 constructor, for example `varbinary.new('data')`, from a value
@@ -84,8 +89,12 @@ Only `---@field` annotations are checked as object members. A
 metamethod declared with `---@operator` is not a class member, so it
 does not show up in completion: call operators are checked with
 signature help instead, or indirectly through the type of their
-result, as the `socket` call operator is. The `signatures` list also
-covers parameter types that are unions or aliases.
+result, as the `socket` call operator is. A hook such as `__tostring`
+must not be annotated with `---@field`, so `forbidden_fields` verifies
+that it is not offered. A class description is rendered only when it
+is written before the `---@class` tag: the text after the tag is used
+neither in hover nor in the generated documentation. The `signatures`
+list also covers parameter types that are unions or aliases.
 
 ## Markers
 
