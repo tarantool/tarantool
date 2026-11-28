@@ -13,7 +13,9 @@ size_t  tnt_iconv(iconv_t cd, const char **inbuf, size_t *inbytesleft,
 ]]
 
 ---An `iconv` converter object that converts a string from one encoding to
----another. Call it as a function to convert a string.
+---another. Call it as a function to convert a string. The `__tostring`
+---metamethod returns a string representation of the converter, so
+---`tostring(converter)` works.
 ---
 ---If anything in `input_string` cannot be converted, there will be an error
 ---message and the result string will be unchanged.
@@ -47,9 +49,6 @@ size_t  tnt_iconv(iconv_t cd, const char **inbuf, size_t *inbytesleft,
 ---...
 ---```
 ---@class iconv.converter: ffi.cdata*
----@field __tostring fun(
----    self: iconv.converter
----): string Returns a string representation of the converter.
 ---@operator call(string): string
 
 local iconv_t         = ffi.typeof('struct iconv')
