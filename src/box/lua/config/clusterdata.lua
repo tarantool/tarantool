@@ -47,6 +47,14 @@ end
 
 local function build_iconfig(def, opts)
     local iconfig = cluster_config:instantiate(def.cconfig, def.instance_name)
+    if def.collected then
+        -- Preserve the coordinator's runtime defaults and substitutions.
+        local vars = {instance_name = def.instance_name}
+        def.iconfig = iconfig
+        def.iconfig_def = instance_config:apply_vars(
+            instance_config:apply_default(iconfig), vars)
+        return
+    end
     def.iconfig, def.iconfig_def = prepare_iconfig(iconfig, def, opts)
     if opts ~= nil and opts.detached then
         instance_config:validate(def.iconfig)
@@ -74,7 +82,7 @@ local instance_def_mt = {
 
 -- Create an instance definition object that provides access to
 -- instance properties and configuration.
-local function build_instances(cconfig)
+local function build_instances(cconfig, collected)
     assert(type(cconfig) == 'table')
 
     local res = {}
@@ -82,7 +90,7 @@ local function build_instances(cconfig)
     for group_name, group in pairs(cconfig.groups or {}) do
         for replicaset_name, replicaset in pairs(group.replicasets or {}) do
             for instance_name, _ in pairs(replicaset.instances or {}) do
-                assert(res[instance_name] == nil)
+                assert(collected or res[instance_name] == nil)
 
                 res[instance_name] = setmetatable({
                     cconfig = cconfig,
@@ -90,6 +98,7 @@ local function build_instances(cconfig)
                     replicaset_name = replicaset_name,
                     group_name = group_name,
                     replicaset = replicaset,
+                    collected = collected,
                     -- Instance configuration is evaluated lazily,
                     -- on access to these fields.
                     iconfig = nil,
@@ -900,6 +909,10 @@ local function find_instance_def(self, instance_name)
     return def
 end
 
+function methods.check_instance(self, instance_name)
+    find_instance_def(self, instance_name)
+end
+
 -- List all the instances of the cluster.
 --
 -- The format is the same as in config:instances().
@@ -927,10 +940,13 @@ end
 --
 -- opts:
 --     instance: string
+--     use_default: boolean (defaults to true)
 function methods.get(self, path, opts)
-    local data = self._iconfig_def
+    local use_default = opts == nil or opts.use_default ~= false
+    local data = use_default and self._iconfig_def or self._iconfig
     if opts ~= nil and opts.instance ~= nil then
-        data = find_instance_def(self, opts.instance).iconfig_def
+        local def = find_instance_def(self, opts.instance)
+        data = use_default and def.iconfig_def or def.iconfig
     end
     return table.deepcopy(instance_config:get(data, path))
 end
@@ -983,7 +999,7 @@ end
 -- of the instances, so a successful result means that the
 -- configuration is suitable for all of them.
 --
-local function new(cconfig)
+local function new(cconfig, profile)
     local cwd = fio.cwd()
     cconfig = table.deepcopy(cconfig)
     cluster_config:validate(cconfig)
@@ -1021,15 +1037,19 @@ local function new(cconfig)
     -- For a file (unlike runtime config), the options these checks use
     -- from the selected instance cannot differ within the replicaset.
     for _, def in ipairs(replicaset_first) do
-        call_for_instance(def.instance_name, validate_file_replicaset, def,
-                          replicaset_peers[def.replicaset_name])
+        local failover = instance_config:get(def.iconfig_def,
+                                            'replication.failover')
+        if profile ~= 'failover' or failover == 'supervised' then
+            call_for_instance(def.instance_name, validate_file_replicaset, def,
+                              replicaset_peers[def.replicaset_name])
+        end
     end
 
     -- NB: :instantiate() without an instance name returns the
     -- global scope options.
-    local iconfig = cluster_config:instantiate(cconfig)
+    local globals = cluster_config:instantiate(cconfig)
     opts.global = true
-    local _, iconfig_def = prepare_iconfig(iconfig, {}, opts)
+    local iconfig, iconfig_def = prepare_iconfig(globals, {}, opts)
     validate_failover_config(instances, iconfig_def.failover, true)
 
     -- An instance only uses the section for its own replicaset. Resolving
@@ -1045,6 +1065,7 @@ local function new(cconfig)
     end
 
     local self = setmetatable({
+        _iconfig = iconfig,
         _iconfig_def = iconfig_def,
         _instances = instances,
     }, mt)
@@ -1052,10 +1073,22 @@ local function new(cconfig)
     return self
 end
 
+-- A remote collection already validates each source. Do not impose the
+-- detached YAML validation rules on the merged coordinator configuration.
+local function new_collected(cconfig)
+    local iconfig = cluster_config:instantiate(cconfig)
+    return setmetatable({
+        _iconfig = iconfig,
+        _iconfig_def = instance_config:apply_default(iconfig),
+        _instances = build_instances(cconfig, true),
+    }, mt)
+end
+
 -- }}} Cluster configuration object
 
 return {
     new = new,
+    new_collected = new_collected,
     sharding = sharding,
     prepare_iconfig = prepare_iconfig,
     build_instances = build_instances,
