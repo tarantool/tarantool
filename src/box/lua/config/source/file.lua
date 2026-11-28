@@ -173,10 +173,10 @@ local function new()
     }, mt)
 end
 
-function methods.sync(self, config_module, _iconfig)
+function methods.sync(self, config_module, _iconfig, initial_values)
     assert(config_module._config_file ~= nil)
 
-    self._values = read(config_module._config_file)
+    self._values = initial_values or read(config_module._config_file)
 end
 
 function methods.get(self)

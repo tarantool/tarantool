@@ -900,6 +900,10 @@ local function find_instance_def(self, instance_name)
     return def
 end
 
+function methods.check_instance(self, instance_name)
+    find_instance_def(self, instance_name)
+end
+
 -- List all the instances of the cluster.
 --
 -- The format is the same as in config:instances().

@@ -3,7 +3,9 @@ local fio = require('fio')
 local yaml = require('yaml')
 local instance_config = require('internal.config.instance_config')
 local cluster_config = require('internal.config.cluster_config')
+local clusterdata = require('internal.config.clusterdata')
 local configdata = require('internal.config.configdata')
+local file_source = require('internal.config.source.file')
 local aboard = require('internal.config.utils.aboard')
 local tarantool = require('tarantool')
 local textutils = require('internal.config.utils.textutils')
@@ -412,6 +414,9 @@ end
 function methods._collect(self, opts)
     assert(type(opts) == 'table')
     local sync_source = opts.sync_source
+    -- Reuse local source values read to select the failover startup mode.
+    -- These values are only supplied for the initial collection.
+    local initial_values = opts.initial_values or {}
 
     local iconfig = {}
     local cconfig = {}
@@ -427,7 +432,7 @@ function methods._collect(self, opts)
         -- argument. The 'config' section of the config may
         -- contain a configuration needed for a source.
         if sync_source == source.name or sync_source == 'all' then
-            source:sync(self, iconfig)
+            source:sync(self, iconfig, initial_values[source.name])
         end
 
         -- Validate configurations gathered from the sources.
@@ -1034,20 +1039,15 @@ function methods.instances(self)
     return res
 end
 
-function methods.instance_uri(self, uri_type, opts)
-    selfcheck(self, 'instance_uri')
-    initcheck(self, 'instance_uri', 'cluster')
+local function check_uri_type(uri_type)
     uri_type = uri_type == nil and 'peer' or uri_type
     if uri_type ~= 'peer' and uri_type ~= 'sharding' then
         error(('Expected "peer" or "sharding", got %q'):format(uri_type), 0)
     end
-    opts = opts == nil and {} or opts
-    if type(opts) ~= 'table' then
-        error(('Expected table, got %s'):format(type(opts)), 0)
-    end
-    if opts.instance ~= nil and type(opts.instance) ~= 'string' then
-        error(('Expected string, got %s'):format(type(opts.instance)), 0)
-    end
+    return uri_type
+end
+
+local function check_uri_credentials(opts)
     if opts.login ~= nil and type(opts.login) ~= 'string' then
         error(('Expected string, got %s'):format(type(opts.login)), 0)
     end
@@ -1060,6 +1060,20 @@ function methods.instance_uri(self, uri_type, opts)
     if opts.password ~= nil and opts.login == nil then
         error('Password cannot be set without setting login', 0)
     end
+end
+
+function methods.instance_uri(self, uri_type, opts)
+    selfcheck(self, 'instance_uri')
+    initcheck(self, 'instance_uri', 'cluster')
+    uri_type = check_uri_type(uri_type)
+    opts = opts == nil and {} or opts
+    if type(opts) ~= 'table' then
+        error(('Expected table, got %s'):format(type(opts)), 0)
+    end
+    if opts.instance ~= nil and type(opts.instance) ~= 'string' then
+        error(('Expected string, got %s'):format(type(opts.instance)), 0)
+    end
+    check_uri_credentials(opts)
 
     local uri_opts = {
         instance = opts.instance,
@@ -1070,6 +1084,116 @@ function methods.instance_uri(self, uri_type, opts)
     }
     return self._configdata_applied:_instance_uri(uri_type, uri_opts)
 end
+
+-- {{{ Detached YAML inspection
+
+local cluster_methods = {}
+local cluster_mt = {__index = cluster_methods}
+local instance_methods = {}
+local instance_mt = {__index = instance_methods}
+
+-- Keep configuration data out of the public objects, including when
+-- the objects are serialized. A view retains its data independently
+-- of the lifetime of the cluster object.
+local yaml_clusters = setmetatable({}, {__mode = 'k'})
+local yaml_instances = setmetatable({}, {__mode = 'k'})
+
+function cluster_methods.instances(self)
+    return yaml_clusters[self]:instances()
+end
+
+function cluster_methods.get(self, path, opts)
+    opts = opts == nil and {} or opts
+    if type(opts) ~= 'table' then
+        error(('Expected table, got %s'):format(type(opts)), 0)
+    end
+    if opts.instance ~= nil and type(opts.instance) ~= 'string' then
+        error(('Expected string, got %s'):format(type(opts.instance)), 0)
+    end
+    return yaml_clusters[self]:get(path, opts)
+end
+
+function cluster_methods.instance(self, name)
+    if type(name) ~= 'string' then
+        error(('Expected string, got %s'):format(type(name)), 0)
+    end
+    local data = yaml_clusters[self]
+    data:check_instance(name)
+    local view = setmetatable({}, instance_mt)
+    yaml_instances[view] = {data = data, instance = name}
+    return view
+end
+
+function instance_methods.get(self, path)
+    local view = yaml_instances[self]
+    return view.data:get(path, view)
+end
+
+function instance_methods.instance_uri(self, uri_type, opts)
+    uri_type = check_uri_type(uri_type)
+    opts = opts == nil and {} or opts
+    if type(opts) ~= 'table' then
+        error(('Expected table, got %s'):format(type(opts)), 0)
+    end
+    check_uri_credentials(opts)
+    local view = yaml_instances[self]
+    return view.data:instance_uri(uri_type, {
+        instance = view.instance,
+        login = opts.login,
+        password = opts.password,
+        params = opts.params,
+    })
+end
+
+local function has_sharding_role(self, name)
+    local roles = instance_methods.get(self, 'sharding.roles')
+    if roles == nil then
+        return false
+    end
+    for _, role in ipairs(roles) do
+        if role == name then
+            return true
+        end
+    end
+    return false
+end
+
+function instance_methods.is_router(self)
+    return has_sharding_role(self, 'router')
+end
+
+function instance_methods.is_storage(self)
+    return has_sharding_role(self, 'storage')
+end
+
+-- A coordinator can select its startup mode before asking for full
+-- validation, without reopening the input (which may be a stream).
+function methods._inspect_yaml(self, cconfig)
+    selfcheck(self, '_inspect_yaml')
+    local cluster = setmetatable({}, cluster_mt)
+    yaml_clusters[cluster] = clusterdata.new(cconfig)
+    return cluster
+end
+
+local function load_yaml(self, path)
+    return self:_inspect_yaml(file_source.read(path))
+end
+
+function methods.load_yaml(self, path)
+    selfcheck(self, 'load_yaml')
+    if type(path) ~= 'string' or path == '' or path:find('\0', 1, true) then
+        error('Expected a non-empty file path', 0)
+    end
+    path = fio.abspath(path)
+    local ok, result = pcall(load_yaml, self, path)
+    if not ok then
+        error(('Unable to load YAML configuration %q: %s'):format(path,
+              tostring(result)), 0)
+    end
+    return result
+end
+
+-- }}} Detached YAML inspection
 
 function methods.jsonschema(self)
     selfcheck(self, 'jsonschema')
