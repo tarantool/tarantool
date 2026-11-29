@@ -308,6 +308,16 @@ local modules = {
                 },
             },
         },
+        signatures = {
+            {fixture = 'sig_murmur.lua',
+             expect = '(arg0: string): integer'},
+            {fixture = 'sig_crc32.lua',
+             expect = '(arg0: string): integer'},
+            {fixture = 'sig_xxhash32.lua',
+             expect = '(str: string, seed: integer?)'},
+            {fixture = 'sig_xxhash64.lua',
+             expect = '(str: string, seed: integer?)'},
+        },
     },
     {
         name = 'json',
@@ -486,6 +496,34 @@ local function assert_forbidden_fields(items, names, context)
     end
 end
 
+local function signature_labels(result)
+    local labels = {}
+    if type(result) == 'table' and type(result.signatures) == 'table' then
+        for _, signature in ipairs(result.signatures) do
+            if type(signature.label) == 'string' then
+                table.insert(labels, signature.label)
+            end
+        end
+    end
+    return labels
+end
+
+local function assert_signature(client, signature, workspace, context)
+    local path, text = open_fixture(client, workspace, signature.fixture)
+    local result = client:request('textDocument/signatureHelp', {
+        textDocument = {uri = emmylua.file_uri(path)},
+        position = emmylua.marker_position(text, 'call'),
+    }, 30)
+    local labels = signature_labels(result)
+    for _, label in ipairs(labels) do
+        if label:find(signature.expect, 1, true) ~= nil then
+            return
+        end
+    end
+    t.assert(false, ('%s: call signature has no %s: %s'):format(
+        context, signature.expect, table.concat(labels, ', ')))
+end
+
 local function run_module_test(spec)
     local binary = os.getenv('EMMYLUA_LS')
     t.skip_if(binary == nil or binary == '',
@@ -588,6 +626,10 @@ local function run_module_test(spec)
                 assert_forbidden_fields(object_items,
                     object.forbidden_fields, object.type_name)
             end
+        end
+
+        for _, signature in ipairs(spec.signatures or {}) do
+            assert_signature(client, signature, workspace, spec.name)
         end
     end, debug.traceback)
 

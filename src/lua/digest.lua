@@ -816,6 +816,7 @@ local m = {
     ---An array of random bytes.
     urandom = urandom,
     ---MurmurHash.
+    ---@type digest.murmur
     murmur = PMurHash,
     ---PBKDF2 digest.
     pbkdf2 = pbkdf2,
