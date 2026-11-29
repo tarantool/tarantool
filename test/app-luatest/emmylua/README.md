@@ -9,9 +9,11 @@ the annotations:
 - that type has the documented functions and fields;
 - every documented function and field has a description.
 
-The test intentionally does not check signature help, inlay hints,
-diagnostics, or generated stubs. It is a regression test for the
-annotations themselves, not for the whole LSP feature set.
+The test intentionally does not check inlay hints or generated stubs.
+Diagnostics and signature help are checked only for the fixtures listed
+in the `diagnostics` and `signatures` fields of a module
+specification. It is a regression test for the annotations themselves,
+not for the whole LSP feature set.
 
 ## Files
 
@@ -65,14 +67,20 @@ For each specification the test:
    documentation contains the expected phrase.
 6. Repeats the field and documentation checks for every object
    fixture of the module.
+7. For every entry in `diagnostics`, opens its fixture and checks
+   that none of the listed diagnostic codes is reported.
+8. For every entry in `signatures`, opens its fixture, requests
+   signature help inside the call marked with `--[[@lsp:call]]` and
+   checks that one of the signatures contains the expected phrase.
 
 An object fixture obtains the object type either with the module's
 constructor, for example `varbinary.new('data')`, or from a value
 returned by a module function, for example `xlog.pairs()`.
 
-Only `---@field` annotations are checked. Metamethods declared with
-`---@operator` are not class members, so they do not show up in
-completion and are not covered by these checks.
+Only `---@field` annotations are checked as object members. A
+metamethod declared with `---@operator` is not a class member, so it
+does not show up in completion: call operators are checked with
+signature help instead.
 
 ## Markers
 
@@ -86,6 +94,11 @@ varbinary.--[[@lsp:module_fields]]
 ```lua
 local bin--[[@lsp:object]] = varbinary.new('data')
 bin.--[[@lsp:object_fields]]
+```
+
+```lua
+local f = digest.murmur
+f(--[[@lsp:call]]'x')
 ```
 
 The test finds the marker, converts its offset to an LSP line and
