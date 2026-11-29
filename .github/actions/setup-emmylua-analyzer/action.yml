@@ -96,6 +96,13 @@ runs:
         emmylua_ls --version
       shell: bash
 
+    - name: Export emmylua_ls
+      if: inputs.language-server == 'true'
+      run: |
+        # The annotation tests read the binary path from EMMYLUA_LS.
+        echo "EMMYLUA_LS=$(command -v emmylua_ls)" >> "$GITHUB_ENV"
+      shell: bash
+
     - name: Setup emmylua_doc_cli
       if: inputs.doc-cli == 'true'
       run: cargo install emmylua_doc_cli --version ${{ inputs.emmylua-version }}
