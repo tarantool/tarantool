@@ -577,7 +577,8 @@ log_file_init(struct log *log, const char *init_str)
 	log->path = abspath(init_str);
 	log->type = SAY_LOGGER_FILE;
 	if (log->path == NULL) {
-		diag_set(OutOfMemory, strlen(init_str), "malloc", "abspath");
+		diag_set(SystemError, "failed to resolve log file path: %s",
+			 init_str);
 		return -1;
 	}
 	fd = open(log->path, O_WRONLY | O_APPEND | O_CREAT,

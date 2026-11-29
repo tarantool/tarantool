@@ -433,7 +433,7 @@ load_cfg(void)
 	if (pid_file != NULL) {
 		pid_file = abspath(pid_file);
 		if (pid_file == NULL)
-			panic("out of memory");
+			panic_syserror("failed to resolve pid file path");
 	}
 
 	if (background) {

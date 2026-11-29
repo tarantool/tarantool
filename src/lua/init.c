@@ -462,6 +462,10 @@ lbox_tarantool_package_setsearchroot(struct lua_State *L)
 	} else {
 		return luaL_error(L, "Search root must be a string");
 	}
+	if (new_root == NULL) {
+		diag_set(SystemError, "failed to resolve search root path");
+		luaT_error(L);
+	}
 	tt_pthread_mutex_lock(&package_searchroot_mutex);
 	free(package_searchroot);
 	package_searchroot = new_root;
