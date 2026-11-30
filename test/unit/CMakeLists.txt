@@ -138,7 +138,7 @@ create_unit_test(PREFIX ann_memory
 create_unit_test(PREFIX ann_usearch
                  SOURCES ann_usearch.cc core_test_utils.c
                          ${PROJECT_SOURCE_DIR}/src/box/ann_memory.c
-                 LIBRARIES ann_usearch ann_backends core unit)
+                 LIBRARIES ann_backends core unit)
 
 create_unit_test(PREFIX heap
                  SOURCES heap.c
