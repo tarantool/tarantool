@@ -47,13 +47,14 @@
     };
 
     # emmylua_doc_cli 0.25.1 does not render the description of a
-    # class-based module (---@class plus ---@field) on the module page.
-    # Version 0.30.0 fixes this, but is neither tagged nor published to
-    # crates.io yet, so pin the upstream main revision that contains the
-    # fix. Keep the `emmylua' input at 0.25.1 for emmylua_check, which is
-    # used by the lint job.
+    # class-based module (---@class plus ---@field) on the module page
+    # and does not resolve Rust-like intra-doc links such as [`X`] to
+    # the generated pages. The upstream main revision contains both
+    # fixes but is neither tagged nor published to crates.io yet, so pin
+    # the revision. Keep the `emmylua' input at 0.25.1 for
+    # emmylua_check, which is used by the lint job.
     emmyluaDoc = {
-      url = "github:EmmyLuaLs/emmylua-analyzer-rust/70dbcf4db9a240a970dab317b56a01e6ac2ff65e";
+      url = "github:EmmyLuaLs/emmylua-analyzer-rust/aba1755595977a6d3d5e01e120fa5f5287326d5a";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-utils.follows = "flake-utils";
     };
