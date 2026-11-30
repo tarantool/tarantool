@@ -101,6 +101,8 @@ add_library(unit STATIC unit.c)
 create_unit_test(PREFIX embedding
                  SOURCES embedding.c box_test_utils.c
                  LIBRARIES core unit box core)
+target_include_directories(embedding.test PRIVATE
+                           ${PROJECT_BINARY_DIR}/src/box/sql)
 
 if(TARGET_OS_DARWIN AND ENABLE_BACKTRACE)
     add_library(dladdr_no_symbol SHARED dladdr_no_symbol.c)

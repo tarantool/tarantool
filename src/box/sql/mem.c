@@ -2721,6 +2721,10 @@ mem_cmp_msgpack(const struct Mem *a, const char **b, int *result,
 			diag_set(ClientError, ER_SQL_TYPE_MISMATCH, mp_str(*b),
 				 "comparable type");
 			return -1;
+		} else if (type == MP_EMBEDDING) {
+			diag_set(ClientError, ER_UNSUPPORTED, "SQL",
+				 "embedding values");
+			return -1;
 		}
 		*b += len;
 		mem.type = MEM_TYPE_BIN;
@@ -3034,6 +3038,10 @@ mem_from_mp_ephemeral(struct Mem *mem, const char *buf, uint32_t *len)
 			mem->type = MEM_TYPE_INTERVAL;
 			mem->flags = 0;
 			break;
+		} else if (type == MP_EMBEDDING) {
+			diag_set(ClientError, ER_UNSUPPORTED, "SQL",
+				 "embedding values");
+			return -1;
 		}
 		buf += size;
 		mem->z = (char *)svp;
@@ -3684,6 +3692,10 @@ port_c_get_vdbemem(struct port *base, uint32_t *size)
 						       itv) != NULL);
 				val[i].type = MEM_TYPE_INTERVAL;
 				break;
+			} else if (type == MP_EMBEDDING) {
+				diag_set(ClientError, ER_UNSUPPORTED, "SQL",
+					 "embedding values");
+				goto error;
 			}
 			data += len;
 			mem_copy_bin(&val[i], str, data - str);

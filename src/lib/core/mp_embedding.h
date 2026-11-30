@@ -45,6 +45,10 @@ embedding_f32le_store(void *data, uint32_t index, float value);
 double
 embedding_f32le_load_double(const void *data, uint32_t index);
 
+/** Round and store a double coordinate, returning -1 for invalid input. */
+int
+embedding_f32le_store_double(void *data, uint32_t index, double value);
+
 /** Validate an MP_EMBEDDING payload independently of an index metric. */
 int
 mp_validate_embedding(const char *data, uint32_t len);
