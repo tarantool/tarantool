@@ -215,8 +215,27 @@ err:
  * Validates index options.
  */
 static int
-index_opts_validate(struct index_opts *opts)
+index_opts_validate(struct index_opts *opts, enum index_type type)
 {
+	if (opts->vector_distance == VECTOR_INDEX_DISTANCE_NOT_STRING) {
+		diag_set(ClientError, ER_WRONG_INDEX_OPTIONS, type == VECTOR ?
+			 "'distance' must be a string" :
+			 "'distance' must be enum");
+		return -1;
+	}
+	/* Restore the unused metric so explicit defaults compare equal. */
+	if (opts->vector_distance == vector_index_distance_type_MAX) {
+		if (type == VECTOR) {
+			diag_set(ClientError, ER_WRONG_INDEX_OPTIONS,
+				 "distance must be one of 'l2', 'cosine', or 'ip'");
+			return -1;
+		}
+		opts->vector_distance = index_opts_default.vector_distance;
+	} else if (type != RTREE &&
+		   opts->distance == rtree_index_distance_type_MAX) {
+		opts->has_vector_opts = true;
+		opts->distance = index_opts_default.distance;
+	}
 	if (opts->distance == rtree_index_distance_type_MAX) {
 		diag_set(ClientError, ER_WRONG_INDEX_OPTIONS,
 			 "distance must be either 'euclid' or 'manhattan'");
@@ -365,7 +384,7 @@ index_def_new_from_tuple(struct tuple *tuple, struct space *space)
 			 diag_last_error(diag_get())->errmsg);
 		return NULL;
 	}
-	if (index_opts_validate(&opts) != 0)
+	if (index_opts_validate(&opts, type) != 0)
 		return NULL;
 	if (opts.covered_field_count != 0 && index_id == 0) {
 		diag_set(ClientError, ER_WRONG_INDEX_OPTIONS,

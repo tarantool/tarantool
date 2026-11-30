@@ -1134,6 +1134,7 @@ local index_options = {
     unique = 'boolean',
     dimension = 'number',
     distance = 'string',
+    algorithm = 'string',
     run_count_per_level = 'number',
     run_size_ratio = 'number',
     range_size = 'number',
@@ -1175,6 +1176,7 @@ local alter_index_template = {
     id = 'number',
     name = 'string',
     type = 'string',
+    opts = 'table',
     parts = 'table',
     sequence = 'boolean, number, string, table',
 }
@@ -1188,6 +1190,36 @@ end
 --
 local create_index_template = table.deepcopy(alter_index_template)
 create_index_template.if_not_exists = "boolean"
+
+local function normalize_index_type(name)
+    local lower = name:lower()
+    if lower == 'experimental.vector' then
+        return 'vector'
+    elseif lower == 'vector' then
+        box.error(box.error.ILLEGAL_PARAMS,
+                  "Use 'experimental.vector' to create a VECTOR index", 3)
+    end
+    return name
+end
+
+-- HNSW option names are case-insensitive in the catalog. Keep duplicate
+-- names in the request so the catalog parser can reject them.
+local function update_vector_opts(opts, defaults)
+    local changed = {}
+    local result = utils.setmap({})
+    for k, v in pairs(opts) do
+        result[k] = v
+        if type(k) == 'string' then
+            changed[k:lower()] = true
+        end
+    end
+    for k, v in pairs(defaults or {}) do
+        if not changed[k:lower()] then
+            result[k] = v
+        end
+    end
+    return result
+end
 
 -- Find a function id by given function name
 local function func_id_by_name(func_name, level)
@@ -1267,8 +1299,10 @@ box.schema.index.create = atomic_wrapper(function(space_id, name, options)
         type = 'tree',
     }
     options = update_param_table(options, options_defaults)
+    options.type = normalize_index_type(options.type)
     local type_dependent_defaults = {
         rtree = {parts = { 2, 'array' }, unique = false},
+        vector = {parts = { 2, 'embedding' }, unique = false},
         bitset = {parts = { 2, 'unsigned' }, unique = false},
         other = {parts = { 1, 'unsigned' }, unique = true},
     }
@@ -1332,6 +1366,8 @@ box.schema.index.create = atomic_wrapper(function(space_id, name, options)
             dimension = options.dimension,
             unique = options.unique,
             distance = options.distance,
+            algorithm = options.algorithm,
+            opts = options.opts,
             page_size = options.page_size,
             range_size = options.range_size,
             run_count_per_level = options.run_count_per_level,
@@ -1342,6 +1378,9 @@ box.schema.index.create = atomic_wrapper(function(space_id, name, options)
             covers = options.covers,
             aggregates = options.aggregates,
     }
+    if options.opts ~= nil and next(options.opts) == nil then
+        index_opts.opts = utils.setmap({})
+    end
     local field_type_aliases = {
         num = 'unsigned'; -- Deprecated since 1.7.2
         uint = 'unsigned';
@@ -1437,6 +1476,7 @@ box.schema.index.alter = atomic_wrapper(function(space_id, index_id, options)
     end
 
     check_param_table(options, alter_index_template, 2)
+    local new_type = options.type and normalize_index_type(options.type)
 
     if type(space_id) ~= "number" then
         space_id = space.id
@@ -1469,7 +1509,7 @@ box.schema.index.alter = atomic_wrapper(function(space_id, index_id, options)
         end
         add_op(options.id, 2)
         add_op(options.name, 3)
-        add_op(options.type, 4)
+        add_op(new_type, 4)
         _index:update({space_id, index_id}, ops)
         return
     end
@@ -1491,8 +1531,17 @@ box.schema.index.alter = atomic_wrapper(function(space_id, index_id, options)
     if options.name == nil then
         options.name = tuple.name
     end
-    if options.type == nil then
-        options.type = tuple.type
+    new_type = new_type or tuple.type
+    if (tuple.type:lower() == 'vector') ~= (new_type:lower() == 'vector') then
+        -- Do not carry type-specific options over to the new index.
+        index_opts.distance = nil
+        index_opts.dimension = nil
+        index_opts.algorithm = nil
+        index_opts.opts = nil
+        index_opts.hint = nil
+    end
+    if options.opts ~= nil then
+        index_opts.opts = update_vector_opts(options.opts, index_opts.opts)
     end
     for k, _ in pairs(index_options) do
         if options[k] ~= nil then
@@ -1527,7 +1576,7 @@ box.schema.index.alter = atomic_wrapper(function(space_id, index_id, options)
                                                         space_id, index_id,
                                                         space.name,
                                                         options.name, 2)
-    _index:replace{space_id, index_id, options.name, options.type,
+    _index:replace{space_id, index_id, options.name, new_type,
                    index_opts, parts}
     if index_opts.func ~= nil then
         local _func_index = box.space[box.schema.FUNC_INDEX_ID]

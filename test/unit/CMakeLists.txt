@@ -749,6 +749,11 @@ create_unit_test(PREFIX iterator_position
                  LIBRARIES unit box core
 )
 
+create_unit_test(PREFIX index_opts
+                 SOURCES index_opts.c box_test_utils.c
+                 LIBRARIES unit box core
+)
+
 create_unit_test(PREFIX key_def
                  SOURCES key_def.cc box_test_utils.c
                  LIBRARIES unit box core
