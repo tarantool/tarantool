@@ -66,3 +66,15 @@ How to update arrow/abi.h
 
 Get the header from
 git@github.com:apache/arrow.git cpp/src/arrow/c/abi.h
+
+How to update USearch
+=====================
+
+Import the RAM index headers and LICENSE from github.com/unum-cloud/USearch.
+The upstream base is 840374af1a1dd5d411826bc62fdfe5ef6e41e1de.
+
+Merge upstream changes since that revision into third_party/USearch. Preserve
+the GCC 9 compatibility layer in utilities/compat.hpp and its callers. Copy
+any newly required headers with their original paths and attribution.
+Update the revision here and in extra/dependencies.yaml. Check that CMake
+configures in packpack/packpack:centos-7 and with a current C++20 compiler.
