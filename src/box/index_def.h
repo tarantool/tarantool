@@ -46,6 +46,7 @@ enum index_type {
 	TREE,     /* TREE Index */
 	BITSET,   /* BITSET Index */
 	RTREE,    /* R-Tree Index */
+	VECTOR,   /* Vector Index */
 	index_type_MAX,
 };
 
@@ -67,6 +68,14 @@ enum rtree_index_distance_type {
 };
 extern const char *rtree_index_distance_type_strs[];
 
+/** VECTOR distance functions; independent of RTREE distance. */
+enum vector_index_distance_type {
+	VECTOR_INDEX_DISTANCE_EUCLID,
+	VECTOR_INDEX_DISTANCE_COSINE,
+	VECTOR_INDEX_DISTANCE_INNER_PRODUCT,
+	vector_index_distance_type_MAX,
+};
+
 /** Index options */
 struct index_opts {
 	/**
@@ -82,6 +91,14 @@ struct index_opts {
 	 * RTREE distance type.
 	 */
 	enum rtree_index_distance_type distance;
+	/** VECTOR distance function. */
+	enum vector_index_distance_type vector_distance;
+	/** Maximum number of outgoing links per HNSW node. */
+	uint32_t vector_connectivity;
+	/** HNSW construction search width. */
+	uint32_t vector_ef_construction;
+	/** Default HNSW query search width. */
+	uint32_t vector_ef_search;
 	/**
 	 * Vinyl index options.
 	 */
@@ -159,6 +176,14 @@ index_opts_is_equal(const struct index_opts *o1, const struct index_opts *o2)
 	if (o1->dimension != o2->dimension)
 		return false;
 	if (o1->distance != o2->distance)
+		return false;
+	if (o1->vector_distance != o2->vector_distance)
+		return false;
+	if (o1->vector_connectivity != o2->vector_connectivity)
+		return false;
+	if (o1->vector_ef_construction != o2->vector_ef_construction)
+		return false;
+	if (o1->vector_ef_search != o2->vector_ef_search)
 		return false;
 	if (o1->range_size != o2->range_size)
 		return false;
