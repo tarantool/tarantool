@@ -230,6 +230,8 @@ csv_next
 csv_setopt
 decimal_from_string
 decimal_unpack
+embedding_f32le_load_double
+embedding_f32le_store_double
 error_find_field
 error_ref
 error_set_prev
@@ -313,6 +315,9 @@ luaT_tolstring
 luaT_tuple_encode
 luaT_tuple_new
 memtx_tx_manager_use_mvcc_engine
+mp_encode_embedding
+mp_sizeof_embedding
+mp_validate_embedding
 PMurHash32
 PMurHash32_Process
 PMurHash32_Result

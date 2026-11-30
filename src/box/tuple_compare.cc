@@ -87,7 +87,13 @@ static enum mp_class mp_ext_classes[] = {
 	/* .MP_DATETIME		 = */ MP_CLASS_DATETIME,
 	/* .MP_COMPRESSION	 = */ mp_class_max,
 	/* .MP_INTERVAL		 = */ MP_CLASS_INTERVAL,
+	/* .MP_TUPLE		 = */ mp_class_max,
+	/* .MP_ARROW		 = */ mp_class_max,
+	/* .MP_EMBEDDING		 = */ mp_class_max,
 };
+
+static_assert(lengthof(mp_ext_classes) == mp_extension_type_MAX,
+	      "Each extension type must be present in mp_ext_classes");
 
 static enum mp_class
 mp_classof(enum mp_type type)

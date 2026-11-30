@@ -698,8 +698,7 @@ static int dump_node(struct lua_yaml_dumper *dumper)
    if (anchor && !*anchor)
       return 1;
 
-   int top = lua_gettop(dumper->L);
-   luaL_checkfield(dumper->L, dumper->cfg, top, &field);
+   luaL_checkfield_text(dumper->L, dumper->cfg, &field);
    switch(field.type) {
    case MP_UINT:
       snprintf(buf, sizeof(buf) - 1, "%" PRIu64, field.ival);

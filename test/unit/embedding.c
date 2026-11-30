@@ -6,6 +6,9 @@
 #include "bit/bit.h"
 #include "box/error.h"
 #include "box/msgpack.h"
+#include "box/port.h"
+#include "box/sql/sqlInt.h"
+#include "box/sql/mem.h"
 #include "fiber.h"
 #include "memory.h"
 #include "lib/core/mp_embedding.h"
@@ -205,20 +208,72 @@ test_msgpack_dispatch(void)
 	footer();
 }
 
+static void
+test_sql(void)
+{
+	header();
+	plan(4);
+
+	static const char wire[] = "\xd6\x09\0\0\x80\x3f";
+	static const char mp_null[] = "\xc0";
+	size_t region_svp = box_region_used();
+	struct port port;
+	port_c_create(&port);
+	port_c_add_mp(&port, mp_null, mp_null + sizeof(mp_null) - 1);
+	uint32_t count;
+	struct Mem *mem = port_get_vdbemem(&port, &count);
+	fail_unless(mem != NULL && count == 1);
+	port_destroy(&port);
+
+	const char *cursor = wire;
+	int cmp;
+	ok(mem_cmp_msgpack(mem, &cursor, &cmp, NULL) == -1 &&
+	   box_error_last() != NULL &&
+	   box_error_code(box_error_last()) == ER_SQL_EXECUTE,
+	   "SQL comparison rejects an embedding");
+	static const char custom[] = "\xd4\x29x";
+	uint32_t len;
+	ok(mem_from_mp_ephemeral(mem, custom, &len) == 0 && mem_is_bin(mem) &&
+	   len == sizeof(custom) - 1 && mem->n == len &&
+	   memcmp(mem->z, custom, len) == 0,
+	   "SQL preserves the wire representation of a custom extension");
+	cursor = custom;
+	ok(mem_cmp_msgpack(mem, &cursor, &cmp, NULL) == 0 && cmp == 0 &&
+	   cursor == custom + sizeof(custom) - 1,
+	   "SQL compares a custom extension as binary");
+	mem_destroy(mem);
+	box_region_truncate(region_svp);
+
+	port_c_create(&port);
+	port_c_add_mp(&port, wire, wire + sizeof(wire) - 1);
+	box_error_clear();
+	ok(port_get_vdbemem(&port, &count) == NULL &&
+	   box_error_last() != NULL &&
+	   box_error_code(box_error_last()) == ER_SQL_EXECUTE,
+	   "SQL rejects an embedding returned by a C function");
+	port_destroy(&port);
+
+	check_plan();
+	footer();
+}
+
 int
 main(void)
 {
-	plan(5);
+	plan(6);
 	memory_init();
 	fiber_init(fiber_c_invoke);
 	msgpack_init();
+	port_init();
 
 	test_conversion();
 	test_coordinates();
 	test_validation();
 	test_encode_decode();
 	test_msgpack_dispatch();
+	test_sql();
 
+	port_free();
 	fiber_free();
 	memory_free();
 	return check_plan();

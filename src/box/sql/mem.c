@@ -2721,12 +2721,17 @@ mem_cmp_msgpack(const struct Mem *a, const char **b, int *result,
 			diag_set(ClientError, ER_SQL_TYPE_MISMATCH, mp_str(*b),
 				 "comparable type");
 			return -1;
+		} else if (type == MP_EMBEDDING) {
+			diag_set(ClientError, ER_SQL_EXECUTE,
+				 "Embedding values are not supported in SQL");
+			return -1;
+		} else {
+			*b += len;
+			mem.type = MEM_TYPE_BIN;
+			mem.z = (char *)buf;
+			mem.n = *b - buf;
+			mem.flags = MEM_Ephem;
 		}
-		*b += len;
-		mem.type = MEM_TYPE_BIN;
-		mem.z = (char *)buf;
-		mem.n = *b - buf;
-		mem.flags = MEM_Ephem;
 		break;
 	}
 	default:
@@ -3034,12 +3039,17 @@ mem_from_mp_ephemeral(struct Mem *mem, const char *buf, uint32_t *len)
 			mem->type = MEM_TYPE_INTERVAL;
 			mem->flags = 0;
 			break;
+		} else if (type == MP_EMBEDDING) {
+			diag_set(ClientError, ER_SQL_EXECUTE,
+				 "Embedding values are not supported in SQL");
+			return -1;
+		} else {
+			buf += size;
+			mem->z = (char *)svp;
+			mem->n = buf - svp;
+			mem->type = MEM_TYPE_BIN;
+			mem->flags = MEM_Ephem;
 		}
-		buf += size;
-		mem->z = (char *)svp;
-		mem->n = buf - svp;
-		mem->type = MEM_TYPE_BIN;
-		mem->flags = MEM_Ephem;
 		break;
 	}
 	case MP_NIL: {
@@ -3068,8 +3078,7 @@ mem_from_mp_ephemeral(struct Mem *mem, const char *buf, uint32_t *len)
 		break;
 	}
 	case MP_STR: {
-		/* XXX u32->int */
-		mem->n = (int) mp_decode_strl(&buf);
+		mem->n = mp_decode_strl(&buf);
 		mem->type = MEM_TYPE_STR;
 		mem->flags = MEM_Ephem;
 install_blob:
@@ -3078,8 +3087,7 @@ install_blob:
 		break;
 	}
 	case MP_BIN: {
-		/* XXX u32->int */
-		mem->n = (int) mp_decode_binl(&buf);
+		mem->n = mp_decode_binl(&buf);
 		mem->type = MEM_TYPE_BIN;
 		mem->flags = MEM_Ephem;
 		goto install_blob;
@@ -3578,129 +3586,39 @@ port_c_get_vdbemem(struct port *base, uint32_t *size)
 {
 	struct port_c *port = (struct port_c *)base;
 	*size = port->size;
-	if (*size == 0 || *size > 1) {
+	if (*size != 1) {
 		diag_set(ClientError, ER_SQL_FUNC_WRONG_RET_COUNT, "C", *size);
 		return NULL;
 	}
-	/** FIXME: Implement an ability to return a vector. */
-	assert(*size == 1);
+	struct port_c_entry *pe = port->first;
+	const char *data;
+	switch (pe->type) {
+	case PORT_C_ENTRY_TUPLE:
+		data = tuple_data(pe->tuple);
+		if (mp_decode_array(&data) != 1)
+			goto unsupported;
+		break;
+	case PORT_C_ENTRY_MP_OBJECT:
+	case PORT_C_ENTRY_MP:
+		data = pe->mp.data;
+		break;
+	default:
+		goto unsupported;
+	}
+	enum mp_type type = mp_typeof(*data);
+	if (type == MP_ARRAY || type == MP_MAP)
+		goto unsupported;
 	struct region *region = &fiber()->gc;
 	size_t region_svp = region_used(region);
-	struct Mem *val = vdbemem_alloc_on_region(port->size);
-	int i = 0;
-	const char *data;
-	struct port_c_entry *pe;
-	for (pe = port->first; pe != NULL; pe = pe->next) {
-		switch (pe->type) {
-		case PORT_C_ENTRY_TUPLE:
-			data = tuple_data(pe->tuple);
-			if (mp_decode_array(&data) != 1) {
-				diag_set(ClientError, ER_SQL_EXECUTE,
-					 "Unsupported type passed from C");
-				goto error;
-			}
-			break;
-		case PORT_C_ENTRY_MP_OBJECT:
-		case PORT_C_ENTRY_MP:
-			data = pe->mp.data;
-			break;
-		default:
-			diag_set(ClientError, ER_SQL_EXECUTE,
-				 "Unsupported type passed from C");
-			goto error;
-		}
-		uint32_t len;
-		mem_clear(&val[i]);
-		const char *str;
-		double d;
-		switch (mp_typeof(*data)) {
-		case MP_BOOL:
-			val[i].type = MEM_TYPE_BOOL;
-			assert(val[i].flags == 0);
-			val[i].u.b = mp_decode_bool(&data);
-			break;
-		case MP_FLOAT:
-			d = mp_decode_float(&data);
-			assert(val[i].flags == 0);
-			if (sqlIsNaN(d)) {
-				val[i].type = MEM_TYPE_NULL;
-				break;
-			}
-			val[i].type = MEM_TYPE_DOUBLE;
-			val[i].u.r = d;
-			break;
-		case MP_DOUBLE:
-			d = mp_decode_double(&data);
-			assert(val[i].flags == 0);
-			if (sqlIsNaN(d)) {
-				val[i].type = MEM_TYPE_NULL;
-				break;
-			}
-			val[i].type = MEM_TYPE_DOUBLE;
-			val[i].u.r = d;
-			break;
-		case MP_INT:
-			assert(val[i].flags == 0);
-			val[i].u.i = mp_decode_int(&data);
-			val[i].type = val[i].u.i < 0 ?
-				MEM_TYPE_INT : MEM_TYPE_UINT;
-			break;
-		case MP_UINT:
-			val[i].type = MEM_TYPE_UINT;
-			assert(val[i].flags == 0);
-			val[i].u.u = mp_decode_uint(&data);
-			break;
-		case MP_STR:
-			str = mp_decode_str(&data, &len);
-			mem_copy_str(&val[i], str, len);
-			break;
-		case MP_BIN:
-			str = mp_decode_bin(&data, &len);
-			mem_copy_bin(&val[i], str, len);
-			break;
-		case MP_EXT:
-			str = data;
-			int8_t type;
-			len = mp_decode_extl(&data, &type);
-			if (type == MP_UUID) {
-				assert(len == UUID_LEN);
-				struct tt_uuid *uuid = &val[i].u.uuid;
-				VERIFY(uuid_unpack(&data, len, uuid) != NULL);
-				val[i].type = MEM_TYPE_UUID;
-				break;
-			} else if (type == MP_DECIMAL) {
-				decimal_t *d = &val[i].u.d;
-				VERIFY(decimal_unpack(&data, len, d) != NULL);
-				val[i].type = MEM_TYPE_DEC;
-				break;
-			} else if (type == MP_DATETIME) {
-				struct datetime *dt = &val[i].u.dt;
-				VERIFY(datetime_unpack(&data, len, dt) != NULL);
-				val[i].type = MEM_TYPE_DATETIME;
-				break;
-			} else if (type == MP_INTERVAL) {
-				struct interval *itv = &val[i].u.itv;
-				VERIFY(interval_unpack(&data, len,
-						       itv) != NULL);
-				val[i].type = MEM_TYPE_INTERVAL;
-				break;
-			}
-			data += len;
-			mem_copy_bin(&val[i], str, data - str);
-			break;
-		case MP_NIL:
-			break;
-		default:
-			diag_set(ClientError, ER_SQL_EXECUTE,
-				 "Unsupported type passed from C");
-			goto error;
-		}
-		i++;
+	struct Mem *val = vdbemem_alloc_on_region(1);
+	uint32_t len;
+	if (mem_from_mp(val, data, &len) != 0) {
+		mem_destroy(val);
+		region_truncate(region, region_svp);
+		return NULL;
 	}
 	return val;
-error:
-	for (int i = 0; i < port->size; i++)
-		mem_destroy(&val[i]);
-	region_truncate(region, region_svp);
+unsupported:
+	diag_set(ClientError, ER_SQL_EXECUTE, "Unsupported type passed from C");
 	return NULL;
 }
