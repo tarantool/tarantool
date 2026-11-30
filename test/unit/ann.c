@@ -914,9 +914,11 @@ static void
 test_backend_contract(const char *backend_name)
 {
 	header();
-	plan(38);
+	plan(39);
 	const struct ann_backend_ops *ops = ann_backend_find(backend_name);
 	fail_unless(ops != NULL);
+	is(ann_backend_find(ops->name), ops,
+	   "backend is registered under its own name");
 	struct owner owner = {0};
 	struct ann_memory memory = owner_memory(&owner);
 	struct ann_config config = {2, ANN_L2, NULL};
@@ -1027,7 +1029,7 @@ test_backend_contract(const char *backend_name)
 int
 main(void)
 {
-	plan(14);
+	plan(16);
 	test_numeric();
 	test_search_control();
 	test_validation();
@@ -1037,10 +1039,12 @@ main(void)
 	test_cosine_validated();
 	test_lifecycle();
 	test_control("flat");
+	test_control("usearch");
 	test_metric_search();
 	test_flat_top_k();
 	test_pending_change();
 	test_failure();
 	test_backend_contract("flat");
+	test_backend_contract("usearch");
 	return check_plan();
 }
