@@ -62,13 +62,13 @@ const struct index_opts index_opts_default = {
 };
 
 /** Names in vector_index_distance_type order. */
-static const char *const vector_distances[] = {
+const char *const vector_distance_names[] = {
 	[VECTOR_INDEX_DISTANCE_EUCLID] = "euclid",
 	[VECTOR_INDEX_DISTANCE_COSINE] = "cosine",
 	[VECTOR_INDEX_DISTANCE_INNER_PRODUCT] = "inner_product",
 };
 
-static_assert(lengthof(vector_distances) ==
+static_assert(lengthof(vector_distance_names) ==
 	      vector_index_distance_type_MAX, "vector distance names");
 
 /** Look up the name in both sets of metrics until the index type is known. */
@@ -84,8 +84,8 @@ index_opts_parse_distance(const char **data, void *raw, struct region *region)
 	uint32_t len;
 	const char *name = mp_decode_str(data, &len);
 	opts->distance = STRN2ENUM(rtree_index_distance_type, name, len);
-	opts->vector_distance = strnindex(vector_distances, name, len,
-					  lengthof(vector_distances));
+	opts->vector_distance = strnindex(vector_distance_names, name, len,
+					  lengthof(vector_distance_names));
 	return 0;
 }
 

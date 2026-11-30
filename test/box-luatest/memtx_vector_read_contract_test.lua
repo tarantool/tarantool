@@ -48,6 +48,28 @@ g.after_each(function(cg)
     end)
 end)
 
+g.test_pairs_rejected_and_primary_scan_available = function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local s = box.space.vector_read_contract
+        local idx = s.index.vec
+        local requests = idx:stat().search.requests
+        local unsupported = {code = box.error.UNSUPPORTED_INDEX_FEATURE}
+        t.assert_error_covers(unsupported, idx.pairs, idx)
+        t.assert_error_covers(unsupported, idx.pairs, idx, {},
+                              {iterator = 'ALL'})
+        t.assert_error_covers(unsupported, idx.pairs, idx, {{1, 0}},
+                              {iterator = 'NEIGHBOR'})
+        local expected = {{1, embedding.new({1, 0})},
+                          {2, embedding.new({0, 1})}}
+        t.assert_equals(s:pairs():totable(), expected)
+        t.assert_equals(s.index.pk:pairs():totable(), expected)
+        t.assert_equals(idx:stat().search.requests, requests)
+        t.assert_equals(idx:vector_search(embedding.new({0, 1}), {limit = 1}),
+                        {{2, embedding.new({0, 1})}})
+    end)
+end
+
 g.test_count_and_len_are_unsupported = function(cg)
     cg.server:exec(function()
         local s = box.space.vector_read_contract
