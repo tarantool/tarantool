@@ -344,6 +344,40 @@ g_very_old_term.before_each(function(cg)
         local s = box.schema.space.create('sync', {is_sync = true})
         s:create_index('pk')
     end)
+    for i = 2, 3 do
+        cg.servers[i]:wait_for_vclock_of(cg.servers[1])
+    end
+    -- The test blocks the WAL of server1 and expects the other servers to
+    -- receive a row from it meanwhile. A relay can't start while the WAL is
+    -- blocked. So if the connections broke on the replication timeout shortly
+    -- before that, they wouldn't be restored, and the row wouldn't be
+    -- delivered. Hence the timeout must be too long to ever fire.
+    --
+    -- It can't be set from the start. A long replication timeout makes the
+    -- reconnect pause equally long by default, and the first attempts to
+    -- connect during the bootstrap are expected to fail and be retried.
+    --
+    -- It can't be raised on the live connections either. A read in flight
+    -- keeps the timeout it started with, while the heartbeats of the peer
+    -- already come at the new pace. And a relay started under the old
+    -- timeout for a peer already having the new one dies on its first wait
+    -- for an ack. So the connections are closed everywhere, then the timeout
+    -- is raised everywhere, and only then the connections are made anew. The
+    -- reconnect pause stays short: a subscribe racing with the exit of the
+    -- old relay is refused as a duplicate connection and is retried.
+    for _, server in ipairs(cg.servers) do
+        server:update_box_cfg{replication = {}}
+    end
+    for _, server in ipairs(cg.servers) do
+        server:update_box_cfg{
+            replication_timeout = 1000,
+            replication_reconnect_timeout = 0.1,
+        }
+    end
+    for _, server in ipairs(cg.servers) do
+        server:update_box_cfg{replication = cg.box_cfg.replication}
+    end
+    cg.cluster:wait_for_fullmesh()
 end)
 
 g_very_old_term.after_each(function(cg)
