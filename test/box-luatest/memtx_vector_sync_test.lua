@@ -48,9 +48,11 @@ g.test_timeout_rollback_preserves_vector_index = function(cg)
         t.helpers.retrying({}, function()
             t.assert_equals(box.info.synchro.queue.len, 0)
         end)
-        local opts = {iterator = 'neighbor', limit = 1}
-        local rows = s.index.vec:select({{1, 0}}, opts)
-        t.assert_equals(rows, {{1, embedding.new({1, 0})}})
+        local rows, _, distances = s.index.vec:search({1, 0}, {
+            limit = 1, with_distance = true,
+        })
+        t.assert_equals({rows[1][2], distances[1]},
+                        {embedding.new({1, 0}), 0})
     end)
 end
 
@@ -66,6 +68,7 @@ g.test_linearizable_replace = function(cg)
             box.begin({txn_isolation = 'linearizable'})
             s:replace(new)
             t.assert_equals(vec:select({{0, 1}}, opts), {new})
+            t.assert_equals(vec:search({0, 1}, {limit = 2}), {new})
             if commit then
                 box.commit()
             else

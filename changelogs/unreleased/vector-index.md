@@ -8,4 +8,5 @@
   `ef_construction` with `index:alter()` rebuilds the graph. Changing
   `ef_search` takes effect on the next search.
 * Lua `index:select()` and IPROTO `SELECT` support the `NEIGHBOR` iterator
-  with an explicit limit from 0 to 1024.
+  with an explicit limit from 0 to 1024. The local Lua method `index:search()`
+  supports filters and can return the distance to each match.

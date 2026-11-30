@@ -388,6 +388,7 @@ g.test_linearizable_async_space = function(cg)
         box.begin({txn_isolation = 'linearizable'})
         t.assert_error_covers(err, vec.select, vec, {{1, 0}},
                               {iterator = 'neighbor', limit = 1})
+        t.assert_error_covers(err, vec.search, vec, {1, 0}, {limit = 1})
         t.assert_error_covers(err, s.replace, s, {1, e({0, 1})})
         box.rollback()
     end)
@@ -466,9 +467,7 @@ g.test_repeated_coordinates_with_reader_rollback = function(cg)
         local reader = proxy.new()
         reader:begin()
         local read = 'local rows = box.space.vector_mvcc.index.vec:' ..
-                     'select({{1, 0}}, ' ..
-                     '{iterator = \'neighbor\', limit = 8}); ' ..
-                     'return #rows, rows[1][3]'
+                     'search({1, 0}, {limit = 8}); return #rows, rows[1][3]'
         t.assert_equals(reader(read), {1, 'first A'})
         s:replace{1, a, 'updated first A'}
         check(idx, a, 'updated first A')

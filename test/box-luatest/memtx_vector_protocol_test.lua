@@ -147,3 +147,38 @@ g.test_network_select = function(cg)
     check_network_select(conn.space[space.id].index[space.index.vec.id])
     conn:close()
 end
+
+g.test_search_contract = function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local idx = box.space.vector_protocol.index.vec
+        local tuples, _, distances = idx:search({1, 0}, {
+            limit = 2, with_distance = true,
+        })
+        t.assert_equals(tuples, {{1, embedding.new({1, 0})},
+                                 {2, embedding.new({0, 1})}})
+        t.assert_equals(distances, {0, 2})
+        tuples, _, distances = idx:search({1, 0}, {limit = 1})
+        t.assert_equals(tuples, {{1, embedding.new({1, 0})}})
+        t.assert_equals(distances, nil)
+        t.assert_equals(select('#', idx:search({1, 0}, {limit = 1})), 1)
+        local empty = {limit = 0, with_distance = true}
+        t.assert_equals(select('#', idx:search({1, 0}, empty)), 3)
+        local rows, pos, empty_distances = idx:search({1, 0}, empty)
+        t.assert_equals(rows, {})
+        t.assert_equals(pos, nil)
+        t.assert_equals(empty_distances, {})
+        for _, limit in ipairs({-1, 0.5, 0/0, math.huge, '1', 2^32}) do
+            t.assert_error_covers({type = 'IllegalParams'},
+                                  idx.search, idx, {1, 0}, {limit = limit})
+        end
+        for _, query in ipairs({{}, {1}, {{1, 0}}, {'x', 0},
+                                {a = 1}, {1, 0/0}, {1, 0, 2}}) do
+            t.assert_error_covers({type = 'IllegalParams'},
+                                  idx.search, idx, query, {limit = 1})
+        end
+        t.assert_error_covers({code = box.error.UNSUPPORTED},
+            box.space.vector_protocol.index.pk.search,
+            box.space.vector_protocol.index.pk, {1, 0}, {limit = 1})
+    end)
+end
