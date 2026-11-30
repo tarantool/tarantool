@@ -278,7 +278,7 @@ static void
 test_lookup_collisions(void)
 {
 	header();
-	plan(6);
+	plan(7);
 	const struct ann_backend_ops *ops = &ann_usearch_ops;
 	struct owner owner = {};
 	struct ann_memory memory = owner_memory(&owner);
@@ -296,6 +296,15 @@ test_lookup_collisions(void)
 	ok(!ops->contains(backend, 9) && ops->contains(backend, 19) &&
 	   ops->contains(backend, 10) && ops->contains(backend, 33),
 	   "deletion keeps wrapped and undisplaced labels reachable");
+	struct ann_change *change;
+	fail_unless(prepare_insert(ops, backend, 9, v, 2, &change) == ANN_OK);
+	fail_unless(ops->apply(change, nullptr) == ANN_OK);
+	ops->rollback(change);
+	ops->finish(change);
+	uint64_t size;
+	ok(!ops->contains(backend, 9) &&
+	   ops->reclaimable(backend, &size) == 1 && size == 4,
+	   "rollback returns the reused slot after the probe chain shifts");
 	fail_unless(ops->reserve(backend, 32) == ANN_OK);
 	ok(!ops->contains(backend, 9) && ops->contains(backend, 19) &&
 	   ops->contains(backend, 10) && ops->contains(backend, 33),
@@ -383,10 +392,10 @@ test_label_rollback(void)
 }
 
 static void
-test_reserve_failure(void)
+test_grow_with_reclaimed_slots(void)
 {
 	header();
-	plan(6);
+	plan(8);
 	const struct ann_backend_ops *ops = &ann_usearch_ops;
 	struct owner owner = {};
 	struct ann_memory memory = owner_memory(&owner);
@@ -394,22 +403,49 @@ test_reserve_failure(void)
 	struct ann_backend *backend;
 	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
 	float v[] = {1, 2};
-	fail_unless(insert(ops, backend, 1, v) == ANN_OK);
+	for (uint64_t label = 1; label <= 4; ++label)
+		fail_unless(insert(ops, backend, label, v) == ANN_OK);
+	fail_unless(ops->reclaim(backend, 1) == ANN_OK);
+	fail_unless(ops->reclaim(backend, 3) == ANN_OK);
 	struct ann_backend_stats before, after;
 	ops->stat(backend, &before);
 	size_t bytes = owner.bytes, blocks = owner.blocks;
+	uint64_t size;
 	for (size_t i = 1; i <= 2; ++i) {
 		owner.fail_at = owner.calls + i;
 		is(ops->reserve(backend, 16), ANN_OUT_OF_MEMORY,
 		   "fail growing metadata allocation %zu", i);
 		ops->stat(backend, &after);
 		ok(after.capacity == before.capacity &&
+		   after.lookup_bytes == before.lookup_bytes &&
 		   owner.bytes == bytes && owner.blocks == blocks &&
-		   ops->contains(backend, 1),
-		   "growth failure %zu leaves the old lookup intact", i);
+		   ops->reclaimable(backend, &size) == 2 && size == 4 &&
+		   ops->contains(backend, 2) && ops->contains(backend, 4),
+		   "growth failure %zu preserves labels and free slots", i);
 	}
 	owner.fail_at = 0;
-	is(ops->reserve(backend, 16), ANN_OK, "retry metadata growth");
+	fail_unless(ops->reserve(backend, 16) == ANN_OK);
+	struct ann_change *change;
+	float next[] = {5, 6}, other[] = {6, 6};
+	fail_unless(prepare_insert(ops, backend, 5, next, 2, &change) ==
+		    ANN_OK);
+	fail_unless(ops->apply(change, nullptr) == ANN_OK);
+	is(ops->reserve(backend, 32), ANN_BUSY, "reserve waits for finish");
+	ops->rollback(change);
+	ops->finish(change);
+	ok(ops->reclaimable(backend, &size) == 2 && size == 4 &&
+	   !ops->contains(backend, 5) && ops->contains(backend, 2),
+	   "rollback returns the slot and preserves other labels");
+	fail_unless(ops->reserve(backend, 32) == ANN_OK);
+	fail_unless(insert(ops, backend, 6, other) == ANN_OK);
+	fail_unless(insert(ops, backend, 5, next) == ANN_OK);
+	struct ann_candidate found[2];
+	uint32_t count;
+	ok(ops->reclaimable(backend, &size) == 0 && size == 4 &&
+	   ops->contains(backend, 2) && ops->contains(backend, 4) &&
+	   search(ops, backend, next, found, &count) == ANN_OK && count == 2 &&
+	   found[0].label == 5 && found[1].label == 6,
+	   "both released slots survive growth and rollback");
 	ops->destroy(backend);
 	ok(owner_is_empty(&owner), "release grown metadata");
 	check_plan();
@@ -1132,15 +1168,246 @@ test_borrowed_coordinates(enum ann_metric metric)
 	footer();
 }
 
+static void
+test_slot_reuse(void)
+{
+	header();
+	plan(6);
+	const struct ann_backend_ops *ops = &ann_usearch_ops;
+	struct owner owner = {};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_config config = {2, ANN_L2, nullptr};
+	struct ann_backend *backend;
+	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+	for (uint64_t label = 1; label <= 16; ++label) {
+		float vector[] = {(float)label, 0};
+		fail_unless(insert(ops, backend, label, vector) == ANN_OK);
+	}
+	fail_unless(ops->reclaim(backend, 16) == ANN_OK);
+	float vector[] = {17, 0};
+	struct ann_change *change;
+	fail_unless(prepare_insert(ops, backend, 17, vector, 2,
+				   &change) == ANN_OK);
+	uint64_t size;
+	struct ann_backend_stats stats;
+	ops->stat(backend, &stats);
+	ok(ops->reclaimable(backend, &size) == 0 && size == 16 &&
+	   stats.live == 15 && stats.retired == 1 && stats.reclaimable == 0,
+	   "prepare reserves the only free slot without publishing it");
+	ops->finish(change);
+	ok(ops->reclaimable(backend, &size) == 1 && size == 16,
+	   "discarding an unapplied change returns the slot");
+
+	fail_unless(prepare_insert(ops, backend, 17, vector, 2,
+				   &change) == ANN_OK);
+	ops->rollback(change);
+	ops->rollback(change);
+	ops->finish(change);
+	ok(ops->reclaimable(backend, &size) == 1 && size == 16 &&
+	   !ops->contains(backend, 17),
+	   "rolling back a reservation twice returns its slot once");
+
+	uint64_t label;
+	for (label = 17; label <= 1040; ++label) {
+		float next[] = {(float)label, (float)(label % 3)};
+		struct ann_candidate found[2];
+		uint32_t count;
+		if (insert(ops, backend, label, next) != ANN_OK ||
+		    search(ops, backend, next, found, &count) != ANN_OK ||
+		    count == 0 || found[0].label != label ||
+		    found[0].distance != 0 ||
+		    ops->reclaim(backend, label) != ANN_OK)
+			break;
+	}
+	ok(label == 1041, "all replacements are searchable (last %llu)",
+	   (unsigned long long)label);
+	ops->stat(backend, &stats);
+	ok(ops->reclaimable(backend, &size) == 1 && size == 16 &&
+	   stats.capacity == size && stats.live == 15,
+	   "a thousand replacements retain the original slot capacity");
+	ops->destroy(backend);
+	ok(owner_is_empty(&owner),
+	   "reused graph returns all allocation charges");
+	check_plan();
+	footer();
+}
+
+static void
+test_reuse_failures(bool allocation)
+{
+	header();
+	plan(3);
+	const struct ann_backend_ops *ops = &ann_usearch_ops;
+	struct owner owner = {};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_hnsw_config hnsw = {2, 8, 8};
+	struct ann_config config = {2, ANN_L2, &hnsw};
+	struct ann_backend *backend;
+	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+	for (uint64_t label = 1; label <= 6; ++label) {
+		float v[] = {(float)label, 0};
+		fail_unless(insert(ops, backend, label, v) == ANN_OK);
+	}
+	fail_unless(ops->reclaim(backend, 3) == ANN_OK);
+	float next[] = {100, 0};
+	size_t bytes = owner.bytes, blocks = owner.blocks;
+	size_t calls = owner.calls;
+	struct ann_search_control control = {};
+	control.work_limit = UINT64_MAX;
+	struct ann_change *change;
+	fail_unless(prepare_insert(ops, backend, 100, next, 2, &change) ==
+		    ANN_OK);
+	fail_unless(ops->apply(change, &control) == ANN_OK);
+	size_t allocations = owner.calls - calls;
+	uint64_t cost = control.work_done;
+	ops->rollback(change);
+	ops->finish(change);
+	ok(allocations > 0 && cost > 1, "measure allocation and work costs");
+
+	uint64_t last = allocation ? allocations : cost - 1;
+	uint64_t point;
+	for (point = 1; point <= last; ++point) {
+		owner.fail_at = allocation ? owner.calls + point : 0;
+		control.work_done = 0;
+		control.work_limit = allocation ? UINT64_MAX : point;
+		enum ann_status rc = prepare_insert(ops, backend, 100,
+						    next, 2, &change);
+		if (rc == ANN_OK)
+			rc = ops->apply(change, &control);
+		owner.fail_at = 0;
+		uint64_t size;
+		struct ann_candidate found[2];
+		uint32_t count;
+		bool valid = rc == (allocation ? ANN_OUT_OF_MEMORY :
+				    ANN_WORK_LIMIT) &&
+			     ops->reclaimable(backend, &size) ==
+				(change == nullptr ? 1u : 0u) && size == 6 &&
+			     !ops->contains(backend, 100);
+		for (uint64_t label = 1; valid && label <= 6; ++label) {
+			if (label == 3)
+				continue;
+			float query[] = {(float)label, 0};
+			rc = search(ops, backend, query, found, &count);
+			valid = rc == ANN_OK && count == 2 &&
+				found[0].label == label &&
+				found[0].distance == 0;
+		}
+		if (valid && change == nullptr) {
+			valid = prepare_insert(ops, backend, 100, next, 2,
+					       &change) == ANN_OK;
+		}
+		if (valid) {
+			valid = ops->apply(change, nullptr) == ANN_OK &&
+				search(ops, backend, next, found, &count) ==
+				ANN_OK && count == 2 && found[0].label == 100 &&
+				found[0].distance == 0;
+		}
+		calls = owner.calls;
+		ops->rollback(change);
+		ops->rollback(change);
+		ops->finish(change);
+		if (!valid || calls != owner.calls || owner.bytes != bytes ||
+		    owner.blocks != blocks ||
+		    ops->reclaimable(backend, &size) != 1 || size != 6 ||
+		    ops->contains(backend, 100) || ops->contains(backend, 3))
+			break;
+	}
+	ok(point > last, "retry and rollback at every %s (last %llu of %llu)",
+	   allocation ? "allocation" : "work budget", (unsigned long long)point,
+	   (unsigned long long)last);
+	ops->destroy(backend);
+	ok(owner_is_empty(&owner), "release the graph");
+	check_plan();
+	footer();
+}
+
+/** Drop the caller's reference so only the change and graph own the vector. */
+static struct ann_change *
+apply_borrowed(struct ann_backend *backend, uint64_t label,
+	       struct borrowed_vector *owner, const unsigned char *packed,
+	       struct ann_search_control *control)
+{
+	struct ann_vector *vector = &owner->vector;
+	ann_vector_create(vector, packed, 2, release_borrowed);
+	struct ann_change *change;
+	fail_unless(ann_usearch_ops.prepare_shared(backend, label, vector,
+						   &change) == ANN_OK);
+	ann_vector_unref(vector);
+	fail_unless(ann_usearch_ops.apply(change, control) == ANN_OK);
+	return change;
+}
+
+static void
+test_reuse_borrowed_owner(void)
+{
+	header();
+	plan(8);
+	const struct ann_backend_ops *ops = &ann_usearch_ops;
+	struct owner graphs = {};
+	struct ann_memory graph_memory = owner_memory(&graphs);
+	struct borrowed_vector old_owner = {}, new_owner = {};
+	unsigned char a[] = {0, 0, 128, 63, 0, 0, 0, 64};
+	unsigned char b[] = {0, 0, 64, 64, 0, 0, 128, 64};
+	struct ann_config config = {2, ANN_L2, nullptr};
+	struct ann_backend *backend;
+	fail_unless(ops->create(&config, &graph_memory, &backend) == ANN_OK);
+	ops->finish(apply_borrowed(backend, 1, &old_owner, a, nullptr));
+	fail_unless(ops->reclaim(backend, 1) == ANN_OK);
+	struct late_stop stop = {};
+	struct ann_search_control control = {};
+	control.work_limit = UINT64_MAX;
+	control.should_stop = stop_at_poll;
+	control.ctx = &stop;
+	struct ann_change *change =
+		apply_borrowed(backend, 2, &new_owner, b, &control);
+	ok(old_owner.released == 0 && new_owner.released == 0,
+	   "replacing a borrowed vector pins both owners until resolution");
+	size_t calls = graphs.calls;
+	ops->rollback(change);
+	ops->finish(change);
+	ok(old_owner.released == 0 && new_owner.released == 1 &&
+	   graphs.calls == calls,
+	   "rollback releases the new owner and retains the old one");
+	stop.stop_at = stop.count;
+	stop.count = 0;
+	control.work_done = 0;
+	float replacement[] = {3, 4};
+	fail_unless(prepare_insert(ops, backend, 2, replacement, 2,
+				   &change) == ANN_OK);
+	is(ops->apply(change, &control), ANN_STOPPED,
+	   "cancel at the last poll of slot replacement");
+	ops->finish(change);
+	uint64_t size;
+	ok(old_owner.released == 0 && ops->reclaimable(backend, &size) == 1 &&
+	   size == 1 && !ops->contains(backend, 2),
+	   "cancelled publication preserves the old owner and the free slot");
+	change = apply_borrowed(backend, 2, &new_owner, b, nullptr);
+	ops->finish(change);
+	ok(old_owner.released == 1 && new_owner.released == 1,
+	   "committing replacement releases only the old owner");
+	fail_unless(ops->reclaim(backend, 2) == ANN_OK);
+	float vector[] = {5, 6};
+	fail_unless(prepare_insert(ops, backend, 3, vector, 2,
+				   &change) == ANN_OK);
+	fail_unless(ops->apply(change, nullptr) == ANN_OK);
+	is(new_owner.released, 1, "pending replacement retains its owner");
+	ops->destroy(backend);
+	ok(old_owner.released == 1 && new_owner.released == 2,
+	   "destroying the pending change releases the remaining owner");
+	ok(owner_is_empty(&graphs), "the graph releases all its storage");
+	check_plan();
+	footer();
+}
+
 int
 main(void)
 {
-	plan(25);
+	plan(29);
 	test_validation();
 	test_lookup_collisions();
 	test_destroy_pending();
 	test_label_rollback();
-	test_reserve_failure();
+	test_grow_with_reclaimed_slots();
 	test_lifecycle(ann_backend_find("flat"));
 	test_lifecycle(&ann_usearch_ops);
 	test_filtered_topk(ann_backend_find("flat"));
@@ -1161,5 +1428,9 @@ main(void)
 	test_shared_coordinates();
 	test_borrowed_coordinates(ANN_L2);
 	test_borrowed_coordinates(ANN_COSINE);
+	test_slot_reuse();
+	test_reuse_failures(true);
+	test_reuse_failures(false);
+	test_reuse_borrowed_owner();
 	return check_plan();
 }

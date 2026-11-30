@@ -98,8 +98,8 @@ using AnnGraph = usearch::transactional_ram_index<AnnUsearchValue, uint64_t,
 
 /** Current visibility of a slot; the immutable graph owns its coordinates. */
 struct ann_usearch_entry {
-	/** Storage-layer label. */
-	uint64_t label;
+	/** Next free slot after GC releases the label. */
+	uint32_t next_free;
 	/** True after GC releases the label while retaining navigation. */
 	bool reclaimed;
 };
@@ -126,7 +126,9 @@ struct ann_change {
 	uint32_t slot;
 	/** Whether rollback consumed the change. */
 	bool rolled_back;
-	/** Graph before an applied insertion. */
+	/** Whether preparation reserved a reclaimed slot. */
+	bool reused;
+	/** Graph before an applied insertion or replacement. */
 	std::optional<AnnGraph::snapshot_t> savepoint;
 };
 
@@ -144,7 +146,9 @@ struct ann_backend {
 	struct ann_usearch_entry *entries = nullptr;
 	/** Label-to-slot lookup. */
 	struct ann_usearch_lookup_entry *lookup = nullptr;
-	/** Released slots that a generation rebuild can recover. */
+	/** First GC-safe slot available for replacement. */
+	uint32_t free_head = AnnGraph::missing_k;
+	/** Number of reusable slots. */
 	uint32_t reclaim_count = 0;
 	/** Power-of-two lookup table size. */
 	size_t lookup_capacity = 0;
@@ -425,14 +429,17 @@ ann_usearch_reserve(struct ann_backend *backend, uint32_t capacity)
 		memory.free(memory.ctx, entries, size);
 		return ANN_OUT_OF_MEMORY;
 	}
-	if (backend->graph.size() != 0)
+	memset(lookup, 0, lookup_size);
+	if (backend->graph.size() != 0) {
 		memcpy(entries, backend->entries, backend->graph.size() *
 		       sizeof(*entries));
-	memset(lookup, 0, lookup_size);
-	for (uint32_t i = 0; i < backend->graph.size(); ++i) {
-		if (!entries[i].reclaimed)
+		for (size_t i = 0; i < backend->lookup_capacity; ++i) {
+			const auto &bucket = backend->lookup[i];
+			if (!bucket.occupied)
+				continue;
 			ann_usearch_lookup_insert(lookup, lookup_capacity,
-						  entries[i].label, i);
+						  bucket.label, bucket.slot);
+		}
 	}
 	ann_usearch_free_slots(backend);
 	backend->entries = entries;
@@ -462,9 +469,10 @@ ann_usearch_prepare_shared(struct ann_backend *backend, uint64_t label,
 	if (ann_vector_validate_le(vector->data, vector->dimension,
 				   backend->config.metric) != ANN_OK)
 		return ANN_INVALID;
-	if (backend->graph.size() == AnnGraph::missing_k)
-		return ANN_OUT_OF_MEMORY;
-	if (backend->graph.size() == backend->capacity) {
+	if (backend->free_head == AnnGraph::missing_k &&
+	    backend->graph.size() == backend->capacity) {
+		if (backend->capacity == AnnGraph::missing_k)
+			return ANN_OUT_OF_MEMORY;
 		uint32_t next = backend->capacity == 0 ? 4 :
 			backend->capacity > UINT32_MAX / 2 ?
 			UINT32_MAX : backend->capacity * 2;
@@ -479,6 +487,15 @@ ann_usearch_prepare_shared(struct ann_backend *backend, uint64_t label,
 	change->slot = backend->graph.size();
 	ann_vector_ref(vector);
 	change->vector = vector;
+	if (backend->free_head != AnnGraph::missing_k) {
+		change->reused = true;
+		change->slot = backend->free_head;
+		const auto &entry = backend->entries[change->slot];
+		assert(entry.reclaimed);
+		assert(backend->reclaim_count > 0);
+		backend->free_head = entry.next_free;
+		--backend->reclaim_count;
+	}
 	*out = change;
 	return ANN_OK;
 }
@@ -541,11 +558,23 @@ ann_usearch_apply(struct ann_change *change,
 	 * together without allocating or yielding.
 	 */
 	change->savepoint.emplace(std::move(savepoint));
-	*entry = {change->label, false};
+	*entry = {AnnGraph::missing_k, false};
 	ann_usearch_lookup_insert(backend->lookup, backend->lookup_capacity,
 				  change->label, change->slot);
 	++backend->live_count;
 	return ANN_OK;
+}
+
+/** Link a vacant routing slot without allocating during GC or rollback. */
+static void
+ann_usearch_release_slot(struct ann_backend *backend, uint32_t slot)
+{
+	auto &entry = backend->entries[slot];
+	assert(backend->reclaim_count < backend->capacity);
+	entry.reclaimed = true;
+	entry.next_free = backend->free_head;
+	backend->free_head = slot;
+	++backend->reclaim_count;
 }
 
 /** Restore the saved graph and metadata without allocations. */
@@ -562,6 +591,8 @@ ann_usearch_rollback(struct ann_change *change)
 		--backend->live_count;
 		backend->graph.restore(*change->savepoint);
 	}
+	if (change->reused)
+		ann_usearch_release_slot(backend, change->slot);
 }
 
 static void
@@ -570,6 +601,8 @@ ann_usearch_finish(struct ann_change *change)
 	if (change == nullptr)
 		return;
 	struct ann_backend *backend = change->backend;
+	if (change->reused && !change->savepoint && !change->rolled_back)
+		ann_usearch_release_slot(backend, change->slot);
 	ann_vector_unref(change->vector);
 	backend->pending.reset();
 }
@@ -589,9 +622,7 @@ ann_usearch_reclaim(struct ann_backend *backend, uint64_t label)
 	--backend->live_count;
 	/* Navigation remains valid until a successful slot replacement. */
 	ann_usearch_lookup_erase(backend, at);
-	backend->entries[slot].reclaimed = true;
-	assert(backend->reclaim_count < backend->capacity);
-	++backend->reclaim_count;
+	ann_usearch_release_slot(backend, slot);
 	return ANN_OK;
 }
 
