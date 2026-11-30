@@ -22,6 +22,34 @@ enum { EMBEDDING_MAX_DIMENSION = 4096 };
 int
 embedding_f32_from_double(double value, float *out);
 
+/** Return the IEEE 754 representation of a float32 coordinate. */
+static inline uint32_t
+embedding_f32_bits(float value)
+{
+	uint32_t bits;
+	memcpy(&bits, &value, sizeof(bits));
+	return bits;
+}
+
+/** Absolute-value bits in IEEE 754 ordering. */
+static inline uint32_t
+embedding_f32_magnitude(float value)
+{
+	return embedding_f32_bits(value) & UINT32_C(0x7fffffff);
+}
+
+/** Widen a float32 without flushing subnormal inputs to zero under DAZ. */
+static inline double
+embedding_f32_to_double(float value)
+{
+	uint32_t bits = embedding_f32_bits(value);
+	uint32_t magnitude = bits & UINT32_C(0x7fffffff);
+	if (magnitude == 0 || magnitude >= (1U << 23))
+		return value;
+	double absolute = (double)magnitude / 0x1p149;
+	return bits >> 31 ? -absolute : absolute;
+}
+
 /** Read an unaligned little-endian float32 coordinate. */
 static inline float
 embedding_f32le_load(const void *data, uint32_t index)

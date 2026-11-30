@@ -33,8 +33,7 @@ embedding_f32_from_double(double value, float *out)
 void
 embedding_f32le_store(void *data, uint32_t index, float value)
 {
-	uint32_t bits;
-	memcpy(&bits, &value, sizeof(bits));
+	uint32_t bits = embedding_f32_bits(value);
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 	bits = __builtin_bswap32(bits);
 #endif
@@ -97,13 +96,7 @@ double
 embedding_f32le_load_double(const void *data, uint32_t index)
 {
 	float value = embedding_f32le_load(data, index);
-	uint32_t bits;
-	memcpy(&bits, &value, sizeof(bits));
-	uint32_t magnitude = bits & UINT32_C(0x7fffffff);
-	if (magnitude >= (1U << 23))
-		return value;
-	double absolute = (double)magnitude / 0x1p149;
-	return bits >> 31 ? -absolute : absolute;
+	return embedding_f32_to_double(value);
 }
 
 int
