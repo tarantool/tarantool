@@ -237,6 +237,11 @@ merger_new(struct key_def *key_def, struct merge_source **sources,
 		.next = merger_next,
 	};
 
+	if (key_def->tuple_compare == NULL && key_def_has_embedding(key_def)) {
+		diag_set(IllegalParams, "Unsupported field type: embedding");
+		return NULL;
+	}
+
 	struct merger *merger = malloc(sizeof(struct merger));
 	if (merger == NULL) {
 		diag_set(OutOfMemory, sizeof(struct merger), "malloc",

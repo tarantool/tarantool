@@ -490,6 +490,11 @@ luaT_key_def_compare_keys(struct lua_State *L, int idx)
 	struct key_def *key_def = luaT_is_key_def(L, idx);
 	assert(key_def != NULL);
 
+	if (key_def->tuple_compare == NULL && key_def_has_embedding(key_def)) {
+		diag_set(IllegalParams, "Unsupported field type: embedding");
+		return luaT_error(L);
+	}
+
 	struct region *region = &fiber()->gc;
 	size_t region_svp = region_used(region);
 

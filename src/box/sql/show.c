@@ -272,6 +272,10 @@ sql_describe_field(struct sql_desc *desc, const struct field_def *field)
 	char *field_type = strtoupperdup(field_type_strs[field->type]);
 	sql_desc_append(desc, " %s", field_type);
 	free(field_type);
+	if (field->type == FIELD_TYPE_EMBEDDING) {
+		sql_desc_error(desc, "field", field->name,
+			       "SQL cannot declare an embedding field");
+	}
 
 	if (field->coll_id != 0) {
 		struct coll_id *coll_id = coll_by_id(field->coll_id);
