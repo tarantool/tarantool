@@ -75,6 +75,8 @@ enum vector_index_distance_type {
 	VECTOR_INDEX_DISTANCE_IP,
 };
 
+extern const char *const vector_distance_names[];
+
 /** Index options */
 struct index_opts {
 	/**

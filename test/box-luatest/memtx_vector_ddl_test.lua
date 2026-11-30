@@ -49,6 +49,7 @@ g.test_distance_and_catalog_options = function(cg)
                         2)
         options.distance = 'cosine'
         local cosine = s:create_index('cosine', options)
+        t.assert_equals(cosine:stat().config.distance, 'cosine')
         t.assert_equals(cosine:select({{1, 0}}, {
             iterator = 'neighbor', limit = 1,
         })[1][1], 1)
@@ -168,6 +169,7 @@ g.test_catalog_recovery = function(cg)
         local s = box.space.vector_ddl
         local opts = box.space._index:get{s.id, 1}[5]
         t.assert_equals(opts.distance, 'ip')
+        t.assert_equals(s.index.vec:stat().config.distance, opts.distance)
         t.assert_equals(opts.opts.m, 12)
         t.assert_equals(opts.opts.ef_construction, 48)
         t.assert_equals(opts.opts.ef_search, 24)

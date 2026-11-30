@@ -2389,6 +2389,11 @@ base_index_mt.compact = function(index)
     return internal.compact(index.space_id, index.id)
 end
 
+base_index_mt.rebuild = function(index)
+    check_index_arg(index, 'rebuild', 2)
+    return internal.vector_rebuild(index.space_id, index.id)
+end
+
 base_index_mt.drop = function(index)
     check_index_arg(index, 'drop', 2)
     return box.schema.index.drop(index.space_id, index.id)

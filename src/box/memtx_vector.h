@@ -59,6 +59,10 @@ void
 memtx_vector_index_replace_finish(struct index *index, struct rlist *results,
 				  bool rollback);
 
+/** Replace the graph and tuple-label generation after a successful replay. */
+int
+memtx_vector_index_rebuild(struct index *index);
+
 /** Select and prepare a bounded batch of neighbor tuples. */
 int
 memtx_vector_index_select(struct index *index, const char *key,

@@ -48,6 +48,33 @@ g.after_each(function(cg)
     end)
 end)
 
+g.test_pairs_rejected_and_primary_scan_available = function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local s = box.space.vector_read_contract
+        local idx = s.index.vec
+        local requests = idx:stat().search.requests
+        t.assert_error_covers({code = box.error.UNSUPPORTED},
+                              idx.tuple_pos, idx, s:get{1})
+        t.assert_error_covers({code = box.error.UNSUPPORTED},
+                              idx.pairs, idx)
+        t.assert_error_covers({code = box.error.UNSUPPORTED},
+                              idx.pairs, idx, {}, {iterator = 'ALL'})
+        t.assert_error_covers({code = box.error.UNSUPPORTED},
+                              idx.pairs, idx, {{1, 0}},
+                              {iterator = 'NEIGHBOR'})
+        local expected = {{1, embedding.new({1, 0})},
+                          {2, embedding.new({0, 1})}}
+        t.assert_equals(s:pairs():totable(), expected)
+        t.assert_equals(s.index.pk:pairs():totable(), expected)
+        t.assert_equals(idx:stat().search.requests, requests)
+        t.assert_equals(idx:select({{1, 0}},
+            {iterator = 'NEIGHBOR', limit = 1}), {{1, embedding.new({1, 0})}})
+        t.assert_equals(idx:search({0, 1}, {limit = 1}),
+                        {{2, embedding.new({0, 1})}})
+    end)
+end
+
 g.test_count_all_and_keyed_rejection = function(cg)
     cg.server:exec(function()
         local embedding = require('experimental.embedding')

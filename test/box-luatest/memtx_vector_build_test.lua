@@ -184,6 +184,7 @@ g.test_hash_primary = function(cg)
         s:truncate()
         _G.build()
         s:insert(row)
+        s.index.vec:rebuild()
         _G.check_graph()
     end)
 end
@@ -228,6 +229,9 @@ g.test_concurrent_dml = function(cg)
             _G.build()
         else
             t.assert(ok, err)
+            local stat = s.index.vec:stat()
+            t.assert_equals(stat.versions.retained, 0)
+            t.assert_equals(stat.slots.embeddings, s:count())
         end
         _G.check_graph()
         t.assert_equals(s.index.vec:select({{200, 0}}, {
@@ -308,6 +312,9 @@ g.test_writer_pending_at_publication = function(cg)
                     t.assert_equals(s.index.vec:select({row[2]}, {
                         iterator = 'neighbor', limit = 1,
                     }), {row})
+                    local stat = s.index.vec:stat()
+                    t.assert_equals(stat.versions.retained, 0)
+                    t.assert_equals(stat.slots.embeddings, s:count())
                     _G.check_graph()
                     s.index.vec:drop()
                 end

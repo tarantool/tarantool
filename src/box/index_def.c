@@ -74,7 +74,7 @@ struct index_opts_decoder {
 };
 
 /** Names in vector_index_distance_type order. */
-static const char *const vector_distances[] = {
+const char *const vector_distance_names[] = {
 	[VECTOR_INDEX_DISTANCE_L2] = "l2",
 	[VECTOR_INDEX_DISTANCE_COSINE] = "cosine",
 	[VECTOR_INDEX_DISTANCE_IP] = "ip",
@@ -95,17 +95,17 @@ index_opts_parse_distance(const char **data, void *raw, struct region *region)
 	}
 	uint32_t len;
 	const char *name = mp_decode_str(data, &len);
-	uint32_t metric = strnindex(vector_distances, name, len,
-				    lengthof(vector_distances));
+	uint32_t metric = strnindex(vector_distance_names, name, len,
+				    lengthof(vector_distance_names));
 	if (decoder->type == VECTOR) {
-		if (metric == lengthof(vector_distances)) {
+		if (metric == lengthof(vector_distance_names)) {
 			diag_set(IllegalParams, "distance must be one of "
 				 "'l2', 'cosine', or 'ip'");
 			return -1;
 		}
 		opts->vector_distance = metric;
 	} else if (decoder->type != RTREE &&
-		   metric != lengthof(vector_distances)) {
+		   metric != lengthof(vector_distance_names)) {
 		opts->has_vector_opts = true;
 	} else {
 		opts->distance = STRN2ENUM(rtree_index_distance_type,

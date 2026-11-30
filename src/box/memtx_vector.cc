@@ -15,6 +15,7 @@
 #include "error.h"
 #include "fiber.h"
 #include "index.h"
+#include "info/info.h"
 #include "lib/ann/ann_backend.h"
 #include "lib/ann/ann_hnsw.h"
 #include "lib/ann/ann_numeric.h"
@@ -32,33 +33,139 @@
 #include "tuple.h"
 #include "txn.h"
 
+/** Incremental VECTOR counters reset by box.stat.reset(). */
+struct memtx_vector_stat {
+	/** Completed maintenance passes. */
+	uint64_t rebuilds;
+	/** Failed maintenance passes. */
+	uint64_t rebuild_errors;
+	/** Cumulative local search requests. */
+	uint64_t search_requests;
+	/** Cumulative failed local search requests. */
+	uint64_t search_errors;
+	/** Cumulative request-deadline expirations. */
+	uint64_t search_timeouts;
+	/** Cumulative time in admitted local searches, including failures. */
+	uint64_t search_duration_ns;
+	/** Cumulative candidates scored by searches. */
+	uint64_t visited_candidates;
+	/** Cumulative budget units spent in searches. */
+	uint64_t search_work;
+	/** Cumulative adjacency lists expanded by searches. */
+	uint64_t expanded_nodes;
+	/** Cumulative reseedings after the search frontier emptied. */
+	uint64_t search_restarts;
+	/** Cumulative predicate rejections, including visibility. */
+	uint64_t filtered_candidates;
+};
+
 /** A memtx secondary index backed by one ANN graph. */
 struct memtx_vector_index {
 	/** Generic index interface. */
 	struct index base;
 	/** Number of scalar coordinates in each vector. */
 	unsigned dimension;
+	/** All generation allocators, including ones pinned by read views. */
+	struct rlist generations;
 	/** All backend allocations are charged to the memtx quota. */
-	struct ann_quota_memory memory_owner;
-	/** Tuple bindings and embedding groups. */
+	struct ann_quota_memory *memory_owner;
+	/** Private generation being built or reclaimed, if any. */
+	struct ann_quota_memory *transient_memory;
+	/** Tuple bindings and embedding groups independent of generations. */
 	struct ann_quota_memory common_memory;
-	/** Coordinates owned by the index. */
+	/** Coordinates shared by current and transient generations. */
 	struct ann_quota_memory vector_memory;
+	/** Unused quota reserved for the next maintenance pass. */
+	struct ann_quota_memory maintenance;
 	/** Group registry with reusable labels. */
 	struct ann_tuple_map groups;
-	/** Operations selected for the graph. */
+	/** Private graph receiving concurrent DML during rebuild. */
+	struct ann_backend *builder;
+	/** New groups admitted during this rebuild. */
+	uint32_t builder_inserts;
+	/** Bound on concurrent graph growth while migrating initial groups. */
+	uint32_t builder_insert_limit;
+	/** Peak embedding count required by retained tuple versions. */
+	uint64_t embedding_peak;
+	/** Background maintenance worker holding an index reference. */
+	struct fiber *gc_fiber;
+	/** Operations selected for both index generations. */
 	const struct ann_backend_ops *ops;
 	/** Current ANN graph generation. */
 	struct ann_backend *backend;
 	/** Stable labels and retained tuple addresses. */
 	struct ann_tuple_map tuples;
+	/** Process-local identifier of the active graph generation. */
+	uint64_t generation;
+	/** Cumulative search and maintenance counters. */
+	struct memtx_vector_stat stat;
+	/** Estimated peak temporary bytes allocated by this layer. */
+	uint64_t temporary_peak;
 };
+
+/** A generation allocator survives rebuild while a snapshot retains it. */
+struct vector_generation_memory {
+	/** Stable allocator context stored in graph and persistent pages. */
+	struct ann_quota_memory base;
+	/** Link in the owning index's generation list. */
+	struct rlist link;
+	/** Current or transient generation and read-view references. */
+	uint32_t refs;
+};
+
+static struct ann_quota_memory *
+vector_generation_new(struct memtx_vector_index *index, bool use_reserve)
+{
+	/*
+	 * Charge the allocator descriptor to its own generation. Bootstrap
+	 * the accounting on the stack until the descriptor is allocated.
+	 */
+	struct ann_quota_memory initial;
+	ann_quota_memory_create(&initial, index->maintenance.quota);
+	if (use_reserve) {
+		initial.reserved = index->maintenance.reserved;
+		initial.use_reserve = true;
+	}
+	struct ann_memory alloc = ann_quota_memory_bind(&initial);
+	auto *owner = (struct vector_generation_memory *)
+		alloc.alloc(alloc.ctx, sizeof(struct vector_generation_memory));
+	if (owner == NULL) {
+		diag_set(OutOfMemory, sizeof(*owner), "ann_quota_alloc",
+			 "VECTOR generation");
+		return NULL;
+	}
+	if (use_reserve)
+		index->maintenance.reserved = 0;
+	owner->base = initial;
+	owner->refs = 1;
+	rlist_add_tail_entry(&index->generations, owner, link);
+	return &owner->base;
+}
+
+/** Views keep allocator contexts alive after the generation is retired. */
+static void
+vector_generation_unref(struct ann_quota_memory *memory)
+{
+	auto *owner = (struct vector_generation_memory *)memory;
+	if (--owner->refs != 0)
+		return;
+	assert(memory->blocks == 1 && memory->bytes == sizeof(*owner));
+	assert(memory->reserved == 0 && !memory->use_reserve);
+	rlist_del_entry(owner, link);
+	/* The final free uses the accounting state after freeing owner. */
+	struct ann_quota_memory last = *memory;
+	struct ann_memory alloc = ann_quota_memory_bind(&last);
+	alloc.free(alloc.ctx, owner, sizeof(*owner));
+}
+
+/** TX-thread-local monotonic diagnostic generation counter. */
+static uint64_t vector_generation_next;
 
 /** One immutable embedding shared by versions of the same primary key. */
 struct vector_group {
 	/** Versions retaining this embedding, including rollback versions. */
 	struct rlist versions;
-	/** Coordinates shared with tuple versions. */
+	/** Coordinates shared with both graph generations. */
 	struct ann_vector *vector;
 	/** Recyclable storage label, independent of a graph slot. */
 	uint64_t label;
@@ -95,13 +202,16 @@ vector_group_get(struct memtx_vector_index *index, uint64_t label)
 	return (struct vector_group *)ann_tuple_map_get(&index->groups, label);
 }
 
-/** Keep a group live while any of its bindings are visible. */
+/** Visibility is shared while each generation keeps its own graph slots. */
 static void
 vector_group_set_live(struct memtx_vector_index *index,
 		      struct vector_group *group)
 {
 	index->ops->set_live(index->backend, group->label,
 				group->live_count != 0);
+	if (index->builder != NULL)
+		index->ops->set_live(index->builder, group->label,
+					group->live_count != 0);
 }
 
 /** A retired version cannot hide another version sharing its embedding. */
@@ -118,6 +228,72 @@ vector_binding_set_live(struct memtx_vector_index *index,
 		--binding->group->live_count;
 	if (binding->group->live_count == (live ? 1u : 0u))
 		vector_group_set_live(index, binding->group);
+}
+
+/** Background maintenance holds the index until private cleanup completes. */
+static int
+vector_auto_rebuild_f(va_list ap);
+
+/** Recheck after wakeup: DDL or slot reuse may have removed the work. */
+static bool
+vector_needs_rebuild(struct memtx_vector_index *index)
+{
+	if (index->transient_memory != NULL)
+		return false;
+	struct index_def *def = index->base.def;
+	struct space *space = space_by_id(def->space_id);
+	if (space == NULL || space_index(space, def->iid) != &index->base)
+		return false;
+	uint64_t size;
+	uint64_t garbage = index->ops->reclaimable(index->backend, &size);
+	return garbage >= 64 && garbage * 4 >= size;
+}
+
+/** Schedule without yielding in a statement rollback or story GC. */
+static void
+vector_schedule_rebuild(struct memtx_vector_index *index)
+{
+	if (!box_is_configured() || index->gc_fiber != NULL ||
+	    !vector_needs_rebuild(index))
+		return;
+	/* Scheduling is best-effort and can run while rolling back an error. */
+	struct diag saved;
+	diag_create(&saved);
+	diag_move(diag_get(), &saved);
+	struct fiber *worker =
+		fiber_new_system("vector.gc", vector_auto_rebuild_f);
+	diag_move(&saved, diag_get());
+	if (worker == NULL)
+		return;
+	index_ref(&index->base);
+	index->gc_fiber = worker;
+	fiber_set_ctx(worker, index);
+	fiber_wakeup(worker);
+}
+
+/** Keep maintenance headroom outside the quota available to user writes. */
+static bool
+vector_reserve_maintenance(struct memtx_vector_index *index)
+{
+	uint64_t size;
+	uint64_t reusable = index->ops->reclaimable(index->backend, &size);
+	uint64_t peak = MAX(index->embedding_peak,
+			    (uint64_t)index->groups.live_count + 1);
+	uint64_t limit = 2 * peak + 64;
+	if (reusable == 0 && size >= limit) {
+		vector_schedule_rebuild(index);
+		return false;
+	}
+	if (index->builder != NULL) {
+		reusable = index->ops->reclaimable(index->builder, &size);
+		return (reusable != 0 || size < limit) &&
+		       index->builder_inserts < index->builder_insert_limit;
+	}
+	size_t charged = index->memory_owner->charged;
+	if (charged > (QUOTA_MAX - 65536) / 4)
+		return false;
+	return ann_quota_memory_reserve(&index->maintenance,
+					charged * 4 + 65536);
 }
 
 /** Read context shared by the ANN candidate predicate. */
@@ -171,13 +347,17 @@ vector_index_filter(uint64_t label, const struct ann_vector *vector, void *ctx)
 	struct vector_index_filter_ctx *filter =
 		(struct vector_index_filter_ctx *)ctx;
 	struct tuple *tuple = vector_visible_tuple(filter, label);
-	if (tuple == NULL)
+	if (tuple == NULL) {
+		++filter->index->stat.filtered_candidates;
 		return false;
+	}
 	if (filter->fieldno == 0)
 		return true;
 	const char *field = tuple_field(tuple, filter->fieldno - 1);
-	if (field == NULL || mp_typeof(*field) != MP_UINT)
+	if (field == NULL || mp_typeof(*field) != MP_UINT) {
+		++filter->index->stat.filtered_candidates;
 		return false;
+	}
 	uint64_t value = mp_decode_uint(&field);
 	uint32_t lo = 0, hi = filter->value_count;
 	while (lo < hi) {
@@ -187,7 +367,11 @@ vector_index_filter(uint64_t label, const struct ann_vector *vector, void *ctx)
 		else
 			hi = mid;
 	}
-	return lo < filter->value_count && filter->values[lo] == value;
+	bool accepted = lo < filter->value_count &&
+			filter->values[lo] == value;
+	if (!accepted)
+		++filter->index->stat.filtered_candidates;
+	return accepted;
 }
 
 static int
@@ -417,6 +601,7 @@ memtx_vector_index_search(struct index *base, const char *key,
 	uint64_t started = vector_index_now_ns(NULL);
 	uint64_t deadline = started +
 			(uint64_t)(request->timeout * 1000000000.0);
+	++index->stat.search_requests;
 	struct region *region = &fiber()->gc;
 	RegionGuard region_guard(region);
 	size_t size;
@@ -427,8 +612,10 @@ memtx_vector_index_search(struct index *base, const char *key,
 	struct ann_search_control control = {};
 	struct ann_hnsw_search_opts algorithm = {};
 	struct ann_search_opts opts = {};
+	struct ann_search_stats search_stats = {};
 	uint32_t count = 0;
 	struct errinj *work_inj = NULL;
+	int rc = 0;
 	struct vector_index_filter_ctx filter_ctx = {};
 	filter_ctx.index = index;
 	filter_ctx.space = space_by_id(base->def->space_id);
@@ -440,13 +627,13 @@ memtx_vector_index_search(struct index *base, const char *key,
 		if (mp_typeof(*data) != MP_ARRAY) {
 			diag_set(IllegalParams, "VECTOR filter values must be "
 				 "an array");
-			return -1;
+			goto fail;
 		}
 		filter_ctx.value_count = mp_decode_array(&data);
 		if (filter_ctx.value_count > 65536) {
 			diag_set(IllegalParams, "VECTOR filter accepts at most "
 				 "65536 values");
-			return -1;
+			goto fail;
 		}
 		uint64_t *values = NULL;
 		if (filter_ctx.value_count != 0) {
@@ -456,25 +643,25 @@ memtx_vector_index_search(struct index *base, const char *key,
 			if (values == NULL) {
 				diag_set(OutOfMemory, size,
 					 "region_alloc_array", "filter values");
-				return -1;
+				goto fail;
 			}
 		}
 		for (uint32_t i = 0; i < filter_ctx.value_count; ++i) {
 			if ((i & 1023) == 0 &&
 			    vector_index_check_deadline(deadline) != 0)
-				return -1;
+				goto fail;
 			if (data >= request->filter_end ||
 			    mp_typeof(*data) != MP_UINT) {
 				diag_set(IllegalParams, "VECTOR filter values "
 					 "must be unsigned integers");
-				return -1;
+				goto fail;
 			}
 			values[i] = mp_decode_uint(&data);
 		}
 		if (data != request->filter_end) {
 			diag_set(IllegalParams, "Trailing data after VECTOR "
 				 "filter");
-			return -1;
+			goto fail;
 		}
 		if (filter_ctx.value_count > 1)
 			qsort(values, filter_ctx.value_count, sizeof(*values),
@@ -484,22 +671,25 @@ memtx_vector_index_search(struct index *base, const char *key,
 	query = region_alloc_array(region, float, index->dimension, &size);
 	if (query == NULL) {
 		diag_set(OutOfMemory, size, "region_alloc_array", "query");
-		return -1;
+		goto fail;
 	}
 	if (memtx_vector_decode_query(base->def, key, query) != 0)
-		return -1;
+		goto fail;
 	if (vector_index_check_deadline(deadline) != 0)
-		return -1;
+		goto fail;
 	if (box_check_slice() != 0)
-		return -1;
+		goto fail;
 	if (request->limit == 0 ||
-	    (request->filter != NULL && filter_ctx.value_count == 0))
-		return memtx_vector_validate_query(base->def, query);
+	    (request->filter != NULL && filter_ctx.value_count == 0)) {
+		if (memtx_vector_validate_query(base->def, query) != 0)
+			goto fail;
+		goto out;
+	}
 	candidates = region_alloc_array(region, struct ann_candidate,
 					request->limit, &size);
 	if (candidates == NULL) {
 		diag_set(OutOfMemory, size, "region_alloc_array", "candidates");
-		return -1;
+		goto fail;
 	}
 	filter.accept = vector_index_filter;
 	filter.ctx = &filter_ctx;
@@ -518,15 +708,19 @@ memtx_vector_index_search(struct index *base, const char *key,
 	opts.filter = &filter;
 	opts.control = &control;
 	opts.algorithm = &algorithm;
+	opts.stats = &search_stats;
 	status = index->ops->search(index->backend, query, &opts,
 					candidates, &count);
 	if (filter_ctx.status != ANN_OK)
 		status = filter_ctx.status;
+	index->stat.visited_candidates += search_stats.computed_distances;
+	index->stat.expanded_nodes += search_stats.expanded_nodes;
+	index->stat.search_restarts += search_stats.restarts;
 	if (status == ANN_INVALID &&
 	    memtx_vector_validate_query(base->def, query) != 0)
-		return -1;
+		goto fail;
 	if (vector_search_diag(status, &control, deadline) != 0)
-		return -1;
+		goto fail;
 	memtx_tx_track_full_scan(txn, filter_ctx.space, base);
 	for (uint32_t i = 0; i < count; ++i) {
 		struct tuple *tuple = vector_visible_tuple(
@@ -535,13 +729,25 @@ memtx_vector_index_search(struct index *base, const char *key,
 			assert(filter_ctx.status != ANN_OK);
 			vector_search_diag(filter_ctx.status, &control,
 					   deadline);
-			return -1;
+			goto fail;
 		}
 		port_c_add_tuple(port, tuple);
 		if (distances != NULL)
 			distances[i] = candidates[i].distance;
 	}
-	return 0;
+	goto out;
+fail:
+	rc = -1;
+	++index->stat.search_errors;
+	if (box_error_code(diag_last_error(diag_get())) == ER_TIMEOUT)
+		++index->stat.search_timeouts;
+out:
+	uint64_t temporary_bytes = region_used(region) - region_guard.used;
+	if (temporary_bytes > index->temporary_peak)
+		index->temporary_peak = temporary_bytes;
+	index->stat.search_work += control.work_done;
+	index->stat.search_duration_ns += vector_index_now_ns(NULL) - started;
+	return rc;
 }
 
 int
@@ -577,6 +783,176 @@ memtx_vector_index_select(struct index *index, const char *key,
 	port_destroy(&result);
 	index_unref(index);
 	return rc;
+}
+
+/** DROP can leave the maintenance fiber to free the whole index. */
+static void
+vector_maintenance_unref(struct memtx_vector_index *index)
+{
+	if (index->base.refs == 1) {
+		ann_quota_memory_start_gc(index->memory_owner);
+		ann_quota_memory_start_gc(&index->common_memory);
+		ann_quota_memory_start_gc(&index->vector_memory);
+	}
+	index_unref(&index->base);
+}
+
+/** Use the index definition for both the initial and replacement graphs. */
+static enum ann_status
+vector_backend_new(struct memtx_vector_index *index,
+		   struct ann_quota_memory *owner, struct ann_backend **backend)
+{
+	const struct index_opts *opts = &index->base.def->opts;
+	struct ann_memory memory = ann_quota_memory_bind(owner);
+	struct ann_config config = {};
+	config.dimension = opts->dimension;
+	switch (opts->vector_distance) {
+	case VECTOR_INDEX_DISTANCE_L2:
+		config.metric = ANN_L2;
+		break;
+	case VECTOR_INDEX_DISTANCE_COSINE:
+		config.metric = ANN_COSINE;
+		break;
+	case VECTOR_INDEX_DISTANCE_IP:
+		config.metric = ANN_IP;
+		break;
+	default:
+		unreachable();
+	}
+	struct ann_hnsw_config algorithm = {
+		opts->vector_m,
+		opts->vector_ef_construction,
+		opts->vector_ef_search,
+	};
+	config.algorithm = &algorithm;
+	return index->ops->create(&config, &memory, backend);
+}
+
+int
+memtx_vector_index_rebuild(struct index *base)
+{
+	struct memtx_vector_index *index = (struct memtx_vector_index *)base;
+	if (index->transient_memory != NULL) {
+		diag_set(ClientError, ER_MODIFY_INDEX, base->def->name,
+			 base->def->space_name,
+			 "VECTOR rebuild is in progress");
+		return -1;
+	}
+	if (!vector_reserve_maintenance(index)) {
+		++index->stat.rebuild_errors;
+		diag_set(OutOfMemory, 0, "vector index", "rebuild reserve");
+		return -1;
+	}
+	struct ann_quota_memory *owner = vector_generation_new(index, true);
+	if (owner == NULL) {
+		++index->stat.rebuild_errors;
+		return -1;
+	}
+	struct ann_backend *replacement = NULL;
+	struct ann_search_control control = vector_index_control();
+	struct index_weak_ref ref;
+	index_weak_ref_create(&ref, base);
+	uint32_t end = index->groups.count;
+	int64_t yield_deadline = clock_monotonic64() + 1000000;
+	int rc = -1;
+	index_ref(base);
+	index->transient_memory = owner;
+	index->builder_inserts = 0;
+	index->builder_insert_limit = MAX(64, index->groups.live_count / 4);
+	enum ann_status status = vector_backend_new(index, owner, &replacement);
+	if (status != ANN_OK)
+		goto fail_status;
+	index->builder = replacement;
+	owner->use_reserve = false;
+	for (uint32_t i = 0; i < end; ++i) {
+		if (fiber_check_slice() != 0)
+			goto out;
+		bool must_yield = clock_monotonic64() >= yield_deadline;
+		ERROR_INJECT(ERRINJ_VECTOR_REBUILD_DELAY, {
+			must_yield = true;
+		});
+		if (must_yield) {
+			ERROR_INJECT_YIELD(ERRINJ_VECTOR_REBUILD_DELAY);
+			fiber_sleep(0);
+			if (fiber_is_cancelled()) {
+				diag_set(FiberIsCancelled);
+				goto out;
+			}
+			if (!index_weak_ref_check(&ref)) {
+				diag_set(ClientError, ER_MODIFY_INDEX,
+					 base->def->name, base->def->space_name,
+					 "VECTOR replaced during rebuild");
+				goto out;
+			}
+			control = vector_index_control();
+			yield_deadline = clock_monotonic64() + 1000000;
+		}
+		struct vector_group *group = vector_group_get(index, i + 1);
+		if (group == NULL ||
+		    index->ops->contains(replacement, group->label))
+			continue;
+		struct ann_change *change = NULL;
+		owner->use_reserve = true;
+		status = index->ops->prepare_shared(
+			replacement, group->label, group->vector, &change);
+		if (status == ANN_OK) {
+			status = index->ops->apply(change, &control);
+			if (status != ANN_OK)
+				index->ops->rollback(change);
+			index->ops->finish(change);
+		}
+		owner->use_reserve = false;
+		if (status != ANN_OK)
+			goto fail_status;
+		index->ops->set_live(replacement, group->label,
+					group->live_count != 0);
+		if (owner->bytes > index->temporary_peak)
+			index->temporary_peak = owner->bytes;
+	}
+	ann_quota_memory_reserve(owner, 0);
+	SWAP(index->backend, replacement);
+	SWAP(index->memory_owner, owner);
+	index->generation = ++vector_generation_next;
+	index->transient_memory = owner;
+	rc = 0;
+	goto out;
+fail_status:
+	vector_index_diag(status, "rebuild");
+out:
+	index->builder = NULL;
+	owner->use_reserve = false;
+	ann_quota_memory_reserve(owner, 0);
+	ann_quota_memory_start_gc(owner);
+	ERROR_INJECT_YIELD(ERRINJ_VECTOR_REBUILD_GC_DELAY);
+	index->ops->destroy(replacement);
+	ann_quota_memory_stop_gc(owner);
+	index->transient_memory = NULL;
+	vector_generation_unref(owner);
+	if (rc == 0) {
+		++index->stat.rebuilds;
+		if (index_weak_ref_check(&ref))
+			vector_schedule_rebuild(index);
+	} else {
+		++index->stat.rebuild_errors;
+	}
+	vector_maintenance_unref(index);
+	return rc;
+}
+
+static int
+vector_auto_rebuild_f(va_list ap)
+{
+	(void)ap;
+	struct memtx_vector_index *index = (struct memtx_vector_index *)
+		fiber_get_ctx(fiber());
+	int rc = -1;
+	if (vector_needs_rebuild(index))
+		rc = memtx_vector_index_rebuild(&index->base);
+	index->gc_fiber = NULL;
+	if (rc == 0)
+		vector_schedule_rebuild(index);
+	vector_maintenance_unref(index);
+	return 0;
 }
 
 /** Navigation references may outlive the tuple binding released by MVCC. */
@@ -626,6 +1002,8 @@ vector_prepare_group(struct memtx_vector_index *index, struct tuple *tuple,
 		*out = prev->group;
 		return ANN_OK;
 	}
+	if (!vector_reserve_maintenance(index))
+		return ANN_OUT_OF_MEMORY;
 	enum ann_status status = ann_tuple_map_prepare(&index->groups);
 	if (status != ANN_OK)
 		return status;
@@ -655,8 +1033,8 @@ vector_prepare_group(struct memtx_vector_index *index, struct tuple *tuple,
 struct vector_replace_result {
 	/** Positional result returned to the transaction manager. */
 	struct memtx_index_replace_result base;
-	/** Graph change held until the statement commits or rolls back. */
-	struct ann_change *change;
+	/** Unresolved graph changes in the published and rebuilding graphs. */
+	struct ann_change *changes[2];
 	/** Binding for the tuple removed in this statement, if any. */
 	struct vector_binding *old;
 	/** Binding reactivated by a physical history rebind, if any. */
@@ -674,7 +1052,7 @@ static void
 vector_binding_remove(struct memtx_vector_index *index,
 		      struct vector_binding *binding, bool reclaim_graph);
 
-/** Stage a tuple change in the active graph. */
+/** Stage a tuple change in both active graph generations. */
 static int
 vector_replace(struct memtx_vector_index *index, struct tuple *old_tuple,
 	       struct tuple *new_tuple, struct tuple *source,
@@ -719,17 +1097,23 @@ vector_replace(struct memtx_vector_index *index, struct tuple *old_tuple,
 		if (new_group) {
 			struct ann_search_control control =
 				vector_index_control();
-			status = index->ops->prepare_shared(
-				index->backend, group->label,
-				group->vector, &result->change);
-			if (status == ANN_OK)
-				status = index->ops->apply(
-					result->change, &control);
-			if (status != ANN_OK)
-				goto fail;
+			struct ann_backend *backends[] = {
+				index->backend, index->builder,
+			};
+			for (int i = 0; i < 2 && backends[i] != NULL; ++i) {
+				status = index->ops->prepare_shared(
+					backends[i], group->label,
+					group->vector, &result->changes[i]);
+				if (status == ANN_OK)
+					status = index->ops->apply(
+						result->changes[i], &control);
+				if (status != ANN_OK)
+					goto fail;
+			}
 		}
 	}
 
+	/* Bindings publish only after every graph has accepted the write. */
 	result->old = old;
 	result->existing = existing;
 	result->added = binding;
@@ -765,8 +1149,10 @@ fail:
 	} else {
 		vector_index_diag(status, "replace");
 	}
-	index->ops->rollback(result->change);
-	index->ops->finish(result->change);
+	for (int i = 1; i >= 0; --i) {
+		index->ops->rollback(result->changes[i]);
+		index->ops->finish(result->changes[i]);
+	}
 	if (new_group) {
 		ann_tuple_map_release_label(&index->groups, group->label);
 		ann_vector_unref(group->vector);
@@ -782,9 +1168,12 @@ static void
 vector_replace_finish(struct memtx_vector_index *index,
 		      struct vector_replace_result *result, bool rollback)
 {
-	if (rollback)
-		index->ops->rollback(result->change);
-	index->ops->finish(result->change);
+	bool added_to_builder = result->changes[1] != NULL;
+	for (int i = 1; i >= 0; --i) {
+		if (rollback)
+			index->ops->rollback(result->changes[i]);
+		index->ops->finish(result->changes[i]);
+	}
 	if (rollback) {
 		if (result->added != NULL)
 			vector_binding_remove(index, result->added, false);
@@ -794,6 +1183,11 @@ vector_replace_finish(struct memtx_vector_index *index,
 		if (result->existing != NULL)
 			vector_binding_set_live(index, result->existing,
 						result->existing_live);
+	} else if (result->added != NULL) {
+		index->embedding_peak = MAX(index->embedding_peak,
+					    (uint64_t)index->groups.live_count);
+		if (added_to_builder)
+			++index->builder_inserts;
 	}
 }
 
@@ -883,13 +1277,131 @@ memtx_vector_index_size(struct index *base)
 	return memtx_vector_index_count(base, ITER_ALL, NULL, 0);
 }
 
-/** Return bytes allocated for the graph, coordinates and tuple bindings. */
+/** Return the index quota charge across retained generations. */
 static ssize_t
 memtx_vector_index_bsize(struct index *base)
 {
 	struct memtx_vector_index *index = (struct memtx_vector_index *)base;
-	return index->common_memory.bytes + index->vector_memory.bytes +
-		index->memory_owner.bytes;
+	return index->common_memory.bytes +
+		index->vector_memory.bytes + index->memory_owner->bytes +
+		(index->transient_memory == NULL ? 0 :
+		 index->transient_memory->bytes);
+}
+
+/** Reset cumulative work counters independently of the live graph state. */
+static void
+memtx_vector_index_reset_stat(struct index *base)
+{
+	struct memtx_vector_index *index = (struct memtx_vector_index *)base;
+	index->stat = {};
+}
+
+/** Report current index-owned bytes and cumulative search counters. */
+static void
+memtx_vector_index_stat(struct index *base, struct info_handler *handler)
+{
+	struct memtx_vector_index *index = (struct memtx_vector_index *)base;
+	struct space *space = space_by_id(base->def->space_id);
+	ssize_t current = index_size(space->index[0]);
+	/* Counting visible tuples can collect MVCC stories and bindings. */
+	struct ann_backend_stats stats;
+	index->ops->stat(index->backend, &stats);
+	uint64_t live = current > 0 ? (uint64_t)current : 0;
+	uint64_t retained = index->tuples.live_count > live ?
+		index->tuples.live_count - live : 0;
+	/* Each group borrows its coordinates from a memtx tuple. */
+	uint64_t borrowed_vectors = (uint64_t)index->groups.live_count *
+		index->dimension * sizeof(float);
+	uint64_t lookup_bytes = stats.lookup_bytes +
+		index->common_memory.bytes + index->vector_memory.bytes;
+	uint64_t graph_bytes = stats.graph_bytes +
+		index->memory_owner->bytes - stats.resident_bytes;
+	uint64_t current_bytes = index->memory_owner->bytes +
+		index->common_memory.bytes + index->vector_memory.bytes;
+	uint64_t transient = index->transient_memory == NULL ? 0 :
+		index->transient_memory->bytes;
+	uint64_t reserved = index->maintenance.reserved +
+		(index->transient_memory == NULL ? 0 :
+		 index->transient_memory->reserved);
+	info_begin(handler);
+	info_table_begin(handler, "config");
+	info_append_int(handler, "dimension", index->dimension);
+	info_append_str(handler, "distance",
+			vector_distance_names[base->def->opts.vector_distance]);
+	info_append_str(handler, "algorithm", "hnsw");
+	info_append_str(handler, "scalar", "float32");
+	info_append_str(handler, "numeric_contract", "f32_f64_v1");
+	info_append_int(handler, "ef_search", base->def->opts.vector_ef_search);
+	info_table_end(handler);
+	info_table_begin(handler, "limits");
+	info_append_int(handler, "dimension", MEMTX_VECTOR_MAX_DIMENSION);
+	info_append_int(handler, "limit", 1024);
+	info_append_int(handler, "ef_search", 8192);
+	info_append_int(handler, "filter_values", 65536);
+	info_append_double(handler, "timeout", 30);
+	info_append_double(handler, "default_timeout", 1);
+	info_append_int(handler, "work", 1ULL << 32);
+	info_table_end(handler);
+	info_table_begin(handler, "versions");
+	info_append_int(handler, "live", live);
+	info_append_int(handler, "retained", retained);
+	info_append_int(handler, "retired", stats.retired);
+	info_table_end(handler);
+	info_table_begin(handler, "slots");
+	info_append_int(handler, "capacity", stats.capacity);
+	info_append_int(handler, "reusable", stats.reclaimable);
+	info_append_int(handler, "embeddings", index->groups.live_count);
+	info_append_int(handler, "embedding_peak", index->embedding_peak);
+	uint64_t nodes;
+	index->ops->reclaimable(index->backend, &nodes);
+	info_append_int(handler, "nodes", nodes);
+	info_append_int(handler, "node_limit", 2 * index->embedding_peak + 64);
+	info_table_end(handler);
+	info_table_begin(handler, "memory");
+	info_append_int(handler, "graph", graph_bytes);
+	info_append_int(handler, "vectors", 0);
+	info_append_int(handler, "borrowed_vectors", borrowed_vectors);
+	info_append_int(handler, "lookup", lookup_bytes);
+	info_append_int(handler, "retained", 0);
+	info_append_int(handler, "temporary_peak", index->temporary_peak);
+	info_append_int(handler, "maintenance_reserved", reserved);
+	info_append_int(handler, "transient", transient);
+	info_append_int(handler, "total",
+			current_bytes + transient);
+	info_table_begin(handler, "generations");
+	info_append_int(handler, "current", current_bytes);
+	info_append_int(handler, "transient", transient);
+	info_table_end(handler);
+	info_table_end(handler);
+	info_table_begin(handler, "search");
+	info_append_int(handler, "requests", index->stat.search_requests);
+	info_append_int(handler, "errors", index->stat.search_errors);
+	info_append_int(handler, "timeouts", index->stat.search_timeouts);
+	info_append_int(handler, "duration_ns", index->stat.search_duration_ns);
+	info_append_int(handler, "visited_candidates",
+			index->stat.visited_candidates);
+	info_append_int(handler, "work", index->stat.search_work);
+	info_append_int(handler, "filtered_candidates",
+			index->stat.filtered_candidates);
+	info_table_end(handler);
+	info_table_begin(handler, "maintenance");
+	info_append_int(handler, "rebuilds", index->stat.rebuilds);
+	info_append_int(handler, "errors", index->stat.rebuild_errors);
+	info_append_bool(handler, "running", index->transient_memory != NULL);
+	info_append_int(handler, "admitted", index->builder_inserts);
+	info_append_int(handler, "admission_limit",
+			index->builder_insert_limit);
+	info_table_end(handler);
+	info_table_begin(handler, "hnsw");
+	info_append_int(handler, "layers", stats.graph_layers);
+	info_append_int(handler, "expanded_nodes", index->stat.expanded_nodes);
+	info_append_int(handler, "restarts", index->stat.search_restarts);
+	info_append_int(handler, "generation", index->generation);
+	info_append_int(handler, "m", base->def->opts.vector_m);
+	info_append_int(handler, "ef_construction",
+			base->def->opts.vector_ef_construction);
+	info_table_end(handler);
+	info_end(handler);
 }
 
 /**
@@ -912,11 +1424,16 @@ vector_binding_remove(struct memtx_vector_index *index,
 	tuple_unref(tuple);
 	if (!last)
 		return;
-	if (reclaim_graph)
+	if (reclaim_graph) {
 		index->ops->reclaim(index->backend, group->label);
+		if (index->builder != NULL)
+			index->ops->reclaim(index->builder, group->label);
+	}
 	ann_tuple_map_release_label(&index->groups, group->label);
 	ann_vector_unref(group->vector);
 	memory.free(memory.ctx, group, sizeof(*group));
+	if (reclaim_graph)
+		vector_schedule_rebuild(index);
 }
 
 void
@@ -941,6 +1458,8 @@ static void
 memtx_vector_index_destroy(struct index *base)
 {
 	struct memtx_vector_index *index = (struct memtx_vector_index *)base;
+	assert(index->transient_memory == NULL && index->gc_fiber == NULL);
+	ann_quota_memory_reserve(&index->maintenance, 0);
 	index->ops->destroy(index->backend);
 	for (uint32_t i = 0; i < index->tuples.count; ++i) {
 		struct tuple *tuple = (struct tuple *)ann_tuple_map_get(
@@ -963,7 +1482,8 @@ memtx_vector_index_destroy(struct index *base)
 	}
 	ann_tuple_map_destroy(&index->tuples);
 	ann_tuple_map_destroy(&index->groups);
-	assert(index->memory_owner.blocks == 0);
+	vector_generation_unref(index->memory_owner);
+	assert(rlist_empty(&index->generations));
 	assert(index->common_memory.blocks == 0);
 	assert(index->vector_memory.blocks == 0);
 	free(index);
@@ -1000,9 +1520,9 @@ static const struct index_vtab memtx_vector_index_vtab_base = {
 	/* .create_arrow_stream = */ generic_index_create_arrow_stream,
 	/* .create_read_view = */ generic_index_create_read_view,
 	/* .info = */ generic_index_info,
-	/* .stat = */ generic_index_stat,
+	/* .stat = */ memtx_vector_index_stat,
 	/* .compact = */ generic_index_compact,
-	/* .reset_stat = */ generic_index_reset_stat,
+	/* .reset_stat = */ memtx_vector_index_reset_stat,
 };
 
 static const struct memtx_index_vtab memtx_vector_index_vtab = {
@@ -1034,7 +1554,13 @@ memtx_vector_index_new(struct memtx_engine *memtx, struct index_def *def)
 	/* Default implementation for the HNSW algorithm. */
 	index->ops = ann_backend_find("usearch");
 	assert(index->ops != NULL);
-	ann_quota_memory_create(&index->memory_owner, &memtx->quota);
+	rlist_create(&index->generations);
+	ann_quota_memory_create(&index->maintenance, &memtx->quota);
+	index->memory_owner = vector_generation_new(index, false);
+	if (index->memory_owner == NULL) {
+		free(index);
+		return NULL;
+	}
 	index_create(&index->base, (struct engine *)memtx,
 		     &memtx_vector_index_vtab.base, def);
 
@@ -1043,35 +1569,14 @@ memtx_vector_index_new(struct memtx_engine *memtx, struct index_def *def)
 	struct ann_memory common = ann_quota_memory_bind(&index->common_memory);
 	ann_tuple_map_create(&index->tuples, &common, true);
 	ann_tuple_map_create(&index->groups, &common, false);
-	struct ann_memory memory = ann_quota_memory_bind(&index->memory_owner);
-	struct ann_config config = {};
-	config.dimension = def->opts.dimension;
-	switch (def->opts.vector_distance) {
-	case VECTOR_INDEX_DISTANCE_L2:
-		config.metric = ANN_L2;
-		break;
-	case VECTOR_INDEX_DISTANCE_COSINE:
-		config.metric = ANN_COSINE;
-		break;
-	case VECTOR_INDEX_DISTANCE_IP:
-		config.metric = ANN_IP;
-		break;
-	default:
-		unreachable();
-	}
-	struct ann_hnsw_config algorithm = {
-		def->opts.vector_m,
-		def->opts.vector_ef_construction,
-		def->opts.vector_ef_search,
-	};
-	config.algorithm = &algorithm;
-	enum ann_status status = index->ops->create(&config, &memory,
-						     &index->backend);
+	enum ann_status status = vector_backend_new(index, index->memory_owner,
+						    &index->backend);
 	if (vector_index_diag(status, "init") != 0) {
 		index_unref(&index->base);
 		return NULL;
 	}
 
 	index->dimension = def->opts.dimension;
+	index->generation = ++vector_generation_next;
 	return &index->base;
 }

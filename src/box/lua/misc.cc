@@ -39,6 +39,7 @@
 #include "box/authentication.h"
 #include "box/box.h"
 #include "box/errcode.h"
+#include "box/index.h"
 #include "box/lua/tuple.h"
 #include "box/memtx_tx.h"
 #include "box/memtx_vector.h"
@@ -438,6 +439,20 @@ lbox_vector_check_uint32(lua_State *L, int arg)
 	return (uint32_t)value;
 }
 
+/** Rebuild the graph outside a user transaction. */
+static int
+lbox_vector_rebuild(lua_State *L)
+{
+	if (lua_gettop(L) != 2)
+		return luaL_error(L, "Usage: box.internal.vector_rebuild("
+				  "space_id, index_id)");
+	uint32_t space_id = lbox_vector_check_uint32(L, 1);
+	uint32_t index_id = lbox_vector_check_uint32(L, 2);
+	if (box_index_rebuild(space_id, index_id) != 0)
+		return luaT_error(L);
+	return 0;
+}
+
 /** Search a VECTOR index and optionally return each tuple's distance. */
 static int
 lbox_vector_search(lua_State *L)
@@ -652,6 +667,7 @@ box_lua_misc_init(struct lua_State *L)
 		{"prepare_auth", lbox_prepare_auth},
 		{"select", lbox_select},
 		{"vector_search", lbox_vector_search},
+		{"vector_rebuild", lbox_vector_rebuild},
 		{"txn_set_isolation", lbox_txn_set_isolation},
 		{"generate_space_id", lbox_generate_space_id},
 		{"generate_func_id", lbox_generate_func_id},
