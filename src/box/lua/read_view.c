@@ -33,6 +33,7 @@
 #include "box/lua/misc.h"
 #include "box/lua/tuple.h"
 #include "box/lua/tuple_format.h"
+#include "box/lua/vector.h"
 #include "lua/utils.h"
 
 /** Whether to use FFI for read view methods. */
@@ -57,7 +58,7 @@ lbox_check_read_view_handle(struct lua_State *L, int idx)
 static __thread uint32_t CTID_STRUCT_SPACE_READ_VIEW_HANDLE;
 
 /** Get a space read view handle from Lua stack. */
-static inline struct space_read_view_handle *
+struct space_read_view_handle *
 lbox_check_space_read_view_handle(struct lua_State *L, int idx)
 {
 	assert(CTID_STRUCT_SPACE_READ_VIEW_HANDLE != 0);
@@ -580,6 +581,7 @@ box_lua_read_view_init(struct lua_State *L)
 		{"index_get", lbox_index_read_view_get},
 		{"index_count", lbox_index_read_view_count},
 		{"index_select", lbox_index_read_view_select},
+		{"index_search", lbox_vector_read_view_search},
 		{"index_iterator", lbox_index_read_view_iterator},
 		{ NULL, NULL}
 	};
