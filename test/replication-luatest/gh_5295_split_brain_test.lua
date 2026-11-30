@@ -161,10 +161,6 @@ g.test_bad_confirm_old_term = function(cg)
     reconnect_and_check_split_brain(cg)
 end
 
-g.before_test('test_good_confirm_old_term', function(cg)
-    cg.main:update_box_cfg{replication_synchro_timeout = 1000}
-end)
-
 -- Obsolete sync transaction confirmation might be fine when it doesn't
 -- contradict local history.
 g.test_good_confirm_old_term = function(cg)
@@ -191,10 +187,6 @@ g.test_good_confirm_old_term = function(cg)
     reconnect_and_check_no_split_brain(cg)
 end
 
-g.after_test('test_good_confirm_old_term', function(cg)
-    cg.main:update_box_cfg{replication_synchro_timeout = 0.01}
-end)
-
 -- A conflicting sync transaction rollback from an obsolete term means a
 -- split-brain.
 g.test_bad_rollback_old_term = function(cg)
@@ -203,7 +195,12 @@ g.test_bad_rollback_old_term = function(cg)
     -- into new leader's PROMOTE, but the old leader writes a ROLLBACK for it.
     cg.main:exec(function()
         local lsn = box.info.lsn
-        box.cfg{replication_synchro_quorum = 31}
+        -- The quorum is unreachable and the timeout is short, so the
+        -- transaction is rolled back right after it is written.
+        box.cfg{
+            replication_synchro_quorum = 31,
+            replication_synchro_timeout = 0.01,
+        }
         box.error.injection.set('ERRINJ_WAL_DELAY_COUNTDOWN', 1)
         require('fiber').new(function() box.space.sync:replace{1} end)
         t.helpers.retrying({}, function()
@@ -218,7 +215,10 @@ g.test_bad_rollback_old_term = function(cg)
         t.helpers.retrying({}, function()
             t.assert_equals(box.info.lsn, lsn + 1)
         end)
-        box.cfg{replication_synchro_quorum = 1}
+        box.cfg{
+            replication_synchro_quorum = 1,
+            replication_synchro_timeout = 1000,
+        }
     end)
     reconnect_and_check_split_brain(cg)
 end
@@ -229,9 +229,17 @@ g.test_good_rollback_old_term = function(cg)
     partition_replica(cg)
     cg.split_replica:exec(write_promote)
     cg.main:exec(function()
-        box.cfg{replication_synchro_quorum = 31}
+        -- The quorum is unreachable and the timeout is short, so the
+        -- transaction is rolled back right after it is written.
+        box.cfg{
+            replication_synchro_quorum = 31,
+            replication_synchro_timeout = 0.01,
+        }
         pcall(box.space.sync.replace, box.space.sync, {1})
-        box.cfg{replication_synchro_quorum = 1}
+        box.cfg{
+            replication_synchro_quorum = 1,
+            replication_synchro_timeout = 1000,
+        }
     end)
     reconnect_and_check_no_split_brain(cg)
 end
