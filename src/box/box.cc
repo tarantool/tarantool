@@ -2832,10 +2832,25 @@ box_apply_replication_anon(bool new_anon)
 }
 
 void
-box_set_replication_anon(void)
+box_set_replication_group(void)
 {
+	if (!is_box_configured)
+		return;
 	bool anon = box_check_replication_anon();
-	box_apply_replication_anon(anon);
+	struct uri_set uri_set;
+	if (box_check_replication(&uri_set) != 0)
+		diag_raise();
+	auto uri_set_guard = make_scoped_guard([&] {
+		uri_set_destroy(&uri_set);
+	});
+	if (anon != cfg_replication_anon)
+		/*
+		 * Registration calls box_sync_replication(), which reads the
+		 * new replication value from the config table.
+		 */
+		box_apply_replication_anon(anon);
+	else
+		box_apply_replication(&uri_set);
 }
 
 int
