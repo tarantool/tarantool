@@ -856,6 +856,7 @@ add_dependencies(build_bundled_libs cdt)
 # Third-Party misc
 #
 
+include(BuildUSearch)
 include(BuildMisc)
 libmisc_build()
 add_dependencies(build_bundled_libs misc)
