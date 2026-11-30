@@ -46,6 +46,7 @@ enum index_type {
 	TREE,     /* TREE Index */
 	BITSET,   /* BITSET Index */
 	RTREE,    /* R-Tree Index */
+	VECTOR,   /* Vector Index */
 	index_type_MAX,
 };
 
@@ -67,6 +68,13 @@ enum rtree_index_distance_type {
 };
 extern const char *rtree_index_distance_type_strs[];
 
+/** VECTOR distance functions; independent of RTREE distance. */
+enum vector_index_distance_type {
+	VECTOR_INDEX_DISTANCE_L2,
+	VECTOR_INDEX_DISTANCE_COSINE,
+	VECTOR_INDEX_DISTANCE_IP,
+};
+
 /** Index options */
 struct index_opts {
 	/**
@@ -82,6 +90,16 @@ struct index_opts {
 	 * RTREE distance type.
 	 */
 	enum rtree_index_distance_type distance;
+	/** VECTOR distance function. */
+	enum vector_index_distance_type vector_distance;
+	/** Whether any options specific to VECTOR were supplied. */
+	bool has_vector_opts;
+	/** HNSW maximum graph connectivity. */
+	uint32_t vector_m;
+	/** HNSW construction search width. */
+	uint32_t vector_ef_construction;
+	/** Default HNSW query search width. */
+	uint32_t vector_ef_search;
 	/**
 	 * Vinyl index options.
 	 */
@@ -129,7 +147,11 @@ struct index_opts {
 };
 
 extern const struct index_opts index_opts_default;
-extern const struct opt_def index_opts_reg[];
+
+/** Decode catalog options and supply defaults for omitted settings. */
+int
+index_opts_decode(struct index_opts *opts, const char **data,
+		  enum index_type type, struct region *region);
 
 /**
  * Create index options using default values
@@ -332,7 +354,7 @@ struct key_def **
 index_def_to_key_def(struct rlist *index_defs, int *size);
 
 /**
- * Check whether index definitions def1 and def2 are equals.
+ * Compare definitions of indexes that support alter.
  *
  * @param def1 index definition 1.
  * @param def2 index definition 2.

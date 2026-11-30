@@ -332,7 +332,8 @@ func_index_check_func(struct func *func) {
  * - fieldno of each part in the parts array is within limits
  */
 static struct index_def *
-index_def_new_from_tuple(struct tuple *tuple, struct space *space)
+index_def_new_from_tuple(struct tuple *tuple, struct space *space,
+			 const struct index *old_index)
 {
 	if (index_def_check_tuple(tuple) != 0)
 		return NULL;
@@ -348,6 +349,11 @@ index_def_new_from_tuple(struct tuple *tuple, struct space *space)
 	if (out == NULL)
 		return NULL;
 	enum index_type type = STR2ENUM(index_type, out);
+	if (old_index != NULL &&
+	    (old_index->def->type == VECTOR || type == VECTOR)) {
+		diag_set(ClientError, ER_UNSUPPORTED, "VECTOR index", "alter");
+		return NULL;
+	}
 	uint32_t name_len;
 	const char *name = tuple_field_str(tuple, BOX_INDEX_FIELD_NAME,
 					   &name_len);
@@ -357,10 +363,9 @@ index_def_new_from_tuple(struct tuple *tuple, struct space *space)
 				 BOX_INDEX_FIELD_OPTS, MP_MAP);
 	if (opts_field == NULL)
 		return NULL;
-	index_opts_create(&opts);
 	struct region *gc = &fiber()->gc;
 	RegionGuard region_guard(gc);
-	if (opts_decode(&opts, index_opts_reg, &opts_field, gc) != 0) {
+	if (index_opts_decode(&opts, &opts_field, type, gc) != 0) {
 		diag_set(ClientError, ER_WRONG_INDEX_OPTIONS,
 			 diag_last_error(diag_get())->errmsg);
 		return NULL;
@@ -2715,7 +2720,7 @@ on_replace_dd_index(struct trigger * /* trigger */, void *event)
 		if (alter_space_move_indexes(alter, 0, iid))
 			return -1;
 		struct index_def *def =
-			index_def_new_from_tuple(new_tuple, old_space);
+			index_def_new_from_tuple(new_tuple, old_space, NULL);
 		if (def == NULL)
 			return -1;
 		index_def_update_optionality(def, alter->new_min_field_count);
@@ -2728,8 +2733,9 @@ on_replace_dd_index(struct trigger * /* trigger */, void *event)
 	}
 	/* Case 3 and 4: check if we need to rebuild index data. */
 	if (old_index != NULL && new_tuple != NULL) {
-		struct index_def *index_def;
-		index_def = index_def_new_from_tuple(new_tuple, old_space);
+		struct index_def *index_def =
+			index_def_new_from_tuple(new_tuple, old_space,
+						 old_index);
 		if (index_def == NULL)
 			return -1;
 		auto index_def_guard =

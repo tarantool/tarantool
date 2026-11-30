@@ -1168,8 +1168,7 @@ local function is_multikey_index(parts)
 end
 
 --
--- check_param_table() template for alter index,
--- includes all index options.
+-- check_param_table() template for alter index.
 --
 local alter_index_template = {
     id = 'number',
@@ -1183,11 +1182,12 @@ for k, v in pairs(index_options) do
 end
 
 --
--- check_param_table() template for create_index(), includes
--- all index options and if_not_exists specifier
+-- check_param_table() template for create_index().
 --
 local create_index_template = table.deepcopy(alter_index_template)
 create_index_template.if_not_exists = "boolean"
+create_index_template.algorithm = 'string'
+create_index_template.opts = 'table'
 
 -- Find a function id by given function name
 local function func_id_by_name(func_name, level)
@@ -1269,11 +1269,14 @@ box.schema.index.create = atomic_wrapper(function(space_id, name, options)
     options = update_param_table(options, options_defaults)
     local type_dependent_defaults = {
         rtree = {parts = { 2, 'array' }, unique = false},
+        vector = {parts = { 2, 'embedding' }, unique = false},
         bitset = {parts = { 2, 'unsigned' }, unique = false},
         other = {parts = { 1, 'unsigned' }, unique = true},
     }
-    options_defaults = type_dependent_defaults[options.type]
-            or type_dependent_defaults.other
+    local is_vector = options.type:lower() == 'vector'
+    options_defaults = type_dependent_defaults[is_vector and 'vector' or
+                                              options.type] or
+                       type_dependent_defaults.other
     if not options.parts then
         local fieldno = options_defaults.parts[1]
         if #format >= fieldno then
@@ -1332,6 +1335,8 @@ box.schema.index.create = atomic_wrapper(function(space_id, name, options)
             dimension = options.dimension,
             unique = options.unique,
             distance = options.distance,
+            algorithm = options.algorithm,
+            opts = options.opts,
             page_size = options.page_size,
             range_size = options.range_size,
             run_count_per_level = options.run_count_per_level,
@@ -1342,6 +1347,9 @@ box.schema.index.create = atomic_wrapper(function(space_id, name, options)
             covers = options.covers,
             aggregates = options.aggregates,
     }
+    if is_vector and options.opts ~= nil and next(options.opts) == nil then
+        index_opts.opts = utils.setmap({})
+    end
     local field_type_aliases = {
         num = 'unsigned'; -- Deprecated since 1.7.2
         uint = 'unsigned';

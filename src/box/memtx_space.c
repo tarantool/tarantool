@@ -41,6 +41,7 @@
 #include "memtx_tree.h"
 #include "memtx_rtree.h"
 #include "memtx_bitset.h"
+#include "memtx_vector.h"
 #include "memtx_engine.h"
 #include "column_mask.h"
 #include "sequence.h"
@@ -881,6 +882,7 @@ static int
 memtx_space_check_index_def(struct space *space, struct index_def *index_def)
 {
 	struct key_def *key_def = index_def->key_def;
+	const struct index_opts *opts = &index_def->opts;
 
 	if (key_def->is_nullable) {
 		if (index_def->iid == 0) {
@@ -918,6 +920,63 @@ memtx_space_check_index_def(struct space *space, struct index_def *index_def)
 		break;
 	case TREE:
 		/* TREE index has no limitations. */
+		break;
+	case VECTOR:
+		if (index_def->iid == 0) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "VECTOR must be a secondary index");
+			return -1;
+		}
+		if (opts->vector_m < 4 || opts->vector_m > 64 ||
+		    opts->vector_ef_construction < opts->vector_m ||
+		    opts->vector_ef_construction > 8192 ||
+		    opts->vector_ef_search < 1 ||
+		    opts->vector_ef_search > 8192) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "HNSW options are outside server bounds");
+			return -1;
+		}
+		if (key_def->part_count != 1) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "Vector index key can not be multipart");
+			return -1;
+		}
+		if (opts->is_unique) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "Vector index can not be unique");
+			return -1;
+		}
+		if (key_def->parts[0].type != FIELD_TYPE_EMBEDDING) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "Vector index field type must be EMBEDDING");
+			return -1;
+		}
+		if (key_def->is_multikey) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "Vector index cannot be multikey");
+			return -1;
+		}
+		if (key_def->for_func_index) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "Vector index can not use a function");
+			return -1;
+		}
+		if (opts->dimension < 1 ||
+		    opts->dimension > MEMTX_VECTOR_MAX_DIMENSION) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 tt_sprintf("Vector index dimension must be "
+					    "between 1 and %d",
+					    MEMTX_VECTOR_MAX_DIMENSION));
+			return -1;
+		}
 		break;
 	case RTREE:
 		if (key_def->part_count != 1) {
@@ -1007,7 +1066,8 @@ memtx_space_check_index_def(struct space *space, struct index_def *index_def)
 	}
 
 	/* Only HASH and TREE indexes check parts there. */
-	if (index_def_check_field_types(index_def, space_name(space)) != 0)
+	if (index_def->type != VECTOR &&
+	    index_def_check_field_types(index_def, space_name(space)) != 0)
 		return -1;
 	if (index_def->opts.covered_field_count != 0) {
 		diag_set(ClientError, ER_UNSUPPORTED, "memtx",
@@ -1064,6 +1124,9 @@ memtx_space_create_index(struct space *space, struct index_def *index_def)
 		return memtx_tree_index_new(memtx, index_def);
 	case RTREE:
 		return memtx_rtree_index_new(memtx, index_def);
+	case VECTOR:
+		diag_set(UnsupportedIndexFeature, index_def, "index creation");
+		return NULL;
 	case BITSET:
 		return memtx_bitset_index_new(memtx, index_def);
 	default:

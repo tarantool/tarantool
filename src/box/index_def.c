@@ -36,7 +36,7 @@
 #include "fiber.h"
 #include "tt_static.h"
 
-const char *index_type_strs[] = { "HASH", "TREE", "BITSET", "RTREE" };
+const char *index_type_strs[] = { "HASH", "TREE", "BITSET", "RTREE", "VECTOR" };
 
 const char *rtree_index_distance_type_strs[] = { "EUCLID", "MANHATTAN" };
 
@@ -44,6 +44,11 @@ const struct index_opts index_opts_default = {
 	/* .unique              = */ true,
 	/* .dimension           = */ 2,
 	/* .distance            = */ RTREE_INDEX_DISTANCE_TYPE_EUCLID,
+	/* .vector_distance     = */ VECTOR_INDEX_DISTANCE_COSINE,
+	/* .has_vector_opts     = */ false,
+	/* .vector_m            = */ 16,
+	/* .vector_ef_construction = */ 200,
+	/* .vector_ef_search    = */ 64,
 	/* .range_size          = */ 0,
 	/* .page_size           = */ 8192,
 	/* .run_count_per_level = */ 2,
@@ -56,6 +61,127 @@ const struct index_opts index_opts_default = {
 	/* .covered_field_count = */ 0,
 	/* .aggregates          = */ NULL,
 };
+
+/**
+ * The common option registry writes into the first member. The distance
+ * decoder also needs the index type, since RTREE and VECTOR share the key.
+ */
+struct index_opts_decoder {
+	/** Options being decoded. */
+	struct index_opts opts;
+	/** Index family from the catalog tuple. */
+	enum index_type type;
+};
+
+/** Names in vector_index_distance_type order. */
+static const char *const vector_distances[] = {
+	[VECTOR_INDEX_DISTANCE_L2] = "l2",
+	[VECTOR_INDEX_DISTANCE_COSINE] = "cosine",
+	[VECTOR_INDEX_DISTANCE_IP] = "ip",
+};
+
+/** Select the distance vocabulary of the index being defined. */
+static int
+index_opts_parse_distance(const char **data, void *raw, struct region *region)
+{
+	(void)region;
+	struct index_opts_decoder *decoder = raw;
+	struct index_opts *opts = &decoder->opts;
+	if (mp_typeof(**data) != MP_STR) {
+		diag_set(IllegalParams, decoder->type == VECTOR ?
+			 "'distance' must be a string" :
+			 "'distance' must be enum");
+		return -1;
+	}
+	uint32_t len;
+	const char *name = mp_decode_str(data, &len);
+	uint32_t metric = strnindex(vector_distances, name, len,
+				    lengthof(vector_distances));
+	if (decoder->type == VECTOR) {
+		if (metric == lengthof(vector_distances)) {
+			diag_set(IllegalParams, "distance must be one of "
+				 "'l2', 'cosine', or 'ip'");
+			return -1;
+		}
+		opts->vector_distance = metric;
+	} else if (decoder->type != RTREE &&
+		   metric != lengthof(vector_distances)) {
+		opts->has_vector_opts = true;
+	} else {
+		opts->distance = STRN2ENUM(rtree_index_distance_type,
+					   name, len);
+	}
+	return 0;
+}
+
+/** Record an explicit algorithm even when it matches the default. */
+static int
+index_opts_parse_algorithm(const char **data, void *raw, struct region *region)
+{
+	(void)region;
+	struct index_opts *opts = raw;
+	if (mp_typeof(**data) != MP_STR) {
+		diag_set(IllegalParams, "'algorithm' must be a string");
+		return -1;
+	}
+	uint32_t len;
+	const char *value = mp_decode_str(data, &len);
+	if (len != 4 || strncasecmp(value, "hnsw", len) != 0) {
+		diag_set(IllegalParams, "unknown VECTOR algorithm");
+		return -1;
+	}
+	opts->has_vector_opts = true;
+	return 0;
+}
+
+/** Decode bounded HNSW build and default search options. */
+static int
+index_opts_parse_vector_opts(const char **data, void *raw_opts,
+			     struct region *region)
+{
+	(void)region;
+	if (mp_typeof(**data) != MP_MAP) {
+		diag_set(IllegalParams, "'opts' must be a map");
+		return -1;
+	}
+	struct index_opts *opts = (struct index_opts *)raw_opts;
+	opts->has_vector_opts = true;
+	static const char *const names[] = {
+		"m", "ef_construction", "ef_search",
+	};
+	uint32_t *fields[] = {&opts->vector_m, &opts->vector_ef_construction,
+			      &opts->vector_ef_search};
+	static_assert(lengthof(names) == lengthof(fields), "HNSW options");
+	uint32_t count = mp_decode_map(data);
+	unsigned seen = 0;
+	for (uint32_t i = 0; i < count; ++i) {
+		if (mp_typeof(**data) != MP_STR) {
+			diag_set(IllegalParams,
+				 "HNSW option name must be a string");
+			return -1;
+		}
+		uint32_t len;
+		const char *name = mp_decode_str(data, &len);
+		unsigned field = strnindex(names, name, len, lengthof(names));
+		if (field == lengthof(names)) {
+			diag_set(IllegalParams, "unknown HNSW option");
+			return -1;
+		}
+		if ((seen & (1U << field)) != 0 ||
+		    mp_typeof(**data) != MP_UINT) {
+			diag_set(IllegalParams, "invalid HNSW option value");
+			return -1;
+		}
+		seen |= 1U << field;
+		uint64_t value = mp_decode_uint(data);
+		if (value > UINT32_MAX) {
+			diag_set(IllegalParams, "HNSW option is too large");
+			return -1;
+		}
+		*fields[field] = value;
+	}
+	return 0;
+}
 
 /**
  * Parse index hint option from msgpack.
@@ -145,11 +271,12 @@ index_opts_parse_aggregates(const char **data, void *opts,
 	return 0;
 }
 
-const struct opt_def index_opts_reg[] = {
+static const struct opt_def index_opts_reg[] = {
 	OPT_DEF("unique", OPT_BOOL, struct index_opts, is_unique),
 	OPT_DEF("dimension", OPT_INT64, struct index_opts, dimension),
-	OPT_DEF_ENUM("distance", rtree_index_distance_type, struct index_opts,
-		     distance, NULL),
+	OPT_DEF_CUSTOM("distance", index_opts_parse_distance),
+	OPT_DEF_CUSTOM("algorithm", index_opts_parse_algorithm),
+	OPT_DEF_CUSTOM("opts", index_opts_parse_vector_opts),
 	OPT_DEF("range_size", OPT_INT64, struct index_opts, range_size),
 	OPT_DEF("page_size", OPT_INT64, struct index_opts, page_size),
 	OPT_DEF("run_count_per_level", OPT_INT64, struct index_opts, run_count_per_level),
@@ -163,6 +290,18 @@ const struct opt_def index_opts_reg[] = {
 	OPT_DEF_CUSTOM("aggregates", index_opts_parse_aggregates),
 	OPT_END,
 };
+
+int
+index_opts_decode(struct index_opts *opts, const char **data,
+		  enum index_type type, struct region *region)
+{
+	struct index_opts_decoder decoder = {.opts = index_opts_default,
+					     .type = type};
+	if (opts_decode(&decoder, index_opts_reg, data, region) != 0)
+		return -1;
+	*opts = decoder.opts;
+	return 0;
+}
 
 /**
  * Normalize index options:
@@ -292,6 +431,7 @@ bool
 index_def_is_equal(const struct index_def *def1, const struct index_def *def2)
 {
 	assert(def1->space_id == def2->space_id);
+	assert(def1->type != VECTOR && def2->type != VECTOR);
 	if (def1->iid != def2->iid)
 		return false;
 	if (strcmp(def1->name, def2->name) != 0)
@@ -326,6 +466,19 @@ index_def_to_key_def(struct rlist *index_defs, int *size)
 int
 index_def_check(struct index_def *index_def, const char *space_name)
 {
+	const struct index_opts *opts = &index_def->opts;
+	if (index_def->type == VECTOR &&
+	    strcmp(index_def->engine_name, "memtx") != 0) {
+		diag_set(ClientError, ER_INDEX_TYPE, index_def->name,
+			 space_name);
+		return -1;
+	}
+	if (index_def->type != VECTOR && opts->has_vector_opts) {
+		diag_set(ClientError, ER_MODIFY_INDEX, index_def->name,
+			 space_name,
+			 "VECTOR options require a VECTOR index");
+		return -1;
+	}
 	if (index_def->iid >= BOX_INDEX_MAX) {
 		diag_set(ClientError, ER_MODIFY_INDEX, index_def->name,
 			 space_name, "index id too big");
