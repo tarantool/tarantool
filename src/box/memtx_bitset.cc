@@ -559,6 +559,7 @@ static const struct index_vtab memtx_bitset_index_vtab_base = {
 static const struct memtx_index_vtab memtx_bitset_index_vtab = {
 	/* .base = */ memtx_bitset_index_vtab_base,
 	/* .get_internal = */ generic_memtx_index_get_internal,
+	/* .replace = */ generic_memtx_index_replace,
 	/* .replace_entry = */ memtx_bitset_index_replace,
 	/* .delete_entry = */ memtx_bitset_index_delete,
 	/* .begin_build = */ generic_memtx_index_begin_build,

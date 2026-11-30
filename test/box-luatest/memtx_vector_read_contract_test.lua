@@ -1,0 +1,97 @@
+local server = require('luatest.server')
+local t = require('luatest')
+
+local g = t.group('memtx_vector_read_contract', {
+    {mvcc = false, disable_ffi = false},
+    {mvcc = false, disable_ffi = true},
+    {mvcc = true, disable_ffi = false},
+    {mvcc = true, disable_ffi = true},
+})
+
+g.before_all(function(cg)
+    cg.server = server:new({box_cfg = {memtx_use_mvcc_engine = cg.params.mvcc}})
+    cg.server:start()
+    cg.server:exec(function(disable_ffi)
+        require('internal.tweaks').box_read_view_ffi = not disable_ffi
+        if disable_ffi then
+            local ffi = require('ffi')
+            ffi.cdef('void box_read_ffi_disable(void);')
+            ffi.C.box_read_ffi_disable()
+        end
+    end, {cg.params.disable_ffi})
+end)
+
+g.after_all(function(cg)
+    cg.server:drop()
+end)
+
+g.before_each(function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local s = box.schema.space.create('vector_read_contract')
+        s:format({{name = 'id', type = 'unsigned'},
+                  {name = 'vec', type = 'embedding'}})
+        s:create_index('pk')
+        s:create_index('vec', {type = 'vector', dimension = 2,
+                              unique = false, parts = {{2, 'embedding'}}})
+        s:insert{1, embedding.new({1, 0})}
+        s:insert{2, embedding.new({0, 1})}
+    end)
+end)
+
+g.after_each(function(cg)
+    cg.server:exec(function()
+        box.rollback()
+        if box.space.vector_read_contract then
+            box.space.vector_read_contract:drop()
+        end
+    end)
+end)
+
+g.test_count_hash_primary = function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local s = box.space.vector_read_contract
+        s:truncate()
+        s.index.vec:drop()
+        s.index.pk:drop()
+        s:create_index('pk', {type = 'hash'})
+        s:create_index('vec', {type = 'vector', dimension = 2,
+                              unique = false, parts = {{2, 'embedding'}}})
+        s:insert{1, embedding.new({1, 0})}
+        t.assert_equals(s.index.vec:count(), 1)
+        t.assert_equals(s.index.vec:count(), s:count())
+    end)
+end
+
+g.test_count_mvcc_visibility = function(cg)
+    t.skip_if(not cg.params.mvcc, 'MVCC read views require MVCC')
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local fiber = require('fiber')
+        local s = box.space.vector_read_contract
+        box.begin()
+        t.assert_equals(s.index.vec:count(), 2)
+        local writer = fiber.new(function()
+            s:delete{1}
+            s:insert{3, embedding.new({1, 1})}
+            s:insert{4, embedding.new({2, 1})}
+            t.assert_equals(s.index.vec:count(), 3)
+        end)
+        writer:set_joinable(true)
+        assert(writer:join())
+        t.assert_equals(s.index.vec:count(), 2)
+        t.assert_equals(s.index.vec:count(), s:count())
+        box.rollback()
+        t.assert_equals(s.index.vec:count(), 3)
+    end)
+end
+
+g.test_select_all_with_offset = function(cg)
+    cg.server:exec(function()
+        local idx = box.space.vector_read_contract.index.vec
+        t.assert_error_covers({name = 'UNSUPPORTED'},
+                              idx.select, idx, {}, {iterator = 'ALL',
+                                                    offset = 1})
+    end)
+end

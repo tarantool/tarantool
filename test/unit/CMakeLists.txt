@@ -106,7 +106,7 @@ target_include_directories(embedding.test PRIVATE
 
 create_unit_test(PREFIX ann
                  SOURCES ann.c
-                 LIBRARIES ann_backends core unit)
+                 LIBRARIES ann_test_backends core unit)
 
 if(TARGET_OS_DARWIN AND ENABLE_BACKTRACE)
     add_library(dladdr_no_symbol SHARED dladdr_no_symbol.c)
@@ -133,7 +133,7 @@ create_unit_test(PREFIX tt_pthread
 create_unit_test(PREFIX ann_memory
                  SOURCES ann_memory.c core_test_utils.c
                          ${PROJECT_SOURCE_DIR}/src/box/ann_memory.c
-                 LIBRARIES ann_backends core unit)
+                 LIBRARIES ann_test_backends core unit)
 
 create_unit_test(PREFIX ann_tuple_map
                  SOURCES ann_tuple_map.c core_test_utils.c
@@ -144,7 +144,7 @@ create_unit_test(PREFIX ann_tuple_map
 create_unit_test(PREFIX ann_usearch
                  SOURCES ann_usearch.cc core_test_utils.c
                          ${PROJECT_SOURCE_DIR}/src/box/ann_memory.c
-                 LIBRARIES ann_backends core unit)
+                 LIBRARIES ann_test_backends core unit)
 
 create_unit_test(PREFIX heap
                  SOURCES heap.c

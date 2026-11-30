@@ -2825,6 +2825,7 @@ static const struct index_vtab memtx_tree_disabled_index_vtab_base = {
 static const struct memtx_index_vtab memtx_tree_disabled_index_vtab = {
 	/* .base = */ memtx_tree_disabled_index_vtab_base,
 	/* .get_internal = */ generic_memtx_index_get_internal,
+	/* .replace = */ generic_memtx_index_replace,
 	/* .replace_entry = */ memtx_tree_disabled_index_replace,
 	/* .delete_entry = */ memtx_tree_disabled_index_delete,
 	/* .begin_build = */ generic_memtx_index_begin_build,
@@ -2896,6 +2897,7 @@ get_memtx_tree_index_vtab(void)
 	static const struct memtx_index_vtab vtab = {
 		/* .base = */ vtab_base,
 		/* .get_internal = */ memtx_tree_index_get_internal<USE_HINT>,
+		/* .replace = */ generic_memtx_index_replace,
 		/* .replace_entry = */ memtx_tree_index_replace<USE_HINT>,
 		/* .delete_entry = */ memtx_tree_index_delete<USE_HINT>,
 		/* .begin_build = */ memtx_tree_index_begin_build<USE_HINT>,

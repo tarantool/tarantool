@@ -42,6 +42,8 @@ struct memtx_engine;
 
 struct memtx_space {
 	struct space base;
+	/** Dense ID of the first VECTOR index, or base.index_count. */
+	uint32_t first_vector_index;
 	/**
 	 * Cumulative statistics on the memory usage by tuples in the space,
 	 * grouped by the following arena types:

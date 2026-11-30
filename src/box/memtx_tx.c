@@ -32,6 +32,7 @@
 #include "memtx_tx.h"
 #include "memtx_space.h"
 #include "memtx_index.h"
+#include "memtx_vector.h"
 
 #include <assert.h>
 #include <limits.h>
@@ -1942,6 +1943,9 @@ memtx_tx_story_full_unlink_story_gc_step(struct memtx_story *story)
 		struct memtx_story_link *link;
 		rlist_foreach_entry(link, &story->link[i].list, link)
 			memtx_tx_story_full_unlink_story_link_gc_step(link);
+		struct index *index = story->space->index[i];
+		if (story->del_psn > 0 && index->def->type == VECTOR)
+			memtx_vector_index_gc_tuple(index, story->tuple);
 	}
 }
 
@@ -2947,12 +2951,12 @@ memtx_tx_add_stmt(struct space *space, struct tuple *old_tuple,
 	 */
 	for (i++; i < space->index_count; i++) {
 		struct index *index = space->index[i];
-		if (memtx_index_replace(index,
-					use_mvcc ? NULL : primary_replaced,
-					new_tuple,
-					use_mvcc ? DUP_REPLACE_OR_INSERT
-						: DUP_INSERT,
-					&direct_results[i]) != 0)
+		struct tuple *old = use_mvcc ? NULL : primary_replaced;
+		enum dup_replace_mode dup_mode =
+			use_mvcc ? DUP_REPLACE_OR_INSERT : DUP_INSERT;
+		if (memtx_index_replace_with_source(index, old, new_tuple,
+						    primary_replaced, dup_mode,
+						    &direct_results[i]) != 0)
 			goto rollback;
 	}
 
@@ -3354,6 +3358,22 @@ memtx_tx_history_rollback_empty_stmt(struct txn_stmt *stmt)
 				      "rollback of statement without story");
 			}
 		});
+		if (stmt->space->index[i]->def->type == VECTOR &&
+		    new_tuple != NULL &&
+		    (old_tuples == NULL || old_tuples->tuple != new_tuple))
+			memtx_vector_index_gc_tuple(stmt->space->index[i],
+						    new_tuple);
+	}
+	/*
+	 * DDL pinned the versions the prepared statement actually deleted.
+	 * A blind replace may have a different tuple in its savepoint.
+	 * Release any pinned version that the primary key did not restore.
+	 */
+	for (struct memtx_vector_rollback_ref *ref = undo->vector_indexes;
+	     ref != NULL; ref = ref->next) {
+		if (ref->tuple != NULL)
+			memtx_vector_index_gc_retired_tuple(ref->index,
+							    ref->tuple);
 	}
 	/* We have no stories here so reference bare tuples instead. */
 	memtx_tuple_list_foreach(old_tuples, old_tuple, {
@@ -4039,6 +4059,31 @@ memtx_tx_abort_space_schema_readers(struct space *space, struct txn *ddl_owner)
 	}
 }
 
+/**
+ * Concurrent unprepared writers have already been aborted, but the DDL
+ * transaction and earlier prepared deletes may still need physical undo.
+ */
+static void
+memtx_tx_invalidate_vector_entry(struct memtx_story *story, struct index *index,
+				 struct txn *ddl_owner)
+{
+	struct txn_stmt *stmt = story->del_stmt;
+	while (stmt != NULL && stmt->txn != ddl_owner && stmt->txn->psn == 0)
+		stmt = memtx_tx_stmt_del_story_find(stmt, story)->next_del_stmt;
+	if (stmt == NULL) {
+		memtx_vector_index_gc_tuple(index, story->tuple);
+		return;
+	}
+	/*
+	 * A prepared blind replace may delete a different version from the
+	 * one it saw when its statement savepoint was created.
+	 */
+	struct region *region = tx_region_acquire(stmt->txn);
+	memtx_stmt_rollback_info_pin_vector(stmt->engine_savepoint, index,
+					    story->tuple, region);
+	tx_region_release(stmt->txn, TX_ALLOC_SYSTEM);
+}
+
 void
 memtx_tx_invalidate_space(struct space *space, struct txn *ddl_owner)
 {
@@ -4103,6 +4148,9 @@ memtx_tx_invalidate_space(struct space *space, struct txn *ddl_owner)
 				(void)is_expected;
 				assert(is_expected);
 				(void)is_mk_or_func;
+				if (index->def->type == VECTOR)
+					memtx_tx_invalidate_vector_entry(
+						story, index, ddl_owner);
 				if (i == 0) {
 					if (new_entry.tuple != NULL) {
 						struct tuple *new_tuple =

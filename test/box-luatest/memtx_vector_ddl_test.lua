@@ -27,6 +27,22 @@ g.after_each(function(cg)
     end)
 end)
 
+g.test_distance_and_catalog_options = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local options = {type = 'vector', dimension = 2,
+                         distance = 'l2', algorithm = 'hnsw',
+                         opts = {m = 8, ef_construction = 32,
+                                 ef_search = 16},
+                         unique = false, parts = {{2, 'embedding'}}}
+        s:create_index('vec', options)
+        local stored = box.space._index:get{s.id, 1}[5]
+        t.assert_equals(stored.distance, 'l2')
+        t.assert_equals(stored.algorithm, 'hnsw')
+        t.assert_equals(stored.opts, options.opts)
+    end)
+end
+
 g.test_invalid_algorithm_options = function(cg)
     cg.server:exec(function()
         local s = box.space.vector_ddl
@@ -168,5 +184,57 @@ g.test_vector_index_constraints = function(cg)
         s.index.pk:drop()
         invalid({unique = true}, 'MODIFY_INDEX',
                 {details = 'VECTOR must be a secondary index'})
+    end)
+end
+
+g.test_vector_defaults = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local idx = s:create_index('vec', {type = 'VeCtOr', opts = {}})
+        t.assert_equals(idx.dimension, 2)
+        t.assert_equals(idx.parts[1].fieldno, 2)
+        t.assert_equals(idx.parts[1].type, 'embedding')
+    end)
+end
+
+g.test_vector_alter_is_unsupported = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local idx = s:create_index('vec', {type = 'vector'})
+        local err = {name = 'UNSUPPORTED',
+                     message = 'VECTOR index does not support alter'}
+        for k, v in pairs({algorithm = 'hnsw', opts = {ef_search = 32}}) do
+            t.assert_error_covers({type = 'IllegalParams',
+                                   message = "unexpected option '" .. k .. "'"},
+                                  idx.alter, idx, {[k] = v})
+        end
+        t.assert_error_covers(err, idx.alter, idx, {distance = 'l2'})
+        t.assert_error_covers(err, idx.alter, idx,
+                              {type = 'tree', parts = {{1, 'unsigned'}}})
+        t.assert_error_covers(err, idx.rename, idx, 'other')
+        local row = box.space._index:get{s.id, idx.id}
+        local changed = row:update({{'=', 3, 'other'}})
+        t.assert_error_covers(err, box.space._index.replace,
+                              box.space._index, changed)
+        t.assert_equals(box.space._index:get{s.id, idx.id}, row)
+    end)
+end
+
+g.test_create_retries_after_allocation_failure = function(cg)
+    t.tarantool.skip_if_not_debug()
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local opts = {type = 'vector'}
+        local errinj = box.error.injection
+        errinj.set('ERRINJ_VECTOR_ALLOC', 0)
+        local ok, err = pcall(s.create_index, s, 'vec', opts)
+        errinj.set('ERRINJ_VECTOR_ALLOC', -1)
+        t.assert_not(ok)
+        t.assert_equals(err.type, 'OutOfMemory')
+        t.assert_equals(s.index.vec, nil)
+        t.assert_equals(box.space._index.index.name:get{s.id, 'vec'}, nil)
+        local index = s:create_index('vec', opts)
+        s:insert{1, require('experimental.embedding').new({1, 0})}
+        t.assert_equals(index:len(), 1)
     end)
 end

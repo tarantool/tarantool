@@ -350,6 +350,28 @@ memtx_space_prepare_index_tuple(struct tuple_format *format,
 }
 
 /**
+ * Without MVCC, the old bindings stay in the actual indexes until commit.
+ * DDL may move those indexes out of stmt->space in the meantime.
+ */
+static void
+memtx_stmt_set_savepoint(struct txn_stmt *stmt,
+			 struct memtx_stmt_rollback_info *undo,
+			 struct region *region)
+{
+	struct memtx_space *space = (struct memtx_space *)stmt->space;
+	if (!memtx_tx_manager_use_mvcc_engine && undo->old_tuples != NULL) {
+		for (uint32_t i = space->first_vector_index;
+		     i < space->base.index_count; ++i) {
+			struct index *index = space->base.index[i];
+			if (index->def->type == VECTOR)
+				memtx_stmt_rollback_info_pin_vector(
+					undo, index, NULL, region);
+		}
+	}
+	stmt->engine_savepoint = undo;
+}
+
+/**
  * Prepare the MemTX statement rollback info: set tuples and savepoint.
  * Steals the tuple references.
  */
@@ -366,7 +388,7 @@ memtx_set_replace_rollback_info(struct txn_stmt *stmt,
 						       region);
 	if (new_index_tuple != NULL)
 		memtx_stmt_rollback_info_set_new_tuple(undo, new_index_tuple);
-	stmt->engine_savepoint = undo;
+	memtx_stmt_set_savepoint(stmt, undo, region);
 }
 
 /**
@@ -760,10 +782,9 @@ memtx_space_execute_delete_range(struct space *space, struct txn *txn,
 
 end:
 	/* Set the rollback info. */
-	tx_region_release(txn, TX_ALLOC_SYSTEM);
-	struct txn_stmt *stmt = txn_current_stmt(txn);
 	if (undo->old_tuples != NULL)
-		stmt->engine_savepoint = undo;
+		memtx_stmt_set_savepoint(txn_current_stmt(txn), undo, region);
+	tx_region_release(txn, TX_ALLOC_SYSTEM);
 	return rc;
 }
 
@@ -1125,8 +1146,7 @@ memtx_space_create_index(struct space *space, struct index_def *index_def)
 	case RTREE:
 		return memtx_rtree_index_new(memtx, index_def);
 	case VECTOR:
-		diag_set(UnsupportedIndexFeature, index_def, "index creation");
-		return NULL;
+		return memtx_vector_index_new(memtx, index_def);
 	case BITSET:
 		return memtx_bitset_index_new(memtx, index_def);
 	default:
@@ -1516,6 +1536,11 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 		return -1;
 	if (index_size(pk) == 0)
 		return 0;
+	if (new_index->def->type == VECTOR) {
+		diag_set(UnsupportedIndexFeature, new_index->def,
+			 "building on a nonempty space");
+		return -1;
+	}
 
 	struct errinj *inj = errinj(ERRINJ_BUILD_INDEX, ERRINJ_INT);
 	if (inj != NULL && inj->iparam == (int)new_index->def->iid) {
@@ -1778,6 +1803,13 @@ memtx_space_new(struct memtx_engine *memtx,
 		free(memtx_space);
 		return NULL;
 	}
+
+	struct space *space = &memtx_space->base;
+	uint32_t first = 0;
+	while (first < space->index_count &&
+	       space->index[first]->def->type != VECTOR)
+		++first;
+	memtx_space->first_vector_index = first;
 
 	/* Format is now referenced by the space. */
 	tuple_format_unref(format);

@@ -225,11 +225,23 @@ struct memtx_tuple_list {
 #define memtx_tuple_list_foreach_or_null(list_, tuple_, code_) \
 	memtx_tuple_list_foreach_impl(true, list_, tuple_, code_)
 
+/** VECTOR index that keeps deleted bindings available for rollback. */
+struct memtx_vector_rollback_ref {
+	/** Pinned index, even if DDL moves it to a different space object. */
+	struct index *index;
+	/** MVCC version, or NULL for all old tuples in the savepoint. */
+	struct tuple *tuple;
+	/** Next binding or index affected by the statement. */
+	struct memtx_vector_rollback_ref *next;
+};
+
 /**
  * Structure which contains pointers to the tuples,
  * that are used in rollback.
  */
 struct memtx_stmt_rollback_info {
+	/** Indexes that can release the old tuple bindings on commit. */
+	struct memtx_vector_rollback_ref *vector_indexes;
 	/* A list of deleted tuples (NULL if no tuple deleted).*/
 	struct memtx_tuple_list *old_tuples;
 	/* The inserted tuple (NULL if no tuple inserted). */
@@ -249,11 +261,39 @@ memtx_stmt_rollback_info_new(struct region *region)
 }
 
 /**
- * Unref the tuples referenced by the rollback info.
+ * Keep the old tuple binding until commit so rollback can restore its
+ * visibility without allocating memory. Pin the index that owns the binding
+ * and, when DDL invalidates MVCC history, the tuple version the statement
+ * removed.
+ */
+static inline void
+memtx_stmt_rollback_info_pin_vector(struct memtx_stmt_rollback_info *undo,
+				    struct index *index, struct tuple *tuple,
+				    struct region *region)
+{
+	struct memtx_vector_rollback_ref *ref =
+		xregion_alloc_object(region, typeof(*ref));
+	index_ref(index);
+	ref->index = index;
+	if (tuple != NULL)
+		tuple_ref(tuple);
+	ref->tuple = tuple;
+	ref->next = undo->vector_indexes;
+	undo->vector_indexes = ref;
+}
+
+/**
+ * Release the indexes and tuples retained by the rollback info.
  */
 static inline void
 memtx_stmt_rollback_info_delete(struct memtx_stmt_rollback_info *undo)
 {
+	for (struct memtx_vector_rollback_ref *ref = undo->vector_indexes;
+	     ref != NULL; ref = ref->next) {
+		if (ref->tuple != NULL)
+			tuple_unref(ref->tuple);
+		index_unref(ref->index);
+	}
 	struct tuple *old_tuple;
 	memtx_tuple_list_foreach(undo->old_tuples, old_tuple, {
 		tuple_unref(old_tuple);
