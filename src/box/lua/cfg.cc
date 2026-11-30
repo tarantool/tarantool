@@ -444,11 +444,12 @@ lbox_cfg_set_replication_sync_timeout(struct lua_State *L)
 	return 0;
 }
 
+/** Registration must use the requested upstream list. */
 static int
-lbox_cfg_set_replication_anon(struct lua_State *L)
+lbox_cfg_set_replication_group(struct lua_State *L)
 {
 	try {
-		box_set_replication_anon();
+		box_set_replication_group();
 	} catch (Exception *) {
 		luaT_error(L);
 	}
@@ -598,7 +599,7 @@ box_lua_cfg_init(struct lua_State *L)
 		{"cfg_set_replication_synchro_timeout", lbox_cfg_set_replication_synchro_timeout},
 		{"cfg_set_replication_sync_timeout", lbox_cfg_set_replication_sync_timeout},
 		{"cfg_set_replication_skip_conflict", lbox_cfg_set_replication_skip_conflict},
-		{"cfg_set_replication_anon", lbox_cfg_set_replication_anon},
+		{"cfg_set_replication_group", lbox_cfg_set_replication_group},
 		{"cfg_set_replication_anon_ttl", lbox_cfg_set_replication_anon_ttl},
 		{"cfg_set_replicaset_name", lbox_cfg_set_replicaset_name},
 		{"cfg_set_instance_name", lbox_cfg_set_instance_name},
