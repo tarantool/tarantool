@@ -773,13 +773,13 @@ local function set_password(user_name, password)
         end
     else
         assert(auth_def['pap-sha256'])
-        local current_salt = auth_def['pap-sha256'][1]
-        local current_hash = auth_def['pap-sha256'][2]
+        local current_salt = digest.base64_decode(auth_def['pap-sha256'][1])
+        local current_hash = digest.base64_decode(auth_def['pap-sha256'][2])
 
+        -- Hash the new password with the current salt to check
+        -- whether it changed.
         local new_hash = digest.sha256(current_salt .. password)
-        if new_hash == current_hash then
-            -- Note: passwd() generated new random salt, it will be different
-            -- from current_salt.
+        if new_hash ~= current_hash then
             new_password = true
         end
     end
