@@ -5,6 +5,7 @@
  */
 #include "lib/ann/ann_backend.h"
 #include "lib/ann/ann_numeric.h"
+#include "lib/ann/ann_vector.h"
 #include "lib/core/mp_embedding.h"
 #include "trivia/util.h"
 
@@ -19,6 +20,60 @@
 
 #define UNIT_TAP_COMPATIBLE 1
 #include "unit.h"
+#include "ann_test_vector.h"
+
+/** Allocation owner used to verify context and failure handling. */
+struct owner {
+	/** Number of attempted allocations. */
+	int allocations;
+	/** Attempt number that should fail, or zero. */
+	int fail_at;
+	/** Bytes currently owned by this context. */
+	size_t live;
+	/** Deallocations with a mismatched owner or size. */
+	int wrong_free;
+};
+
+/** Aligned header preceding every test allocation. */
+struct block {
+	/** Context that created this allocation. */
+	struct owner *owner;
+	/** Number of charged payload bytes. */
+	size_t size;
+	/** Ensure the following payload is maximally aligned. */
+	max_align_t align;
+};
+
+static void *
+owner_alloc(void *ctx, size_t size)
+{
+	struct owner *owner = ctx;
+	if (++owner->allocations == owner->fail_at)
+		return NULL;
+	struct block *block = xmalloc(sizeof(*block) + size);
+	block->owner = owner;
+	block->size = size;
+	owner->live += size;
+	return block + 1;
+}
+
+static void
+owner_free(void *ctx, void *ptr, size_t size)
+{
+	struct owner *owner = ctx;
+	struct block *block = (struct block *)ptr - 1;
+	if (block->owner != owner || block->size != size)
+		++owner->wrong_free;
+	owner->live -= block->size;
+	free(block);
+}
+
+static struct ann_memory
+owner_memory(struct owner *owner)
+{
+	struct ann_memory memory = {owner, owner_alloc, owner_free};
+	return memory;
+}
 
 static struct ann_search_control
 search_control(uint64_t work_limit)
@@ -26,6 +81,40 @@ search_control(uint64_t work_limit)
 	struct ann_search_control control = {0};
 	control.work_limit = work_limit;
 	return control;
+}
+
+static enum ann_status
+insert(const struct ann_backend_ops *ops, struct ann_backend *backend,
+       uint64_t label, const float *vector)
+{
+	struct ann_change *change = NULL;
+	enum ann_status status = prepare_insert(ops, backend, label,
+						vector, 2, &change);
+	if (status != ANN_OK)
+		return status;
+	status = ops->apply(change, NULL);
+	ops->finish(change);
+	return status;
+}
+
+static bool
+accept_label(uint64_t label, const struct ann_vector *vector, void *ctx)
+{
+	(void)vector;
+	return label == *(uint64_t *)ctx;
+}
+
+static uint64_t
+clock_now(void *ctx)
+{
+	return *(uint64_t *)ctx;
+}
+
+static bool
+always_stop(void *ctx)
+{
+	(void)ctx;
+	return true;
 }
 
 static enum ann_status
@@ -492,10 +581,583 @@ test_cosine_validated(void)
 	footer();
 }
 
+static void
+test_lifecycle(void)
+{
+	header();
+	plan(27);
+	const struct ann_backend_ops *ops = ann_backend_find("flat");
+	ok(ops != NULL,
+	   "reference implementation is registered");
+	struct owner first = {0}, second = {0};
+	struct ann_memory first_mem = owner_memory(&first);
+	struct ann_memory second_mem = owner_memory(&second);
+	struct ann_config config = {2, ANN_L2, NULL};
+	struct ann_backend *backend = NULL, *other = NULL;
+	is(ops->create(&config, &first_mem, &backend), ANN_OK,
+	   "first owner creates a backend");
+	is(ops->create(&config, &second_mem, &other), ANN_OK,
+	   "second owner creates a backend");
+	float one[] = {1, 0}, two[] = {-1, 0}, three[] = {2, 0};
+	is(insert(ops, backend, 2, two), ANN_OK, "insert label two");
+	is(insert(ops, backend, 1, one), ANN_OK, "insert label one");
+	is(insert(ops, backend, 3, three), ANN_OK, "insert label three");
+	ok(ops->is_live(backend, 2), "inserted label is live");
+	is(insert(ops, other, 9, one), ANN_OK, "second owner inserts");
+	struct ann_backend_stats stats;
+	ops->stat(backend, &stats);
+	ok(stats.live == 3 && stats.retired == 0 && stats.capacity >= 3,
+	   "stats describe retained entries");
+	struct ann_search_control control = search_control(100);
+	uint64_t selected = 3;
+	struct ann_filter filter = {accept_label, &selected};
+	struct ann_search_opts opts = {
+		.candidate_limit = 1, .query_dimension = 2,
+		.filter = &filter, .control = &control,
+	};
+	struct ann_candidate out[3];
+	uint32_t count;
+	float query[] = {0, 0};
+	is(ops->search(backend, query, &opts, out, &count), ANN_OK,
+	   "predicate search succeeds");
+	ok(count == 1 && out[0].label == 3,
+	   "predicate filters before candidate limit");
+	struct ann_change *change = NULL;
+	is(ops->set_live(backend, 2, false), ANN_OK, "hide the label");
+	is(ops->set_live(backend, 2, true), ANN_OK, "restore visibility");
+	opts.filter = NULL;
+	opts.candidate_limit = 3;
+	control = search_control(100);
+	is(ops->search(backend, query, &opts, out, &count), ANN_OK,
+	   "search after reactivation succeeds");
+	ok(count == 3, "reactivation restores the third result");
+	is(ops->set_live(backend, 2, false), ANN_OK, "retire the label");
+	is(ops->reclaim(backend, 2), ANN_OK, "retired version reclaimed");
+	ops->stat(backend, &stats);
+	ok(stats.live == 2 && stats.retired == 0 &&
+	   stats.resident_bytes == first.live,
+	   "GC updates retained-version and memory counters");
+	is(prepare_insert(ops, backend, 4, one, 1, &change),
+	   ANN_INVALID, "insert dimension mismatch rejected");
+	opts.query_dimension = 1;
+	is(ops->search(backend, query, &opts, out, &count), ANN_INVALID,
+	   "query dimension mismatch rejected");
+	config.metric = (enum ann_metric)-1;
+	struct ann_backend *invalid = (struct ann_backend *)1;
+	is(ops->create(&config, &first_mem, &invalid), ANN_INVALID,
+	   "invalid backend metric rejected");
+	is(invalid, NULL, "invalid create clears output pointer");
+	is(prepare_insert(ops, backend, 4, one, 2, &change),
+	   ANN_OK, "rollback insert prepared");
+	ops->stat(backend, &stats);
+	is(stats.resident_bytes, first.live, "prepare counts the undo record");
+	is(ops->apply(change, NULL), ANN_OK, "rollback insert applied");
+	int allocations = first.allocations;
+	first.fail_at = allocations + 1;
+	ops->rollback(change);
+	ops->finish(change);
+	ops->stat(backend, &stats);
+	ok(first.allocations == allocations &&
+	   stats.resident_bytes == first.live,
+	   "rollback and finish release the undo record without allocating");
+	ops->destroy(backend);
+	ops->destroy(other);
+	ok(first.live == 0 && second.live == 0 &&
+	   first.wrong_free == 0 && second.wrong_free == 0,
+	   "both allocation contexts fully released");
+	check_plan();
+	footer();
+}
+
+static void
+test_control(const char *backend_name)
+{
+	header();
+	plan(14);
+	const struct ann_backend_ops *ops = ann_backend_find(backend_name);
+	struct owner owner = {0};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_config config = {2, ANN_L2, NULL};
+	struct ann_backend *backend = NULL;
+	is(ops->create(&config, &memory, &backend), ANN_OK,
+	   "control test backend created");
+	float vector[] = {1, 0}, query[] = {0, 0};
+	is(insert(ops, backend, 1, vector), ANN_OK, "control test inserted");
+	struct ann_candidate out[1];
+	uint32_t count = 9;
+	struct ann_search_control control = search_control(1);
+	struct ann_search_opts opts = {1, 2, NULL, &control, NULL, NULL, NULL};
+	is(ops->search(backend, query, &opts, out, &count), ANN_WORK_LIMIT,
+	   "query validation obeys work budget");
+	is(count, 0, "work error has no successful result");
+	control = search_control(3);
+	is(ops->search(backend, query, &opts, out, &count), ANN_WORK_LIMIT,
+	   "candidate and distance work share one budget");
+	is(count, 0, "distance work error has no result");
+	uint64_t absent = 99;
+	struct ann_filter filter = {accept_label, &absent};
+	opts.filter = &filter;
+	control = search_control(2);
+	is(ops->search(backend, query, &opts, out, &count), ANN_WORK_LIMIT,
+	   "filtered-out candidate still consumes work");
+	is(count, 0, "filtered scan has no partial result");
+	opts.filter = NULL;
+	uint64_t now = 10;
+	control = search_control(100);
+	control.deadline_ns = 10;
+	control.now_ns = clock_now;
+	control.ctx = &now;
+	is(ops->search(backend, query, &opts, out, &count), ANN_TIMEOUT,
+	   "expired monotonic deadline stops search");
+	control = search_control(100);
+	control.should_stop = always_stop;
+	is(ops->search(backend, query, &opts, out, &count), ANN_STOPPED,
+	   "caller stop callback stops search");
+	control = search_control(100);
+	opts.candidate_limit = 0;
+	is(ops->search(backend, query, &opts, NULL, &count), ANN_OK,
+	   "zero candidate limit validates and succeeds");
+	is(count, 0, "zero candidate limit is empty");
+	float invalid[] = {NAN, 1};
+	is(ops->search(backend, invalid, &opts, NULL, &count), ANN_INVALID,
+	   "zero limit still validates query");
+	ops->destroy(backend);
+	is(owner.live, 0, "control test memory released");
+	check_plan();
+	footer();
+}
+
+static void
+test_metric_search(void)
+{
+	header();
+	plan(12);
+	const struct ann_backend_ops *ops = ann_backend_find("flat");
+	struct owner owner = {0};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_config config = {2, ANN_COSINE, NULL};
+	struct ann_backend *backend = NULL;
+	is(ops->create(&config, &memory, &backend), ANN_OK,
+	   "cosine backend created");
+	float forward[] = {1, 0}, backward[] = {-1, 0};
+	float zero[] = {0, 0};
+	is(insert(ops, backend, 1, forward), ANN_OK,
+	   "cosine forward inserted");
+	is(insert(ops, backend, 2, backward), ANN_OK,
+	   "cosine backward inserted");
+	struct ann_search_control control = search_control(100);
+	struct ann_search_opts opts = {2, 2, NULL, &control, NULL, NULL, NULL};
+	struct ann_candidate out[2];
+	uint32_t count = 0;
+	is(ops->search(backend, forward, &opts, out, &count), ANN_OK,
+	   "cosine Flat search succeeds");
+	ok(count == 2 && out[0].label == 1 && out[0].distance == 0 &&
+	   out[1].label == 2 && out[1].distance == 2,
+	   "cosine Flat returns exact order and distance");
+	struct ann_change *change = NULL;
+	is(prepare_insert(ops, backend, 3, zero, 2, &change),
+	   ANN_INVALID, "cosine Flat rejects zero norm");
+	ops->destroy(backend);
+	config.metric = ANN_IP;
+	is(ops->create(&config, &memory, &backend), ANN_OK,
+	   "IP backend created");
+	float stronger[] = {2, 0};
+	is(insert(ops, backend, 10, stronger), ANN_OK,
+	   "stronger IP vector inserted");
+	is(insert(ops, backend, 11, forward), ANN_OK,
+	   "weaker IP vector inserted");
+	control = search_control(100);
+	is(ops->search(backend, forward, &opts, out, &count), ANN_OK,
+	   "IP Flat search succeeds");
+	ok(count == 2 && out[0].label == 10 && out[0].distance == -1 &&
+	   out[1].label == 11 && out[1].distance == 0,
+	   "IP Flat returns negative distance in exact order");
+	ops->destroy(backend);
+	ok(owner.live == 0 && owner.wrong_free == 0,
+	   "metric backends release all owner memory");
+	check_plan();
+	footer();
+}
+
+/** Cancellation point during ordering of the completed candidate set. */
+struct sort_stop {
+	/** Statistics of the search in progress. */
+	const struct ann_search_stats *stats;
+	/** Total number of candidates in the unfiltered scan. */
+	uint32_t total;
+	/** Polls since all distances were computed. */
+	unsigned polls;
+};
+
+static bool
+stop_during_sort(void *ctx)
+{
+	struct sort_stop *stop = ctx;
+	return stop->stats->computed_distances == stop->total &&
+	       ++stop->polls == 2;
+}
+
+static void
+test_flat_top_k(void)
+{
+	header();
+	enum { ROW_COUNT = 67 };
+	static const uint32_t limits[] = {1, 2, 5, ROW_COUNT, ROW_COUNT + 3};
+	plan(lengthof(limits) * 2 + 6);
+
+	const struct ann_backend_ops *ops = ann_backend_find("flat");
+	struct owner owner = {0};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_config config = {.dimension = 2, .metric = ANN_L2};
+	struct ann_backend *backend = NULL;
+	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+	/* Visit each label once in an order different from the result. */
+	for (uint32_t i = 0; i < ROW_COUNT; ++i) {
+		uint32_t label = (i * 17) % ROW_COUNT + 1;
+		float vector[] = {(float)(label / 3), 0};
+		fail_unless(insert(ops, backend, label, vector) == ANN_OK);
+	}
+
+	struct ann_candidate out[ROW_COUNT + 3];
+	struct ann_search_stats stats;
+	struct ann_search_control control;
+	struct ann_search_opts opts = {
+		.query_dimension = 2, .control = &control, .stats = &stats,
+	};
+	const float query[] = {0, 0};
+	uint32_t count;
+	for (size_t i = 0; i < lengthof(limits); ++i) {
+		opts.candidate_limit = limits[i];
+		control = search_control(2 + 3 * ROW_COUNT);
+		memset(&stats, 0xff, sizeof(stats));
+		enum ann_status rc = ops->search(backend, query, &opts, out,
+						 &count);
+		/* Equal distances within each group are ordered by label. */
+		uint32_t n = MIN(limits[i], ROW_COUNT);
+		bool ordered = rc == ANN_OK && count == n;
+		for (uint32_t j = 0; ordered && j < n; ++j) {
+			uint64_t label = j + 1;
+			double x = label / 3;
+			ordered = out[j].label == label &&
+				  out[j].distance == x * x;
+		}
+		ok(ordered, "nearest %u results in distance/label order", n);
+		ok(stats.computed_distances == ROW_COUNT &&
+		   stats.expanded_nodes == 0 && stats.restarts == 0 &&
+		   control.work_done == control.work_limit,
+		   "limit %u charges all visits and resets stats", limits[i]);
+	}
+
+	/* Two complete distances, then one coordinate of the third. */
+	control = search_control(2 + 2 * 3 + 2);
+	is(ops->search(backend, query, &opts, out, &count), ANN_WORK_LIMIT,
+	   "budget runs out within a candidate");
+	ok(count == 0 && stats.computed_distances == 2,
+	   "no partial results and only completed distances in statistics");
+
+	struct sort_stop stop = {.stats = &stats, .total = ROW_COUNT};
+	control = search_control(2 + 3 * ROW_COUNT);
+	control.ctx = &stop;
+	control.should_stop = stop_during_sort;
+	is(ops->search(backend, query, &opts, out, &count), ANN_STOPPED,
+	   "ordering the final candidates can be cancelled");
+	ok(count == 0 && stats.computed_distances == ROW_COUNT &&
+	   control.work_done == control.work_limit,
+	   "failed ordering preserves work and invalidates the results");
+
+	/* K=1 can publish its single candidate without sorting. */
+	control.work_done = 0;
+	opts.candidate_limit = 1;
+	stop.polls = 1;
+	ok(ops->search(backend, query, &opts, out, &count) == ANN_STOPPED &&
+	   count == 0, "cancel before publishing the sorted candidates");
+	ops->destroy(backend);
+	ok(owner.live == 0 && owner.wrong_free == 0, "release backend storage");
+
+	check_plan();
+	footer();
+}
+
+static void
+test_failure(void)
+{
+	header();
+	plan(11);
+	const struct ann_backend_ops *ops = ann_backend_find("flat");
+	struct ann_config config = {2, ANN_L2, NULL};
+	float vector[] = {1, 0};
+	struct owner failed_owner = {.fail_at = 1};
+	struct ann_memory failed_memory = owner_memory(&failed_owner);
+	struct ann_backend *failed_backend = (struct ann_backend *)1;
+	is(ops->create(&config, &failed_memory, &failed_backend),
+	   ANN_OUT_OF_MEMORY, "create reports allocation failure");
+	is(failed_backend, NULL, "failed create clears output pointer");
+	is(failed_owner.live, 0, "failed create retains no memory");
+	for (int point = 1; point <= 2; ++point) {
+		struct owner owner = {0};
+		struct ann_memory memory = owner_memory(&owner);
+		struct ann_backend *backend = NULL;
+		fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+		owner.fail_at = owner.allocations + point;
+		struct ann_change *change = NULL;
+		is(prepare_insert(ops, backend, 1, vector, 2, &change),
+		   ANN_OUT_OF_MEMORY, "prepare fails at allocation %d", point);
+		is(change, NULL, "failed prepare returns no undo record");
+		struct ann_backend_stats stats;
+		ops->stat(backend, &stats);
+		is(stats.live, 0, "failed prepare leaves logical state empty");
+		ops->destroy(backend);
+		ok(owner.live == 0 && owner.wrong_free == 0,
+		   "failed prepare releases owner %d", point);
+	}
+	check_plan();
+	footer();
+}
+
+static void
+release_borrowed(void *ctx)
+{
+	++*(int *)ctx;
+}
+
+static bool
+accept_any_label(uint64_t label, const struct ann_vector *vector, void *ctx)
+{
+	(void)vector;
+	(void)label;
+	(void)ctx;
+	return true;
+}
+
+static void
+test_nested_changes(void)
+{
+	header();
+	plan(13);
+
+	const struct ann_backend_ops *ops = ann_backend_find("flat");
+	struct owner owner = {0};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_config config = {.dimension = 2, .metric = ANN_L2};
+	struct ann_backend *backend = NULL;
+	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+	static const char packed[2][8] = {"\0\0\x80\x3f", "\0\0\0\x40"};
+	int released[2] = {0};
+	struct ann_change *changes[2];
+	for (unsigned i = 0; i < lengthof(changes); ++i) {
+		struct ann_vector *v = ann_vector_borrow(
+			&memory, packed[i], 2, &released[i], release_borrowed);
+		fail_unless(v != NULL);
+		fail_unless(ops->prepare_shared(backend, i, v, &changes[i]) ==
+			    ANN_OK);
+		ann_vector_unref(v);
+		fail_unless(ops->apply(changes[i], NULL) == ANN_OK);
+	}
+	ops->finish(changes[1]);
+	ops->rollback(changes[0]);
+	ops->finish(changes[0]);
+	ok(!ops->contains(backend, 0) && ops->is_live(backend, 1),
+	   "rolling back the outer insertion preserves the committed inner one");
+	ok(released[0] == 1 && released[1] == 0,
+	   "rolling back releases only the outer coordinates");
+
+	struct ann_change *change = NULL;
+	const float value[] = {3, 0};
+	is(ops->set_live(backend, 0, false), ANN_NOT_FOUND,
+	   "cannot hide a rolled-back label");
+	is(ops->reclaim(backend, 1), ANN_NOT_FOUND,
+	   "cannot reclaim a live label");
+	fail_unless(prepare_insert(ops, backend, 3, value, 2, &change) ==
+		    ANN_OK);
+	is(ops->reserve(backend, 8), ANN_BUSY,
+	   "reserve waits for pending publication");
+	fail_unless(ops->set_live(backend, 1, false) == ANN_OK);
+	ops->rollback(change);
+	is(ops->apply(change, NULL), ANN_INVALID,
+	   "a rolled-back change cannot be reapplied");
+	ops->finish(change);
+	ok(!ops->is_live(backend, 1),
+	   "undo of an insert preserves independent visibility");
+	is(insert(ops, backend, 1, value), ANN_EXISTS,
+	   "a retired label cannot be inserted again until reclaimed");
+
+	is(ops->reserve(backend, 1), ANN_OK, "reserved slots can be reused");
+	fail_unless(ops->set_live(backend, 1, true) == ANN_OK);
+	fail_unless(prepare_insert(ops, backend, 3, value, 2, &change) ==
+		    ANN_OK);
+	struct ann_change *pending = NULL;
+	is(prepare_insert(ops, backend, 2, value, 2, &pending), ANN_BUSY,
+	   "a second change waits for the pending change to be applied");
+	fail_unless(ops->apply(change, NULL) == ANN_OK);
+	fail_unless(prepare_insert(ops, backend, 2, value, 2, &pending) ==
+		    ANN_OK);
+	struct ann_backend_stats stats;
+	ops->stat(backend, &stats);
+	is(stats.resident_bytes + ann_vector_overhead(), owner.live,
+	   "count both undo records and exclude the shared vector");
+	ops->destroy(backend);
+	ok(released[0] == 1 && released[1] == 1,
+	   "destroy releases the remaining external owner once");
+	ok(owner.live == 0 && owner.wrong_free == 0,
+	   "destroy frees both applied and unapplied changes");
+
+	check_plan();
+	footer();
+}
+
+/** A predicate can inspect coordinates inserted through the copying API. */
+static bool
+accept_copied_vector(uint64_t label, const struct ann_vector *vector, void *ctx)
+{
+	const float *expected = ctx;
+	if (label != 17 || vector == NULL ||
+	    ann_vector_is_borrowed(vector) ||
+	    ann_vector_owner(vector) != NULL || ann_vector_dimension(vector) != 2)
+		return false;
+	const float *actual = ann_vector_data(vector);
+	return actual[0] == expected[0] && actual[1] == expected[1];
+}
+
+/** Both backends obey the same contract without implementation extensions. */
+static void
+test_backend_contract(const char *backend_name)
+{
+	header();
+	plan(42);
+	const struct ann_backend_ops *ops = ann_backend_find(backend_name);
+	fail_unless(ops != NULL);
+	struct owner owner = {0};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_config config = {2, ANN_L2, NULL};
+	struct ann_backend *backend = NULL;
+	is(ops->create(&config, &memory, &backend), ANN_OK,
+	   "%s creates through the common factory", backend_name);
+	is(ops->reserve(backend, 8), ANN_OK, "reserve before mutation");
+	float expected[] = {1, 2}, input[] = {1, 2};
+	struct ann_change *copied = NULL;
+	is(prepare_insert(ops, backend, 17, input, 2, &copied), ANN_OK,
+	   "prepare privately owned coordinates");
+	input[0] = 0;
+	is(ops->apply(copied, NULL), ANN_OK, "publish copied coordinates");
+	struct ann_search_control copy_control = search_control(1000000);
+	struct ann_filter copy_filter = {accept_copied_vector, expected};
+	struct ann_search_opts copy_opts = {
+		.candidate_limit = 1,
+		.query_dimension = 2,
+		.control = &copy_control,
+		.filter = &copy_filter,
+	};
+	struct ann_candidate copy_found;
+	uint32_t copy_count;
+	ok(ops->search(backend, expected, &copy_opts, &copy_found,
+		       &copy_count) == ANN_OK && copy_count == 1 &&
+	   copy_found.distance == 0 && copy_found.vector != NULL,
+	   "filter and result borrow the original copy");
+	ops->rollback(copied);
+	ops->finish(copied);
+	is(ops->prepare_shared(backend, 17, NULL, &copied), ANN_INVALID,
+	   "invalid shared payload is rejected");
+	is(copied, NULL, "a failed shared change clears its output");
+	is(ann_vector_new(&memory, NULL, 2), NULL,
+	   "copied owner rejects missing coordinates");
+	is(ann_vector_borrow(&memory, NULL, 0, NULL, NULL), NULL,
+	   "borrowed owner rejects invalid lifetime and dimension");
+	/* Tuple coordinates may be unaligned and have an external owner. */
+	alignas(float) const unsigned char packed[] = {
+		0, 0, 0, 128, 63, 0, 0, 0, 64,
+	};
+	int released = 0;
+	owner.fail_at = owner.allocations + 1;
+	is(ann_vector_borrow(&memory, packed + 1, 2, &released,
+			     release_borrowed), NULL,
+	   "failed borrow returns ownership to the caller");
+	is(released, 0, "failed borrow leaves the external owner intact");
+	owner.fail_at = 0;
+	struct ann_vector *vector =
+		ann_vector_borrow(&memory, packed + 1, 2, &released,
+				  release_borrowed);
+	fail_unless(vector != NULL);
+	is(ann_vector_dimension(vector), 2, "owner preserves dimension");
+	is(ann_vector_owner(vector), &released, "borrow preserves its owner");
+	ok(ann_vector_data(vector) == packed + 1,
+	   "borrowed owner preserves the caller's coordinate address");
+	struct ann_change *change = NULL;
+	ok(!ops->contains(backend, 17), "unpublished label is absent");
+	is(ops->prepare_shared(backend, 17, vector, &change), ANN_OK,
+	   "prepare borrowed coordinates");
+	ok(!ops->contains(backend, 17), "prepare does not publish the label");
+	struct ann_search_control control = search_control(1000000);
+	is(ops->apply(change, &control), ANN_OK, "publish borrowed vector");
+	ops->finish(change);
+	ann_vector_unref(vector);
+	is(released, 0, "backend retains the external owner");
+	ok(ops->contains(backend, 17), "published label is present");
+	float query[] = {0, 0};
+	struct ann_candidate found[2];
+	uint32_t count = 0;
+	struct ann_search_opts opts = {2, 2, NULL, &control, NULL, NULL, NULL};
+	is(ops->search(backend, query, &opts, found, &count), ANN_OK,
+	   "search borrowed coordinates");
+	ok(count == 1 && found[0].label == 17 && found[0].distance == 5,
+	   "shared numeric contract for unaligned little-endian values");
+
+	is(ops->set_live(backend, 17, false), ANN_OK, "retire the label");
+	ok(!ops->is_live(backend, 17) && ops->contains(backend, 17),
+	   "retired label remains available to older views");
+	is(ops->search(backend, query, &opts, found, &count), ANN_OK,
+	   "search current view");
+	is(count, 0, "retired label is absent from the current view");
+	struct ann_filter filter = {accept_any_label, NULL};
+	opts.filter = &filter;
+	is(ops->search(backend, query, &opts, found, &count), ANN_OK,
+	   "search an external visibility view");
+	is(count, 1, "external predicate can expose a retained version");
+	is(ops->reclaim(backend, 17), ANN_OK, "GC releases the label");
+	ok(!ops->contains(backend, 17), "reclaimed label is absent");
+	uint64_t size = 0;
+	uint64_t reusable = ops->reclaimable(backend, &size);
+	ok(reusable <= size, "maintenance reports physical slot usage");
+	float native[] = {3, 4};
+	vector = ann_vector_new(&memory, native, 2);
+	fail_unless(vector != NULL);
+	owner.fail_at = owner.allocations + 1;
+	is(ops->prepare_shared(backend, 21, vector, &change), ANN_OUT_OF_MEMORY,
+	   "failed prepare preserves the caller's shared reference");
+	owner.fail_at = 0;
+	is(ops->prepare_shared(backend, 21, vector, &change), ANN_OK,
+	   "prepare after allocation failure");
+	control.should_stop = always_stop;
+	is(ops->apply(change, &control), ANN_STOPPED,
+	   "stopped mutation remains rollbackable");
+	ops->rollback(change);
+	ops->finish(change);
+	ok(!ops->contains(backend, 21), "rollback keeps the label absent");
+	control.should_stop = NULL;
+	is(ops->prepare_shared(backend, 21, vector, &change), ANN_OK,
+	   "prepare after rollback");
+	is(ops->apply(change, &control), ANN_OK, "publish copied coordinates");
+	ops->finish(change);
+	ann_vector_unref(vector);
+	opts.filter = NULL;
+	is(ops->search(backend, query, &opts, found, &count), ANN_OK,
+	   "search copied coordinates");
+	ok(count == 1 && found[0].label == 21 && found[0].distance == 25,
+	   "native coordinate ownership has the same search contract");
+	ops->destroy(backend);
+	is(released, 1, "external owner released exactly once");
+	ok(owner.live == 0 && owner.wrong_free == 0,
+	   "all shared and backend allocations released through their owner");
+	ok(ann_backend_find(NULL) == NULL &&
+	   ann_backend_find("missing") == NULL,
+	   "unknown implementations are not silently substituted");
+	check_plan();
+	footer();
+}
+
 int
 main(void)
 {
-	plan(7);
+	plan(14);
 	test_numeric();
 	test_search_control();
 	test_validation();
@@ -503,5 +1165,12 @@ main(void)
 	test_distance_control();
 	test_distance_packed();
 	test_cosine_validated();
+	test_lifecycle();
+	test_control("flat");
+	test_metric_search();
+	test_flat_top_k();
+	test_nested_changes();
+	test_failure();
+	test_backend_contract("flat");
 	return check_plan();
 }
