@@ -2135,3 +2135,11 @@ g.test_ghs_171_splice_int32_min_cut_length = function(cg)
         )
     end)
 end
+
+g.test_int32_min_field_no = function()
+    local tuple = box.tuple.new({1, 2, 3})
+    t.assert_error_covers({
+        code = box.error.NO_SUCH_FIELD_NO,
+        message = 'Field -2147483648 was not found in the tuple',
+    }, tuple.update, tuple, {{'#', -2147483648, 49}})
+end

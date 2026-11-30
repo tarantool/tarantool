@@ -731,7 +731,7 @@ xrow_update_op_decode(struct xrow_update_op *op, int op_num, int index_base,
 		json_lexer_create(&op->lexer, NULL, 0, 0);
 		if (xrow_update_mp_read_int32(op, expr, &field_no) != 0)
 			return -1;
-		if (field_no - index_base >= 0) {
+		if (field_no >= index_base) {
 			op->field_no = field_no - index_base;
 		} else if (field_no < 0) {
 			op->field_no = field_no;
