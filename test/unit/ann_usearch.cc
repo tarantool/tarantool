@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <pthread.h>
 
 #include "trivia/util.h"
 
@@ -180,7 +181,7 @@ static void
 test_ranked_topk(void)
 {
 	header();
-	plan(6);
+	plan(8);
 	struct owner owner = {};
 	struct ann_memory memory = owner_memory(&owner);
 	struct ann_hnsw_config hnsw = {4, 4, 1};
@@ -208,29 +209,39 @@ test_ranked_topk(void)
 	fail_unless(insert(ops, backend, 13, nearest) == ANN_OK);
 	fail_unless(insert(ops, backend, 34, next) == ANN_OK);
 	fail_unless(insert(ops, backend, 15, nearest) == ANN_OK);
+	struct ann_backend *snapshot = nullptr;
+	fail_unless(ops->snapshot(backend, &memory, &snapshot) == ANN_OK);
 	struct ann_filter filter = {accept_odd_label, nullptr};
 	opts.filter = &filter;
-	is(ops->search(backend, nearest, &opts, found, &count), ANN_OK,
-	   "search the graph at minimum breadth");
-	ok(count == 2 && found[0].label / 10 == 1 && found[1].label == 23 &&
-	   found[0].distance == 0 && found[1].distance == 10000,
-	   "duplicate identities don't shorten the graph walk");
-
 	struct ann_memory scratch = memory;
 	scratch.alloc = [](void *ctx, size_t size) -> void * {
 		return size > 4096 ? nullptr : owner_alloc(ctx, size);
 	};
 	opts.memory = &scratch;
-	algorithm.expansion = 8192;
-	ok(ops->search(backend, nearest, &opts, found, &count) == ANN_OK &&
-	   count == 2 && found[0].label / 10 == 1 && found[1].label == 23,
-	   "wide search on a small graph needs bounded scratch");
-	struct ann_candidate wide[1024];
-	opts.candidate_limit = lengthof(wide);
-	algorithm.expansion = 1;
-	ok(ops->search(backend, nearest, &opts, wide, &count) == ANN_OK &&
-	   count == 2 && wide[0].label / 10 == 1 && wide[1].label == 23,
-	   "oversized top-k returns all distinct matches with bounded scratch");
+	struct ann_backend *roots[] = {backend, snapshot};
+	for (auto *root : roots) {
+		const char *name = root == snapshot ? "snapshot" : "writer";
+		algorithm.expansion = 1;
+		opts.candidate_limit = lengthof(found);
+		ok(ops->search(root, nearest, &opts, found, &count) == ANN_OK &&
+		   count == 2 && found[0].label / 10 == 1 &&
+		   found[0].distance == 0 && found[1].label == 23 &&
+		   found[1].distance == 10000,
+		   "%s finds distinct matches at minimum breadth", name);
+		algorithm.expansion = 8192;
+		ok(ops->search(root, nearest, &opts, found, &count) == ANN_OK &&
+		   count == 2 && found[0].label / 10 == 1 &&
+		   found[1].label == 23,
+		   "%s bounds scratch for a wide search", name);
+		struct ann_candidate wide[1024];
+		opts.candidate_limit = lengthof(wide);
+		algorithm.expansion = 1;
+		ok(ops->search(root, nearest, &opts, wide, &count) == ANN_OK &&
+		   count == 2 && wide[0].label / 10 == 1 &&
+		   wide[1].label == 23,
+		   "%s bounds scratch for an oversized top-k", name);
+	}
+	ops->destroy(snapshot);
 	ops->destroy(backend);
 	ok(owner.bytes == 0 && owner.bad_free == 0, "release graph");
 	check_plan();
@@ -1441,10 +1452,238 @@ test_reuse_borrowed_owner(void)
 	footer();
 }
 
+/** Pause the first predicate call until the writer retires the source. */
+struct snapshot_reader {
+	/** Root pinned by the writer until the reader has joined. */
+	struct ann_backend *view;
+	/** Protects the handoff between the reader and writer. */
+	pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+	/** Signals entry into the search and completion of the write. */
+	pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+	/** The reader has entered the visibility filter. */
+	bool entered = false;
+	/** The writer has finished its changes and the reader may proceed. */
+	bool resume = false;
+	/** Search result read by the writer after joining. */
+	bool success = false;
+};
+
+static bool
+wait_for_writer(uint64_t label, const struct ann_vector *vector, void *ctx)
+{
+	auto *reader = static_cast<struct snapshot_reader *>(ctx);
+	if (!reader->entered) {
+		fail_unless(pthread_mutex_lock(&reader->mutex) == 0);
+		reader->entered = true;
+		fail_unless(pthread_cond_signal(&reader->cond) == 0);
+		while (!reader->resume)
+			fail_unless(pthread_cond_wait(&reader->cond,
+						      &reader->mutex) == 0);
+		fail_unless(pthread_mutex_unlock(&reader->mutex) == 0);
+	}
+	return accept_odd_label(label, vector, nullptr);
+}
+
+static bool
+snapshot_finds(struct ann_backend *view, float coordinate, uint64_t label,
+	       const struct ann_filter *filter)
+{
+	struct owner scratch = {};
+	struct ann_memory memory = owner_memory(&scratch);
+	struct ann_search_control control = {};
+	control.work_limit = 100000;
+	struct ann_search_opts opts = {};
+	opts.candidate_limit = 1;
+	opts.query_dimension = 2;
+	opts.control = &control;
+	opts.filter = filter;
+	opts.memory = &memory;
+	float query[] = {coordinate, 0};
+	struct ann_candidate found;
+	uint32_t count;
+	enum ann_status rc = ann_usearch_ops.search(view, query, &opts, &found,
+						   &count);
+	if (rc != ANN_OK || count != 1)
+		return false;
+	bool matches = found.label == label && found.distance == 0;
+	return matches && scratch.calls > 0 && scratch.bytes == 0 &&
+	       scratch.bad_free == 0;
+}
+
+static void *
+snapshot_reader_f(void *opaque)
+{
+	auto *reader = static_cast<struct snapshot_reader *>(opaque);
+	struct ann_filter filter = {wait_for_writer, reader};
+	reader->success = snapshot_finds(reader->view, 0, 1, &filter);
+	/* A search failure before admission must not strand the writer. */
+	fail_unless(reader->entered);
+	return nullptr;
+}
+
+static void
+test_concurrent_snapshot(void)
+{
+	header();
+	plan(5);
+	const struct ann_backend_ops *ops = &ann_usearch_ops;
+	struct owner owner = {}, views = {};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_memory view_memory = owner_memory(&views);
+	struct ann_config config = {2, ANN_L2, nullptr};
+	struct ann_backend *backend, *view;
+	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+	fail_unless(ops->snapshot(backend, &view_memory, &view) == ANN_OK);
+	size_t empty_bytes = views.bytes;
+	ops->destroy(view);
+	for (uint64_t label = 1; label <= 64; ++label) {
+		float vector[] = {(float)(label - 1), 0};
+		fail_unless(insert(ops, backend, label, vector) == ANN_OK);
+	}
+	size_t calls = owner.calls;
+	fail_unless(ops->snapshot(backend, &view_memory, &view) == ANN_OK);
+	ok(owner.calls == calls && views.bytes == empty_bytes,
+	   "pinning a multi-page graph costs as much as an empty root");
+	struct ann_backend *sibling;
+	fail_unless(ops->snapshot(backend, &view_memory, &sibling) == ANN_OK);
+	struct snapshot_reader reader = {view};
+	pthread_t thread;
+	fail_unless(pthread_create(&thread, nullptr, snapshot_reader_f,
+				   &reader) == 0);
+	fail_unless(pthread_mutex_lock(&reader.mutex) == 0);
+	while (!reader.entered)
+		fail_unless(pthread_cond_wait(&reader.cond,
+					      &reader.mutex) == 0);
+
+	fail_unless(reclaim_label(backend, 1));
+	float replacement[] = {1000, 0};
+	fail_unless(insert(ops, backend, 65, replacement) == ANN_OK);
+	struct ann_candidate found[2];
+	uint32_t count;
+	ok(search(ops, backend, replacement, found, &count) == ANN_OK &&
+	   count == 2 && found[0].label == 65 && found[0].distance == 0,
+	   "the writer sees the replacement while the reader holds its root");
+	ops->destroy(backend);
+	struct ann_filter filter = {accept_odd_label, nullptr};
+	ok(snapshot_finds(view, 62, 63, &filter),
+	   "a second search uses private scratch on the same pinned root");
+	reader.resume = true;
+	fail_unless(pthread_cond_signal(&reader.cond) == 0);
+	fail_unless(pthread_mutex_unlock(&reader.mutex) == 0);
+	/* Release a shared root while the first search finishes using it. */
+	ops->destroy(sibling);
+	fail_unless(pthread_join(thread, nullptr) == 0);
+	ok(reader.success, "the paused search finishes with its original row");
+	fail_unless(pthread_cond_destroy(&reader.cond) == 0);
+	fail_unless(pthread_mutex_destroy(&reader.mutex) == 0);
+	ops->destroy(view);
+	ok(owner.bytes == 0 && views.bytes == 0 && owner.bad_free == 0 &&
+	   views.bad_free == 0, "the last reader releases both owners");
+	check_plan();
+	footer();
+}
+
+static bool
+match_snapshot_label(uint64_t label, const struct ann_vector *, void *ctx)
+{
+	return label == *static_cast<const uint64_t *>(ctx);
+}
+
+/** A missing expected vector means that this label was reclaimed. */
+static void
+check_snapshot_version(struct ann_backend *view, uint64_t label,
+		       const float *expected, const char *message)
+{
+	struct ann_filter filter = {match_snapshot_label, &label};
+	struct ann_search_control control = {};
+	control.work_limit = 100000;
+	struct ann_search_opts opts = {};
+	opts.candidate_limit = 2;
+	opts.query_dimension = 2;
+	opts.filter = &filter;
+	opts.control = &control;
+	float zero[] = {0, 0};
+	struct ann_candidate found[2];
+	uint32_t count = 0;
+	auto rc = ann_usearch_ops.search(view, expected != nullptr ?
+					 expected : zero, &opts, found, &count);
+	uint32_t wanted = expected != nullptr ? 1 : 0;
+	bool matches = rc == ANN_OK && count == wanted;
+	if (matches && count != 0)
+		matches = found[0].label == label && found[0].distance == 0;
+	ok(matches, "%s (status %d, count %u)", message, (int)rc, count);
+}
+
+/** GC affects only snapshots captured after it releases a version. */
+static void
+test_snapshot_reclaim(void)
+{
+	header();
+	plan(9);
+	const struct ann_backend_ops *ops = &ann_usearch_ops;
+	struct owner owner = {};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_config config = {2, ANN_L2, nullptr};
+	struct ann_backend *graph;
+	fail_unless(ops->create(&config, &memory, &graph) == ANN_OK);
+	float old[] = {1, 0}, other[] = {4, 0}, next[] = {8, 0};
+	fail_unless(insert(ops, graph, 11, old) == ANN_OK);
+	fail_unless(insert(ops, graph, 22, other) == ANN_OK);
+	fail_unless(ops->set_live(graph, 11, false) == ANN_OK);
+	struct ann_backend *retired, *reclaimed, *applied, *undone, *reused;
+	fail_unless(ops->snapshot(graph, &memory, &retired) == ANN_OK);
+	fail_unless(ops->reclaim(graph, 11) == ANN_OK);
+	fail_unless(ops->snapshot(graph, &memory, &reclaimed) == ANN_OK);
+	struct ann_change *change;
+	fail_unless(prepare_insert(ops, graph, 11, next, 2, &change) ==
+		    ANN_OK);
+	fail_unless(ops->apply(change, nullptr) == ANN_OK);
+	fail_unless(ops->snapshot(graph, &memory, &applied) == ANN_OK);
+	ops->rollback(change);
+	ops->finish(change);
+	fail_unless(ops->snapshot(graph, &memory, &undone) == ANN_OK);
+
+	/* Reuse the other slot while the old label still routes the graph. */
+	fail_unless(reclaim_label(graph, 22));
+	fail_unless(insert(ops, graph, 11, next) == ANN_OK);
+	fail_unless(ops->snapshot(graph, &memory, &reused) == ANN_OK);
+
+	struct ann_backend *outer, *committed;
+	fail_unless(prepare_insert(ops, graph, 33, old, 2, &change) ==
+		    ANN_OK);
+	fail_unless(ops->apply(change, nullptr) == ANN_OK);
+	fail_unless(ops->snapshot(graph, &memory, &outer) == ANN_OK);
+	fail_unless(insert(ops, graph, 44, other) == ANN_OK);
+	ops->rollback(change);
+	ops->finish(change);
+	fail_unless(ops->snapshot(graph, &memory, &committed) == ANN_OK);
+	ops->destroy(graph);
+
+	check_snapshot_version(retired, 11, old, "filter admits retired label");
+	check_snapshot_version(reclaimed, 11, nullptr,
+			       "reclaimed label is absent at capture");
+	check_snapshot_version(applied, 11, next, "pin retains applied row");
+	check_snapshot_version(undone, 11, nullptr,
+			       "undo restores an already reclaimed version");
+	check_snapshot_version(reused, 11, next,
+			       "only one physical version has the reused label");
+	check_snapshot_version(outer, 33, old, "pin precedes outer rollback");
+	check_snapshot_version(committed, 33, nullptr,
+			       "mixed rollback leaves only a routing slot");
+	check_snapshot_version(committed, 44, other, "inner insert survives");
+	struct ann_backend *views[] = {retired, reclaimed, applied, undone,
+				       reused, outer, committed};
+	for (auto *view : views)
+		ops->destroy(view);
+	ok(owner.bytes == 0 && owner.bad_free == 0, "release all roots");
+	check_plan();
+	footer();
+}
+
 int
 main(void)
 {
-	plan(29);
+	plan(31);
 	test_validation();
 	test_lookup_collisions();
 	test_destroy_pending();
@@ -1474,5 +1713,7 @@ main(void)
 	test_reuse_failures(true);
 	test_reuse_failures(false);
 	test_reuse_borrowed_owner();
+	test_snapshot_reclaim();
+	test_concurrent_snapshot();
 	return check_plan();
 }

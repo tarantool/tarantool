@@ -1090,10 +1090,223 @@ test_backend_contract(const char *backend_name)
 	footer();
 }
 
+static void
+test_snapshot_api(void)
+{
+	header();
+	plan(13);
+	const struct ann_backend_ops *ops = ann_backend_find("usearch");
+	struct owner owner = {0}, views = {0};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_memory view_memory = owner_memory(&views);
+	struct ann_config config = {2, ANN_L2, NULL};
+	struct ann_backend *backend, *view, *other;
+	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+	is(ops->snapshot(backend, &view_memory, NULL), ANN_INVALID,
+	   "snapshot requires an output address");
+	view = backend;
+	ok(ops->snapshot(NULL, &view_memory, &view) == ANN_INVALID &&
+	   view == NULL, "snapshot requires a source");
+	struct ann_memory invalid = view_memory;
+	invalid.alloc = NULL;
+	is(ops->snapshot(backend, &invalid, &view), ANN_INVALID,
+	   "snapshot needs an allocation callback");
+	invalid = view_memory;
+	invalid.free = NULL;
+	is(ops->snapshot(backend, &invalid, &view), ANN_INVALID,
+	   "snapshot needs a release callback");
+	views.fail_at = views.calls + 1;
+	view = backend;
+	size_t bytes = owner.bytes;
+	ok(ops->snapshot(backend, &view_memory, &view) == ANN_OUT_OF_MEMORY &&
+	   view == NULL && owner.bytes == bytes && views.bytes == 0,
+	   "snapshot OOM clears the output and preserves both owners");
+	float value[] = {1, 0};
+	fail_unless(insert(ops, backend, 1, value) == ANN_OK);
+	size_t calls = owner.calls;
+	fail_unless(ops->snapshot(backend, &view_memory, &view) == ANN_OK);
+	is(owner.calls, calls, "pinning a root takes no source storage");
+	struct ann_backend_stats stats;
+	ops->stat(view, &stats);
+	ok(stats.resident_bytes == views.bytes &&
+	   stats.lookup_bytes == 0, "a view charges its own header");
+	struct ann_change *change = NULL;
+	ok(prepare_insert(ops, view, 1, value, 2, &change) == ANN_INVALID &&
+	   change == NULL && ops->reserve(view, 8) == ANN_INVALID,
+	   "a snapshot rejects writes and capacity changes");
+	ok(ops->set_live(view, 1, false) == ANN_INVALID &&
+	   ops->reclaim(view, 1) == ANN_INVALID &&
+	   !ops->contains(view, 1) && !ops->is_live(view, 1),
+	   "a snapshot has no mutable label lookup");
+	other = backend;
+	ok(ops->snapshot(view, &view_memory, &other) == ANN_INVALID &&
+	   other == NULL, "a frozen handle cannot create another snapshot");
+	uint64_t size;
+	ok(ops->reclaimable(view, &size) == 0 && size == 1,
+	   "snapshot reports its physical size and no reusable slots");
+	struct ann_search_control control = search_control(UINT64_MAX);
+	struct ann_search_opts opts = {
+		.query_dimension = 2,
+		.control = &control,
+	};
+	uint32_t count = 7;
+	ok(ops->search(view, value, &opts, NULL, &count) == ANN_INVALID &&
+	   count == 0, "an empty request still needs a visibility filter");
+	ops->destroy(view);
+	ops->destroy(backend);
+	ok(owner.bytes == 0 && views.bytes == 0 && owner.bad_free == 0 &&
+	   views.bad_free == 0, "snapshot and source release their storage");
+	check_plan();
+	footer();
+}
+
+/** Use completed query work as a deterministic monotonic clock. */
+static uint64_t
+search_work_clock(void *ctx)
+{
+	return ((const struct ann_search_control *)ctx)->work_done;
+}
+
+static void
+test_snapshot_lifetime(void)
+{
+	header();
+	plan(7);
+	const struct ann_backend_ops *ops = ann_backend_find("usearch");
+	struct owner owner = {0}, views = {0};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_memory view_memory = owner_memory(&views);
+	struct ann_config config = {2, ANN_L2, NULL};
+	struct ann_backend *backend, *during;
+	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+	float original[] = {1, 0}, query[] = {0, 0};
+	fail_unless(insert(ops, backend, 1, original) == ANN_OK);
+	fail_unless(ops->set_live(backend, 1, false) == ANN_OK);
+	fail_unless(ops->reclaim(backend, 1) == ANN_OK);
+	alignas(float) char packed[1 + 2 * sizeof(float)];
+	embedding_f32le_store(packed + 1, 0, 9);
+	embedding_f32le_store(packed + 1, 1, 0);
+	int released = 0;
+	struct ann_vector *borrowed = ann_vector_borrow(
+		&memory, packed + 1, 2, &released, release_borrowed);
+	fail_unless(borrowed != NULL);
+	struct ann_change *change;
+	fail_unless(ops->prepare_shared(backend, 2, borrowed, &change) ==
+		    ANN_OK);
+	ann_vector_unref(borrowed);
+	fail_unless(ops->apply(change, NULL) == ANN_OK);
+	fail_unless(ops->snapshot(backend, &view_memory, &during) == ANN_OK);
+	size_t calls = owner.calls;
+	ops->rollback(change);
+	ops->finish(change);
+	is(owner.calls, calls,
+	   "rollback of a pinned root allocates nothing");
+	ops->destroy(backend);
+	struct ann_search_control control = search_control(UINT64_MAX);
+	struct ann_filter filter = {accept_any_label, NULL};
+	struct ann_search_opts opts = {
+		.candidate_limit = 1,
+		.query_dimension = 2,
+		.filter = &filter,
+		.control = &control,
+	};
+	struct ann_candidate found;
+	uint32_t count;
+	ok(ops->search(during, query, &opts, &found, &count) == ANN_OK &&
+	   count == 1 && found.label == 2 && found.distance == 81 &&
+	   found.vector == borrowed && released == 0,
+	   "pin taken during apply retains borrowed coordinates after rollback");
+	uint64_t cost = control.work_done;
+	fail_unless(cost > opts.query_dimension);
+	control = search_control(cost - 1);
+	ok(ops->search(during, query, &opts, &found, &count) ==
+	   ANN_WORK_LIMIT && count == 0 && control.work_done == cost - 1,
+	   "exhausted work limit publishes no snapshot results");
+	control = search_control(UINT64_MAX);
+	control.ctx = &control;
+	control.now_ns = search_work_clock;
+	control.deadline_ns = cost;
+	ok(ops->search(during, query, &opts, &found, &count) == ANN_TIMEOUT &&
+	   count == 0, "snapshot honors a deadline during traversal");
+	control = search_control(UINT64_MAX);
+	control.should_stop = always_stop;
+	ok(ops->search(during, query, &opts, &found, &count) == ANN_STOPPED &&
+	   count == 0, "cancelled snapshot search publishes no results");
+	ops->destroy(during);
+	is(released, 1, "last snapshot releases the borrowed owner once");
+	ok(owner.bytes == 0 && views.bytes == 0 && owner.bad_free == 0 &&
+	   views.bad_free == 0, "source and views free their own storage");
+	check_plan();
+	footer();
+}
+
+static void
+test_snapshot_write_failure(void)
+{
+	header();
+	plan(3);
+	const struct ann_backend_ops *ops = ann_backend_find("usearch");
+	struct owner owner = {0}, views = {0};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_memory view_memory = owner_memory(&views);
+	struct ann_config config = {2, ANN_L2, NULL};
+	struct ann_backend *backend, *view;
+	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+	float original[] = {1, 0}, replacement[] = {9, 0};
+	fail_unless(insert(ops, backend, 1, original) == ANN_OK);
+	fail_unless(ops->snapshot(backend, &view_memory, &view) == ANN_OK);
+	struct ann_change *change;
+	fail_unless(prepare_insert(ops, backend, 2, replacement, 2,
+				   &change) == ANN_OK);
+	size_t calls = owner.calls;
+	fail_unless(ops->apply(change, NULL) == ANN_OK);
+	size_t steps = owner.calls - calls;
+	ops->rollback(change);
+	ops->finish(change);
+	ok(steps > 0, "measure allocations for a write to a pinned graph");
+	size_t bytes = owner.bytes;
+	struct ann_search_control control = search_control(UINT64_MAX);
+	struct ann_filter filter = {accept_any_label, NULL};
+	struct ann_search_opts opts = {
+		.candidate_limit = 2,
+		.query_dimension = 2,
+		.filter = &filter,
+		.control = &control,
+	};
+	size_t point;
+	for (point = 1; point <= steps; ++point) {
+		fail_unless(prepare_insert(ops, backend, 2, replacement,
+					   2, &change) == ANN_OK);
+		owner.fail_at = owner.calls + point;
+		enum ann_status status = ops->apply(change, NULL);
+		owner.fail_at = 0;
+		calls = owner.calls;
+		ops->rollback(change);
+		ops->finish(change);
+		struct ann_candidate found[2];
+		uint32_t count;
+		control.work_done = 0;
+		if (status != ANN_OUT_OF_MEMORY || owner.calls != calls ||
+		    owner.bytes != bytes || ops->contains(backend, 2) ||
+		    ops->search(view, original, &opts, found, &count) !=
+		    ANN_OK || count != 1 || found[0].label != 1 ||
+		    found[0].distance != 0)
+			break;
+	}
+	ok(point > steps, "failed write preserves the frozen root (%zu of %zu)",
+	   point, steps);
+	ops->destroy(backend);
+	ops->destroy(view);
+	ok(owner.bytes == 0 && views.bytes == 0 && owner.bad_free == 0 &&
+	   views.bad_free == 0, "all failed writes release their storage");
+	check_plan();
+	footer();
+}
+
 int
 main(void)
 {
-	plan(16);
+	plan(19);
 	test_numeric();
 	test_search_control();
 	test_validation();
@@ -1110,5 +1323,8 @@ main(void)
 	test_failure();
 	test_backend_contract("flat");
 	test_backend_contract("usearch");
+	test_snapshot_api();
+	test_snapshot_lifetime();
+	test_snapshot_write_failure();
 	return check_plan();
 }
