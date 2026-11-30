@@ -2313,6 +2313,8 @@ sqlFindInIndex(Parse * pParse,	/* Parsing context */
 			for (uint32_t k = 0; k < space->index_count &&
 			     eType == 0; ++k) {
 				struct index *idx = space->index[k];
+				if (idx->def->type == VECTOR)
+					continue;
 				Bitmask colUsed; /* Columns of the index used */
 				Bitmask mCol;	/* Mask for the current column */
 				uint32_t part_count =

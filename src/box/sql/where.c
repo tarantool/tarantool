@@ -2201,6 +2201,8 @@ whereLoopAddBtree(WhereLoopBuilder * pBuilder,	/* WHERE clause information */
 	for (uint32_t i = 0; i < idx_count; iSortIdx++, i++) {
 		if (i > 0)
 			probe = space->index[i]->def;
+		if (probe->type == VECTOR)
+			continue;
 		/* Such index may possibly contain not all tuples, so skip it */
 		if (pSrc->pIBIndex == NULL && probe->key_def->has_exclude_null)
 			continue;

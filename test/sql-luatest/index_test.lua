@@ -154,3 +154,43 @@ g.test_on_conflict = function(cg)
         t.assert_str_contains(err.message, exp_err)
     end)
 end
+
+g.test_vector_index = function(cg)
+    t.skip_if(cg.params.engine ~= 'memtx', 'VECTOR is a memtx index')
+    cg.server:exec(function()
+        local s = box.schema.space.create('vectors', {format = {
+            {name = 'id', type = 'unsigned'}, {name = 'v', type = 'any'},
+        }})
+        s:create_index('pk')
+        s:create_index('vec', {type = 'experimental.vector', dimension = 2,
+                               unique = false, parts = {{2, 'embedding'}}})
+        -- VECTOR cannot provide ordered scans or membership tests.
+        t.assert_equals(box.execute('SELECT id FROM vectors ORDER BY v').rows,
+                        {})
+        local sql = 'SELECT id FROM vectors WHERE id = 42 AND v IN ' ..
+                    '(SELECT v FROM vectors)'
+        t.assert_equals(box.execute(sql).rows, {})
+        s:insert{1, require('experimental.embedding').new({1, 0})}
+        t.assert_equals(box.execute('SELECT COUNT(*) FROM vectors').rows, {{1}})
+        for _, seq_scan in ipairs({false, true}) do
+            box.space._session_settings:update('sql_seq_scan',
+                                               {{'=', 2, seq_scan}})
+            sql = 'SELECT COUNT(*) FROM vectors INDEXED BY vec'
+            local _, count_err = box.prepare(sql)
+            sql = 'SELECT id FROM vectors INDEXED BY vec WHERE v IS NULL'
+            local _, where_err = box.prepare(sql)
+            box.space._session_settings:update('sql_seq_scan', {{'=', 2, true}})
+            t.assert_equals(count_err.code, box.error.UNSUPPORTED)
+            t.assert_equals(where_err.code, box.error.UNSUPPORTED)
+        end
+        local widths = {}
+        for _, row in ipairs(box.execute('PRAGMA stats').rows) do
+            if row[1] == 'vectors' and row[2] ~= box.NULL then
+                t.assert_not_equals(row[2], 'vec')
+                widths[row[2]] = row[3]
+            end
+        end
+        t.assert_gt(widths.pk, 0)
+        s:drop()
+    end)
+end
