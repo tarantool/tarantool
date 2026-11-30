@@ -16,6 +16,8 @@ struct index;
 struct index_def;
 struct memtx_engine;
 struct port;
+struct index_read_view;
+struct index_read_view_iterator;
 
 /** Options for a live VECTOR index search. */
 struct memtx_vector_search_opts {
@@ -51,6 +53,12 @@ int
 memtx_vector_index_select(struct index *index, const char *key,
 			  const struct memtx_vector_search_opts *opts,
 			  struct port *port, double *distances);
+
+/** Materialize a bounded NEIGHBOR result from a read-view HNSW snapshot. */
+int
+memtx_vector_read_view_select(struct index_read_view *view,
+			      const char *key, uint32_t limit, bool pagination,
+			      struct index_read_view_iterator *it);
 
 #if defined(__cplusplus)
 } /* extern "C" */

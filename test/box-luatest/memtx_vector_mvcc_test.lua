@@ -648,7 +648,7 @@ g.test_uncommitted_versions_survive_generation_switch = function(cg)
     end)
 end
 
-g.test_repeated_coordinates_with_reader_rollback = function(cg)
+g.test_repeated_coordinates_with_reader_rollback_and_snapshots = function(cg)
     cg.server:exec(function()
         local proxy = require('test.box.lua.txn_proxy')
         local e = require('experimental.embedding').new
@@ -676,6 +676,7 @@ g.test_repeated_coordinates_with_reader_rollback = function(cg)
         s:replace{1, b, 'B'}
         check(idx, b, 'B')
         t.assert_equals(idx:stat().slots.nodes, 2)
+        local rv_b = box.read_view.open()
         s:replace{1, a, 'second A'}
         check(idx, a, 'second A')
         t.assert_equals(idx:stat().slots.nodes, 3)
@@ -690,7 +691,18 @@ g.test_repeated_coordinates_with_reader_rollback = function(cg)
         check(idx, b, 'uncommitted B')
         box.rollback()
         check(idx, a, 'second A')
+        -- Both A nodes match the primary snapshot, but only one may
+        -- contribute to limit or search width.
         s:insert{2, b, 'other'}
+        local rv_a = box.read_view.open()
+        local function check_distinct()
+            local frozen = rv_a.space.vector_mvcc.index.vec
+            local opts = {iterator = 'neighbor', limit = 2}
+            t.assert_equals(frozen:select({a}, opts), {
+                {1, a, 'second A'}, {2, b, 'other'},
+            })
+        end
+        rv_a:with(check_distinct)
         t.assert_equals(reader(read), {1, 'first A'})
         t.assert_equals(reader:commit(), '')
         reader:close()
@@ -700,5 +712,13 @@ g.test_repeated_coordinates_with_reader_rollback = function(cg)
         s:delete{2}
         box.internal.memtx_tx_gc(1000)
         t.assert_equals(idx:stat().slots.embeddings, 0)
+        s:insert{2, b, 'reused slot'}
+        idx:drop()
+        rv_b:with(function()
+            check(rv_b.space.vector_mvcc.index.vec, b, 'B')
+        end)
+        rv_a:with(check_distinct)
+        rv_b:close()
+        rv_a:close()
     end)
 end
