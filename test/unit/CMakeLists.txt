@@ -135,6 +135,12 @@ create_unit_test(PREFIX ann_memory
                          ${PROJECT_SOURCE_DIR}/src/box/ann_memory.c
                  LIBRARIES ann_backends core unit)
 
+create_unit_test(PREFIX ann_tuple_map
+                 SOURCES ann_tuple_map.c core_test_utils.c
+                         ${PROJECT_SOURCE_DIR}/src/box/ann_tuple_map.c
+                         ${PROJECT_SOURCE_DIR}/src/box/ann_memory.c
+                 LIBRARIES core unit)
+
 create_unit_test(PREFIX ann_usearch
                  SOURCES ann_usearch.cc core_test_utils.c
                          ${PROJECT_SOURCE_DIR}/src/box/ann_memory.c
