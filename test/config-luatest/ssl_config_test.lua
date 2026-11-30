@@ -11,18 +11,10 @@ local yaml = require('yaml')
 local json = require('json')
 local helpers = require('luatest.helpers')
 local uri = require('uri')
-local fun = require('fun')
 local clock = require('clock')
 local fiber = require('fiber')
 
 -- {{{ Common test config.
-
-local common = {
-    -- https://github.com/tarantool/tarantool-ee/issues/1667
-    gh1667_solved = true,
-    -- https://github.com/tarantool/tarantool-ee/issues/1672
-    gh1672_solved = true
-}
 
 local want_to_skip = {
     test_net_box_conn = false,
@@ -852,9 +844,6 @@ local function cluster_check_repl_status(cl, opts)
     checks('table', {
         skip = '?boolean',
         check_config = '?boolean',
-        gh1667_solved = '?boolean',
-        gh1672_solved = '?boolean',
-        gh1672_case = '?boolean',
         store_to = '?string',
         -- Log each server replication status in cluster_check_repl_status.
         -- values: 'peer' | 'all' | 'none'.
@@ -867,9 +856,6 @@ local function cluster_check_repl_status(cl, opts)
     end
 
     local check_config = opts.check_config or false
-    local gh1667_solved = opts.gh1667_solved or false
-    local gh1672_solved = opts.gh1672_solved or false
-    local gh1672_case = opts.gh1672_case or false
     local store_to = opts.store_to
     local debug_log_repl_info = opts.debug_log_repl_info or 'none'
 
@@ -953,34 +939,8 @@ local function cluster_check_repl_status(cl, opts)
 
         -- Check replication peer parameters equals to defined by config.
         if check_config then
-            local instances = cluster_collect_instances(cl)
-            local function must_check(name)
-                if gh1667_solved and gh1672_solved then
-                    return true
-                elseif not gh1672_solved and gh1672_case then
-                    return false
-                end
-                -- Check gh-1667 case.
-                local name_i, self_i
-                for i, n in ipairs(instances) do
-                    if n == server.alias then
-                        self_i = i
-                    elseif n == name then
-                        name_i = i
-                    end
-                end
-                t.assert(name_i ~= nil)
-                t.assert(self_i ~= nil)
-                return name_i > self_i
-            end
-
             for _, repl in pairs(repl_info) do
-                -- luacheck: ignore 542
-                if repl.name == server.alias then
-                elseif not must_check(repl.name) then
-                    log.info(string.format('skip check server %s '..
-                        'repl peer to %s', server.alias, repl.name))
-                else -- repl.name ~= server.alias
+                if repl.name ~= server.alias then
                     local peers_eq = utils.uri_equal(
                         repl.upstream.peer, repl.cfg_peer)
                     t.assert(peers_eq, string.format(
@@ -1015,7 +975,6 @@ g2.cases = {
             s2 = 'NC_CA2_S1_H2',
             c2 = 'NC_CA2_C1_H2',
         },
-        i1_peer_changed = true,
     },
     ['Ciphers changed (H1 -> any), certs not changed, no CA'] = {
         set1 = {
@@ -1030,7 +989,6 @@ g2.cases = {
             s2 = 'NC_CA2_S1',
             c2 = 'NC_CA2_C1',
         },
-        i1_peer_changed = false,
     },
     ['Ciphers changed (any -> H1), certs not changed, no CA'] = {
         set1 = {
@@ -1045,7 +1003,6 @@ g2.cases = {
             s2 = 'NC_CA2_S1_H1',
             c2 = 'NC_CA2_C1_H1',
         },
-        i1_peer_changed = false,
     },
     ['Certs changed, no CA'] = {
         set1 = {
@@ -1060,7 +1017,6 @@ g2.cases = {
             s2 = 'NC_CA1_S1',
             c2 = 'NC_CA1_C1',
         },
-        i1_peer_changed = false,
     },
     ['Certs not changed, CA added'] = {
         set1 = {
@@ -1075,7 +1031,6 @@ g2.cases = {
             s2 = 'CA1_S1',
             c2 = 'CA1_C1',
         },
-        i1_peer_changed = false,
     },
     ['Certs changed, CA changed'] = {
         set1 = {
@@ -1090,7 +1045,6 @@ g2.cases = {
             s2 = 'CA2_S1',
             c2 = 'CA2_C1',
         },
-        i1_peer_changed = true,
     },
 }
 
@@ -1102,10 +1056,6 @@ g2.test_replication_ssl_reconfig = function(cg)
     local tc = test_cfg.test_replication_ssl_reconfig
 
     local p = g2.cases[cg.params.case]
-    local i1_peer_expect_changed = common.gh1672_solved and true or
-        p.i1_peer_changed
-    -- i2 peer never changes, this is additional check for gh-1667 case.
-    local i2_peer_expect_changed = common.gh1667_solved
 
     local check_repl_common_opts = {
         debug_log_repl_info = tc.debug_log_repl_info,
@@ -1171,17 +1121,14 @@ g2.test_replication_ssl_reconfig = function(cg)
         t.assert_equals(actual.ca_file, expected_params.ca_file)
     end
 
-    local chk_set
     -- Check i1 to i2 peer changes.
     local i1up2 = cl.old_repl_info.i1[2].upstream
-    t.assert_equals(i1up2.peer_changed, i1_peer_expect_changed)
-    chk_set = i1_peer_expect_changed and p.set2 or p.set1
-    check_params(i1up2.peer, CERTS[chk_set.s1])
+    t.assert(i1up2.peer_changed)
+    check_params(i1up2.peer, CERTS[p.set2.s1])
     -- Check i2 to i1 peer changes.
     local i2up1 = cl.old_repl_info.i2[1].upstream
-    t.assert_equals(i2up1.peer_changed, i2_peer_expect_changed)
-    chk_set = i2_peer_expect_changed and p.set2 or p.set1
-    check_params(i2up1.peer, CERTS[chk_set.s2])
+    t.assert(i2up1.peer_changed)
+    check_params(i2up1.peer, CERTS[p.set2.s2])
 
     cl:drop()
 end
@@ -1310,9 +1257,10 @@ g.test_replication_and_connpool_ssl_reconfig = function()
         tc.mode = 'connpool'
     end
 
-    local check_repl_common_opts = {
+    local check_repl_opts = {
         skip = tc.mode == 'connpool',
         debug_log_repl_info = tc.debug_log_repl_info,
+        check_config = true,
         -- Informative only, not used in this test.
         store_to = 'old_repl_info',
     }
@@ -1353,14 +1301,7 @@ g.test_replication_and_connpool_ssl_reconfig = function()
     cluster_wait_for_fullmesh(cl)
     done_tm()
 
-    cluster_check_repl_status(cl, fun.chain({
-        check_config = true,
-        -- Don't skip checks due to startup.
-        gh1667_solved = true,
-        -- Don't skip checks due to startup.
-        gh1672_solved = true,
-        gh1672_case = false,
-    }, check_repl_common_opts):tomap())
+    cluster_check_repl_status(cl, check_repl_opts)
     cluster_check_connpool(cl, nil, check_connpool_opts)
 
     done_tm = start_tm('Reload with SSL certs, no CA.')
@@ -1374,12 +1315,7 @@ g.test_replication_and_connpool_ssl_reconfig = function()
     cluster_wait_for_fullmesh(cl)
     done_tm()
 
-    cluster_check_repl_status(cl, fun.chain({
-        check_config = true,
-        gh1667_solved = common.gh1667_solved,
-        gh1672_solved = common.gh1672_solved,
-        gh1672_case = false,
-    }, check_repl_common_opts):tomap())
+    cluster_check_repl_status(cl, check_repl_opts)
     cluster_check_connpool(cl, false, check_connpool_opts)
     cluster_drop_stale_iproto_connections(cl)
     cluster_check_connpool(cl, true, check_connpool_opts)
@@ -1395,12 +1331,7 @@ g.test_replication_and_connpool_ssl_reconfig = function()
     cluster_wait_for_fullmesh(cl)
     done_tm()
 
-    cluster_check_repl_status(cl, fun.chain({
-        check_config = true,
-        gh1667_solved = common.gh1667_solved,
-        gh1672_solved = common.gh1672_solved,
-        gh1672_case = true,
-    }, check_repl_common_opts):tomap())
+    cluster_check_repl_status(cl, check_repl_opts)
     cluster_check_connpool(cl, false, check_connpool_opts)
     cluster_drop_stale_iproto_connections(cl)
     cluster_check_connpool(cl, true, check_connpool_opts)
@@ -1416,12 +1347,7 @@ g.test_replication_and_connpool_ssl_reconfig = function()
     cluster_wait_for_fullmesh(cl)
     done_tm()
 
-    cluster_check_repl_status(cl, fun.chain({
-        check_config = true,
-        gh1667_solved = common.gh1667_solved,
-        gh1672_solved = common.gh1672_solved,
-        gh1672_case = false,
-    }, check_repl_common_opts):tomap())
+    cluster_check_repl_status(cl, check_repl_opts)
     cluster_check_connpool(cl, false, check_connpool_opts)
     cluster_drop_stale_iproto_connections(cl)
     cluster_check_connpool(cl, true, check_connpool_opts)
@@ -1437,12 +1363,7 @@ g.test_replication_and_connpool_ssl_reconfig = function()
     cluster_wait_for_fullmesh(cl)
     done_tm()
 
-    cluster_check_repl_status(cl, fun.chain({
-        check_config = true,
-        gh1667_solved = common.gh1667_solved,
-        gh1672_solved = common.gh1672_solved,
-        gh1672_case = false,
-    }, check_repl_common_opts):tomap())
+    cluster_check_repl_status(cl, check_repl_opts)
     cluster_check_connpool(cl, false, check_connpool_opts)
     cluster_drop_stale_iproto_connections(cl)
     cluster_check_connpool(cl, true, check_connpool_opts)
