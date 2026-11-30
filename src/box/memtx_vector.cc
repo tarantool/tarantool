@@ -10,9 +10,11 @@
 #include "ann_memory.h"
 #include "box.h"
 #include "clock.h"
+#include "errinj.h"
 #include "error.h"
 #include "fiber.h"
 #include "index.h"
+#include "iproto_constants.h"
 #include "lib/ann/ann_backend.h"
 #include "lib/ann/ann_hnsw.h"
 #include "lib/ann/ann_numeric.h"
@@ -20,8 +22,12 @@
 #include "memtx_engine.h"
 #include "memtx_index.h"
 #include "memtx_tx.h"
+#include "mp_embedding.h"
 #include "mp_extension_types.h"
+#include "port.h"
+#include "rmean.h"
 #include "small/rb.h"
+#include "small/region.h"
 #include "space.h"
 #include "space_cache.h"
 #include "trivia/util.h"
@@ -108,6 +114,61 @@ vector_set_head(struct memtx_vector_index *index, struct vector_node *node,
 	nodes_insert(&index->nodes, node);
 }
 
+/** Request-local state shared by graph traversal and tuple lookups. */
+struct vector_search {
+	/** Shared work and time limits for search and result lookups. */
+	struct ann_search_control control;
+	/** Original request deadline for reporting timeout errors. */
+	uint64_t deadline;
+	/** Query coordinates in native byte order. */
+	float *query;
+	/** Ordered results, or NULL if the search can be skipped. */
+	struct ann_candidate *candidates;
+	/** HNSW search width and tie-breaking rules. */
+	struct ann_hnsw_search_opts algorithm;
+	/** Backend options for this search. */
+	struct ann_search_opts opts;
+};
+
+/** Read context shared by the ANN candidate predicate. */
+struct vector_index_filter_ctx {
+	/** Index holding the candidate entry. */
+	struct memtx_vector_index *index;
+	/** Space needed for memtx version clarification. */
+	struct space *space;
+	/** Transaction whose visible version is selected. */
+	struct txn *txn;
+	/** Search budget and query data. */
+	struct vector_search search;
+	/** First budget failure detected inside a predicate. */
+	enum ann_status status;
+};
+
+/** Start at the physical entry, exactly as a regular secondary index does. */
+static struct tuple *
+vector_visible_tuple(struct vector_index_filter_ctx *filter,
+		     const struct ann_vector *vector)
+{
+	auto *node = vector_key_from_vector(vector)->entry;
+	if (node == NULL)
+		return NULL;
+	filter->status = ann_search_control_step(&filter->search.control);
+	if (filter->status != ANN_OK)
+		return NULL;
+	return memtx_tx_tuple_clarify(filter->txn, filter->space,
+				      &filter->index->base, node->head);
+}
+
+/** Check tuple visibility before admitting a result. */
+static bool
+vector_index_filter(uint64_t label, const struct ann_vector *vector, void *ctx)
+{
+	(void)label;
+	struct vector_index_filter_ctx *filter =
+		(struct vector_index_filter_ctx *)ctx;
+	return vector_visible_tuple(filter, vector) != NULL;
+}
+
 /** Report a backend failure through the Tarantool diagnostic area. */
 static int
 vector_index_diag(enum ann_status status, const char *what)
@@ -167,6 +228,20 @@ vector_index_control(void)
 	return control;
 }
 
+/** Return the packed coordinates of an embedding of the given dimension. */
+static const char *
+vector_embedding_data(const char *data, uint32_t dimension)
+{
+	if (data == NULL || mp_typeof(*data) != MP_EXT)
+		return NULL;
+	uint32_t size;
+	int8_t type;
+	const char *bytes = mp_decode_ext(&data, &type, &size);
+	if (type != MP_EMBEDDING || size != dimension * sizeof(float))
+		return NULL;
+	return bytes;
+}
+
 /** Use the same metric for query validation and graph search. */
 static enum ann_metric
 vector_metric(enum vector_index_distance_type distance)
@@ -181,6 +256,248 @@ vector_metric(enum vector_index_distance_type distance)
 	default:
 		unreachable();
 	}
+}
+
+/** Validate coordinates when the request can skip backend search entirely. */
+static int
+memtx_vector_validate_query(const struct index_def *def, const float *v)
+{
+	enum ann_metric metric = vector_metric(def->opts.vector_distance);
+	if (ann_vector_validate_f32(v, def->opts.dimension, metric) == ANN_OK)
+		return 0;
+	if (metric == ANN_COSINE)
+		diag_set(IllegalParams, "Cosine distance requires a finite, "
+			 "nonzero vector");
+	else
+		diag_set(IllegalParams, "VECTOR coordinates must be finite");
+	return -1;
+}
+
+/** Compare primary keys retained by the coordinate owners of two candidates. */
+static int
+memtx_vector_compare_candidates(const struct ann_candidate *a,
+				const struct ann_candidate *b, void *key_def)
+{
+	auto *left = vector_key_from_vector(a->vector);
+	auto *right = vector_key_from_vector(b->vector);
+	const char *l = left->key, *r = right->key;
+	uint32_t nl = mp_decode_array(&l), nr = mp_decode_array(&r);
+	return key_compare(l, nl, HINT_NONE, r, nr, HINT_NONE,
+			   (struct key_def *)key_def);
+}
+
+/** Use the earlier of the requested timeout and the fiber slice. */
+static struct ann_search_control
+memtx_vector_search_control(uint64_t deadline)
+{
+	struct ann_search_control control = vector_index_control();
+	if (control.deadline_ns == 0 || deadline < control.deadline_ns)
+		control.deadline_ns = deadline;
+	struct errinj *inj = errinj(ERRINJ_VECTOR_WORK_LIMIT, ERRINJ_INT);
+	if (inj != NULL && inj->iparam > 0)
+		control.work_limit = inj->iparam;
+	return control;
+}
+
+/** Report the deadline that stopped the search or its visibility filter. */
+static int
+memtx_vector_search_diag(enum ann_status status,
+			 const struct vector_search *search)
+{
+	if (status == ANN_TIMEOUT) {
+		if (search->control.deadline_ns < search->deadline)
+			diag_set(FiberSliceIsExceeded);
+		else
+			diag_set(ClientError, ER_TIMEOUT);
+		return -1;
+	}
+	return vector_index_diag(status, "search");
+}
+
+/** Check the deadline and cancellation outside the graph traversal. */
+static int
+memtx_vector_search_poll(struct vector_search *search)
+{
+	enum ann_status status = ann_search_control_poll(&search->control);
+	return memtx_vector_search_diag(status, search);
+}
+
+/** Validate the query key before running on-select triggers. */
+static const char *
+memtx_vector_search_key(struct index_def *def,
+			const struct memtx_vector_search_opts *opts)
+{
+	if (def->type != VECTOR) {
+		diag_set(ClientError, ER_UNSUPPORTED,
+			 tt_sprintf("%s index", index_type_strs[def->type]),
+			 "vector_search()");
+		return NULL;
+	}
+	const char *key = opts->key;
+	uint32_t part_count = mp_decode_array(&key);
+	if (part_count != 1) {
+		diag_set(ClientError, ER_EXACT_MATCH, 1, part_count);
+		return NULL;
+	}
+	return key;
+}
+
+/** Validate the arguments passed by the Lua bindings. */
+static int
+memtx_vector_search_check_opts(const struct memtx_vector_search_opts *request)
+{
+	if (request->limit > 1024) {
+		diag_set(ClientError, ER_UNSUPPORTED, "VECTOR index",
+			 "limits above 1024");
+		return -1;
+	}
+	return 0;
+}
+
+/** Decode the query before allocating the result buffer. */
+static int
+memtx_vector_search_prepare(struct vector_search *search,
+			    const struct index_def *def, const char *key,
+			    const struct memtx_vector_search_opts *request,
+			    uint64_t started)
+{
+	struct region *region = &fiber()->gc;
+	size_t size;
+	search->deadline = started + 1000000000;
+	search->control = memtx_vector_search_control(search->deadline);
+	uint32_t dimension = def->opts.dimension;
+	const char *bytes = vector_embedding_data(key, dimension);
+	if (bytes == NULL) {
+		diag_set(IllegalParams, "VECTOR query must contain %u finite "
+			 "float32 coordinates", dimension);
+		return -1;
+	}
+	search->query = region_alloc_array(region, float, dimension, &size);
+	if (search->query == NULL) {
+		diag_set(OutOfMemory, size, "region_alloc_array", "query");
+		return -1;
+	}
+	for (uint32_t i = 0; i < dimension; ++i)
+		search->query[i] = embedding_f32le_load(bytes, i);
+	if (memtx_vector_search_poll(search) != 0)
+		return -1;
+	if (request->limit == 0)
+		return memtx_vector_validate_query(def, search->query);
+	search->candidates = region_alloc_array(region, struct ann_candidate,
+						request->limit, &size);
+	if (search->candidates == NULL) {
+		diag_set(OutOfMemory, size, "region_alloc_array", "candidates");
+		return -1;
+	}
+	search->algorithm.expansion = def->opts.vector_ef_search;
+	search->algorithm.compare_equal = memtx_vector_compare_candidates;
+	search->algorithm.compare_ctx = def->pk_def;
+	search->opts.candidate_limit = request->limit;
+	search->opts.query_dimension = dimension;
+	search->opts.control = &search->control;
+	search->opts.algorithm = &search->algorithm;
+	return 0;
+}
+
+/** Materialize visible tuples. */
+static int
+memtx_vector_index_search(struct vector_index_filter_ctx *ctx, const char *key,
+			  const struct memtx_vector_search_opts *request,
+			  struct port *port)
+{
+	struct memtx_vector_index *index = ctx->index;
+	struct index *base = &index->base;
+	if (memtx_vector_search_check_opts(request) != 0)
+		return -1;
+	uint64_t started = vector_index_now_ns(NULL);
+	RegionGuard region_guard(&fiber()->gc);
+	struct vector_search *search = &ctx->search;
+	struct ann_filter filter = {vector_index_filter, ctx};
+	enum ann_status status;
+	uint32_t count = 0;
+	if (memtx_vector_search_prepare(search, base->def, key, request,
+					started) != 0)
+		return -1;
+	if (box_check_slice() != 0)
+		return -1;
+	if (search->candidates == NULL)
+		return 0;
+	search->opts.filter = &filter;
+	status = index->ops->search(index->backend, search->query,
+				    &search->opts, search->candidates, &count);
+	if (ctx->status != ANN_OK)
+		status = ctx->status;
+	if (status == ANN_INVALID &&
+	    memtx_vector_validate_query(base->def, search->query) != 0)
+		return -1;
+	if (memtx_vector_search_diag(status, search) != 0)
+		return -1;
+	/* A new graph entry may enter the result of a neighbor search. */
+	memtx_tx_track_full_scan(ctx->txn, ctx->space, base);
+	for (uint32_t i = 0; i < count; ++i) {
+		struct tuple *tuple = vector_visible_tuple(
+			ctx, search->candidates[i].vector);
+		if (tuple == NULL) {
+			assert(ctx->status != ANN_OK);
+			memtx_vector_search_diag(ctx->status, search);
+			return -1;
+		}
+		port_c_add_tuple(port, tuple);
+	}
+	/* The last candidate may have a long MVCC chain. */
+	return memtx_vector_search_poll(search);
+}
+
+int
+memtx_vector_search(uint32_t space_id, uint32_t index_id,
+		    const struct memtx_vector_search_opts *opts,
+		    struct port *port)
+{
+	rmean_collect(rmean_box, IPROTO_SELECT, 1);
+	struct space *space = space_cache_find(space_id);
+	if (space == NULL || access_check_space(space, PRIV_R) != 0)
+		return -1;
+	struct index *index = index_find(space, index_id);
+	if (index == NULL)
+		return -1;
+	struct vector_index_filter_ctx ctx = {};
+	const char *key = memtx_vector_search_key(index->def, opts);
+	if (key == NULL)
+		return -1;
+	box_run_on_select(space, index, ITER_NEIGHBOR, opts->key);
+	struct txn_ro_savepoint svp;
+	if (txn_begin_ro_stmt(space, &ctx.txn, &svp) != 0)
+		return -1;
+	ctx.space = space;
+	ctx.index = (struct memtx_vector_index *)index;
+	struct index_weak_ref ref;
+	index_weak_ref_create(&ref, index);
+	index_ref(index);
+	struct port result;
+	port_c_create(&result);
+	int rc = memtx_vector_index_search(&ctx, key, opts, &result);
+	if (rc == 0) {
+		const struct port_c_entry *entry = port_get_c_entries(&result);
+		while (entry != NULL) {
+			rc = box_check_slice();
+			if (rc != 0)
+				break;
+			/* Tuple preparation may replace the space. */
+			space = index_weak_ref_get_space(&ref);
+			if (space == NULL)
+				break;
+			struct tuple *tuple = entry->tuple;
+			rc = memtx_prepare_result_tuple(space, &tuple);
+			if (rc != 0)
+				break;
+			port_c_add_tuple(port, tuple);
+			entry = entry->next;
+		}
+	}
+	port_destroy(&result);
+	index_unref(index);
+	txn_end_ro_stmt(ctx.txn, &svp);
+	return rc;
 }
 
 /** Get packed coordinates of the dimension required by the index. */

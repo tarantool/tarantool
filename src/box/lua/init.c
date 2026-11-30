@@ -61,6 +61,7 @@
 #include "box/lua/space.h"
 #include "box/lua/sequence.h"
 #include "box/lua/read_view.h"
+#include "box/lua/vector.h"
 #include "box/lua/misc.h"
 #include "box/lua/stat.h"
 #include "box/lua/info.h"
@@ -101,6 +102,7 @@ extern char session_lua[],
 	tuple_format_lua[],
 	key_def_lua[],
 	box_utils_lua[],
+	vector_lua[],
 	schema_lua[],
 	read_view_lua[],
 	load_cfg_lua[],
@@ -236,6 +238,7 @@ static const char * const lua_sources_minimal[] = {
 	"box/key_def", "key_def", key_def_lua,
 	"box/merger", "merger", merger_lua,
 	"box/utils", NULL, box_utils_lua,
+	"box/vector", NULL, vector_lua,
 	"box/iproto", "iproto", iproto_lua,
 	"box/net_box", "net.box", net_box_lua,
 	"box/net_replicaset", "internal.net.replicaset", net_replicaset_lua,
@@ -1020,6 +1023,7 @@ static const struct luaL_Reg boxlib_backup[] = {
 static const struct luaL_Reg boxlib_internal[] = {
 	{"backup_info", lbox_backup_info},
 	{"recovery_point_create", lbox_recovery_point_create},
+	{"vector_search", lbox_vector_search},
 	{NULL, NULL}
 };
 

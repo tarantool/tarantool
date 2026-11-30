@@ -9,6 +9,7 @@ option(ENABLE_FEEDBACK_DAEMON "Feedback daemon which reports debug data to the T
 set(lua_sources)
 lua_source(lua_sources lua/load_cfg.lua load_cfg_lua)
 lua_source(lua_sources lua/utils.lua box_utils_lua)
+lua_source(lua_sources lua/vector.lua vector_lua)
 lua_source(lua_sources lua/schema.lua schema_lua)
 lua_source(lua_sources lua/read_view.lua read_view_lua)
 lua_source(lua_sources lua/tuple.lua tuple_lua)
@@ -312,6 +313,7 @@ set(box_sources
     lua/space.cc
     lua/sequence.c
     lua/read_view.c
+    lua/vector.c
     lua/misc.cc
     lua/info.c
     lua/stat.c

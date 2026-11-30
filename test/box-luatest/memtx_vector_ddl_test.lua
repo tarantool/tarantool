@@ -29,6 +29,7 @@ end)
 
 g.test_distance_and_catalog_options = function(cg)
     cg.server:exec(function()
+        local embedding = require('experimental.embedding')
         local s = box.space.vector_ddl
         local options = {type = 'experimental.vector', dimension = 2,
                          distance = 'euclid', algorithm = 'hnsw',
@@ -41,6 +42,13 @@ g.test_distance_and_catalog_options = function(cg)
         t.assert_equals(stored.connectivity, options.connectivity)
         t.assert_equals(stored.ef_construction, options.ef_construction)
         t.assert_equals(stored.ef_search, options.ef_search)
+        options.distance = 'cosine'
+        local cosine = s:create_index('cosine', options)
+        s:insert{1, embedding.new({10, 0})}
+        s:insert{2, embedding.new({1, 1})}
+        local vector = embedding.new({1, 0})
+        t.assert_equals(s.index.vec:vector_search(vector, {limit = 1})[1][1], 2)
+        t.assert_equals(cosine:vector_search(vector, {limit = 1})[1][1], 1)
     end)
 end
 
@@ -156,6 +164,75 @@ g.test_alter_index_type = function(cg)
             type = 'IllegalParams',
             message = "Use 'experimental.vector' to create a VECTOR index",
         }, idx.alter, idx, {type = 'VeCtOr', parts = {{2, 'embedding'}}})
+        idx:alter{type = 'Experimental.Vector', parts = {{2, 'embedding'}}}
+        t.assert_equals(box.space._index:get{s.id, idx.id}.type, 'vector')
+        local row = s:insert{1, require('experimental.embedding').new({1, 0})}
+        t.assert_equals(idx:vector_search(row[2], {limit = 1}), {row})
+        idx:alter{type = 'tree', parts = {{1, 'unsigned'}}}
+        t.assert_equals(idx:select{1}, {row})
+    end)
+end
+
+g.test_catalog_recovery = function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local s = box.space.vector_ddl
+        s:create_index('vec', {type = 'experimental.vector', dimension = 2,
+                               distance = 'inner_product', algorithm = 'hnsw',
+                               connectivity = 12, ef_construction = 48,
+                               unique = false, parts = {{2, 'embedding'}}})
+        s:insert{1, embedding.new({1, 0})}
+        s:insert{2, embedding.new({10, 0})}
+        box.snapshot()
+        s.index.vec:alter{ef_search = 24}
+    end)
+    cg.server:restart()
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local opts = box.space._index:get{s.id, 1}[5]
+        t.assert_equals(opts.distance, 'inner_product')
+        t.assert_equals(opts.connectivity, 12)
+        t.assert_equals(opts.ef_construction, 48)
+        t.assert_equals(opts.ef_search, 24)
+        local vector = require('experimental.embedding').new({1, 0})
+        t.assert_equals(s.index.vec:vector_search(vector, {limit = 1})[1][1], 2)
+    end)
+end
+
+g.test_path_and_nullable = function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local s = box.space.vector_ddl
+        s:format({{name = 'id', type = 'unsigned'},
+                  {name = 'vec', type = 'map'}})
+        local parts = {{field = 2, type = 'embedding', path = 'embedding'}}
+        s:create_index('vec', {type = 'experimental.vector', dimension = 2,
+                               unique = false, parts = parts})
+        local vector = embedding.new({1, 0})
+        s:insert{1, {embedding = vector}}
+        t.assert_equals(s.index.vec:vector_search(vector, {limit = 1})[1][1], 1)
+        s.index.vec:drop()
+        parts[1].is_nullable = true
+        t.assert_equals(pcall(function()
+            s:create_index('vec', {type = 'experimental.vector', dimension = 2,
+                                   unique = false, parts = parts})
+        end), false)
+    end)
+end
+
+g.test_exclude_null_on_update = function(cg)
+    cg.server:exec(function()
+        local value = require('experimental.embedding').new({1, 0})
+        local s = box.space.vector_ddl
+        s:format({{name = 'id', type = 'unsigned'},
+                  {name = 'vec', type = 'embedding', default = value}})
+        -- The Lua schema API makes parts with exclude_null nullable.
+        local parts = {{field = 1, type = 'embedding', exclude_null = true}}
+        box.space._index:insert{s.id, 1, 'vec', 'vector',
+                                {unique = false, dimension = 2}, parts}
+        s:insert{1, value}
+        s:update(1, {{'=', 2, box.NULL}})
+        t.assert_equals(s.index.vec:vector_search(value, {limit = 1}), {})
     end)
 end
 

@@ -24,6 +24,7 @@ local check_primary_index = box.internal.check_primary_index
 local check_iterator_type = box.internal.check_iterator_type
 local check_pairs_opts = box.internal.check_pairs_opts
 local check_select_opts = box.internal.check_select_opts
+local check_vector_search_args = box.internal.check_vector_search_args
 local normalize_txn_isolation_level = box.internal.normalize_txn_isolation_level
 local normalize_constraint = box.internal.tuple_format.normalize_constraint
 local normalize_foreign_key = box.internal.tuple_format.normalize_foreign_key
@@ -2198,6 +2199,12 @@ base_index_mt.get_luac = function(index, key)
     check_index_arg(index, 'get', 2)
     key = keify(key)
     return internal.get(index.space_id, index.id, key)
+end
+
+base_index_mt.vector_search = function(index, vector, opts)
+    check_index_arg(index, 'vector_search', 2)
+    local key, limit = check_vector_search_args(index, vector, opts)
+    return internal.vector_search(index.space_id, index.id, key, limit)
 end
 
 base_index_mt.select_ffi = function(index, key, opts)
