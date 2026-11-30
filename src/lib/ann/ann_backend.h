@@ -115,7 +115,10 @@ struct ann_search_opts {
 	struct ann_search_control *control;
 	/** Algorithm-specific options; NULL for Flat. */
 	const void *algorithm;
-	/** Optional request-local allocator for frozen graph search buffers. */
+	/**
+	 * Scratch allocator, defaulting to the backend's allocator. Concurrent
+	 * readers must use private allocators or a thread-safe shared one.
+	 */
 	const struct ann_memory *memory;
 	/** Optional request-local output, reset at the start of search. */
 	struct ann_search_stats *stats;
@@ -182,7 +185,7 @@ struct ann_backend_ops {
 					  uint64_t label,
 					  struct ann_vector *vector,
 					  struct ann_change **out);
-	/** Test membership, including labels retained only for rollback. */
+	/** Test working-graph membership, including labels kept for undo. */
 	bool (*contains)(const struct ann_backend *backend, uint64_t label);
 	/** Count reusable slots and write physical size without allocation. */
 	uint64_t (*reclaimable)(const struct ann_backend *backend,
@@ -197,7 +200,7 @@ struct ann_backend_ops {
 	/** Change visibility of a retained label without allocation. */
 	enum ann_status (*set_live)(struct ann_backend *backend,
 				    uint64_t label, bool live);
-	/** Query current logical visibility without allocating. */
+	/** Query the writer's live flag. Always false for a snapshot. */
 	bool (*is_live)(const struct ann_backend *backend, uint64_t label);
 	/** Release a retired label after external version GC permits it. */
 	enum ann_status (*reclaim)(struct ann_backend *backend,
@@ -212,7 +215,9 @@ struct ann_backend_ops {
 	void (*stat)(const struct ann_backend *backend,
 		     struct ann_backend_stats *out);
 	/**
-	 * Freeze topology and coordinates; search requires a visibility filter.
+	 * Pin topology, coordinates and the set of retained versions. Search
+	 * requires a visibility filter and excludes versions reclaimed before
+	 * this snapshot. The working graph's live flags belong to the writer.
 	 * Searches use independent buffers. Destroy the result with this vtab.
 	 * Snapshot creation must not copy coordinates or walk graph nodes.
 	 * NULL when the test-only backend doesn't implement snapshots.

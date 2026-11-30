@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <memory>
@@ -29,7 +30,7 @@ template<class T>
 struct AnnUsearchAllocator {
 	using value_type = T;
 
-	/** Allocator that owns the graph pages. */
+	/** All graph pages retain the same allocator across snapshots. */
 	struct ann_memory memory;
 	/** Charged payload bytes, or NULL for request-local scratch. */
 	uint64_t *retained;
@@ -82,6 +83,8 @@ struct AnnUsearchValue {
 	struct ann_vector *vector = nullptr;
 	/** Coordinate address kept alive by vector. */
 	const void *data = nullptr;
+	/** Last snapshot that can admit this payload after GC. */
+	mutable std::atomic<uint64_t> last_visible{UINT64_MAX};
 
 	AnnUsearchValue() noexcept = default;
 	explicit AnnUsearchValue(struct ann_vector *vector) noexcept
@@ -93,6 +96,11 @@ struct AnnUsearchValue {
 	AnnUsearchValue &
 	operator=(AnnUsearchValue &&other) noexcept
 	{
+		/* Only unpublished payloads move into fresh USearch entries. */
+		assert(last_visible.load(std::memory_order_relaxed) ==
+		       UINT64_MAX);
+		assert(other.last_visible.load(std::memory_order_relaxed) ==
+		       UINT64_MAX);
 		std::swap(vector, other.vector);
 		std::swap(data, other.data);
 		return *this;
@@ -128,7 +136,7 @@ struct ann_usearch_lookup_entry {
 	bool occupied;
 };
 
-/** One mutable HNSW generation. */
+/** One working generation or a pinned snapshot of its graph. */
 struct ann_backend {
 	/** Scalar and dimensional configuration. */
 	struct ann_config config;
@@ -136,10 +144,18 @@ struct ann_backend {
 	struct ann_memory memory;
 	/** Graph connectivity and default construction and search widths. */
 	struct ann_hnsw_config options;
-	/** Owned bytes including pages retained for undo. */
+	/** Owned bytes including pages pinned by snapshots and undo records. */
 	uint64_t retained_bytes = sizeof(*this);
-	/** Graph topology and retained coordinates. */
-	AnnGraph graph;
+	/** Mutable graph, released at generation retirement. */
+	std::optional<AnnGraph> graph;
+	/** Immutable root borrowed by readers without taking references. */
+	std::optional<AnnGraph::snapshot_t> view;
+	/** Source header retained to keep allocator counters alive. */
+	struct ann_backend *source = nullptr;
+	/** Index and snapshot references managed by the writer. */
+	size_t refs = 1;
+	/** Last issued snapshot ID on the writer, or this view's own ID. */
+	uint64_t snapshot_id = 0;
 	/** Slot-indexed live flags. */
 	struct ann_usearch_entry *entries = nullptr;
 	/** Label-to-slot lookup. */
@@ -160,9 +176,7 @@ struct ann_backend {
 	ann_backend(const struct ann_config &cfg, struct ann_memory mem,
 		    struct ann_hnsw_config opts) noexcept
 		: config{cfg.dimension, cfg.metric, nullptr}, memory(mem),
-		  options(opts),
-		  graph(AnnGraphAllocator{mem, &retained_bytes},
-			{opts.connectivity, AnnGraph::missing_k}) {}
+		  options(opts) {}
 };
 
 /** Prepared version change carrying an allocation-free graph savepoint. */
@@ -431,8 +445,22 @@ ann_usearch_create(const struct ann_config *config,
 	if (storage == nullptr)
 		return ANN_OUT_OF_MEMORY;
 	auto *backend = new(storage) ann_backend(*config, *memory, options);
+	backend->graph.emplace(
+		AnnGraphAllocator{*memory, &backend->retained_bytes},
+		AnnGraph::config_t{options.connectivity, AnnGraph::missing_k});
 	*out = backend;
 	return ANN_OK;
+}
+
+/** Keep the allocator's counters alive until the last graph root is gone. */
+static void
+ann_usearch_unref(struct ann_backend *backend)
+{
+	if (--backend->refs != 0)
+		return;
+	struct ann_memory memory = backend->memory;
+	std::destroy_at(backend);
+	memory.free(memory.ctx, backend, sizeof(*backend));
 }
 
 /** Release the completed change and its savepoint. */
@@ -444,15 +472,47 @@ ann_usearch_destroy(struct ann_backend *backend)
 {
 	if (backend == nullptr)
 		return;
+	if (backend->view) {
+		auto *source = backend->source;
+		ann_usearch_unref(backend);
+		ann_usearch_unref(source);
+		return;
+	}
 	while (backend->pending != nullptr)
 		ann_usearch_finish(backend->pending);
 	ann_usearch_free(backend, backend->entries,
 			 (size_t)backend->capacity * sizeof(*backend->entries));
 	ann_usearch_free(backend, backend->lookup,
 			 backend->lookup_capacity * sizeof(*backend->lookup));
-	struct ann_memory memory = backend->memory;
-	std::destroy_at(backend);
-	memory.free(memory.ctx, backend, sizeof(*backend));
+	backend->graph.reset();
+	ann_usearch_unref(backend);
+}
+
+/** Freeze graph topology and coordinates with a single root reference. */
+static enum ann_status
+ann_usearch_snapshot(struct ann_backend *backend,
+		     const struct ann_memory *memory,
+		     struct ann_backend **out)
+{
+	if (out == nullptr)
+		return ANN_INVALID;
+	*out = nullptr;
+	if (backend == nullptr || !backend->graph || memory == nullptr ||
+	    memory->alloc == nullptr || memory->free == nullptr)
+		return ANN_INVALID;
+	if (backend->snapshot_id == UINT64_MAX)
+		return ANN_OUT_OF_MEMORY;
+	void *storage = memory->alloc(memory->ctx, sizeof(struct ann_backend));
+	if (storage == nullptr)
+		return ANN_OUT_OF_MEMORY;
+	auto *view = new(storage)
+		ann_backend(backend->config, *memory, backend->options);
+	view->view.emplace(backend->graph->snapshot());
+	view->snapshot_id = ++backend->snapshot_id;
+	++backend->refs;
+	view->source = backend;
+	*out = view;
+	return ANN_OK;
 }
 
 /**
@@ -462,7 +522,7 @@ ann_usearch_destroy(struct ann_backend *backend)
 static enum ann_status
 ann_usearch_reserve(struct ann_backend *backend, uint32_t capacity)
 {
-	if (backend == nullptr)
+	if (backend == nullptr || !backend->graph)
 		return ANN_INVALID;
 	if (backend->pending != nullptr && !backend->pending->applied)
 		return ANN_BUSY;
@@ -490,8 +550,8 @@ ann_usearch_reserve(struct ann_backend *backend, uint32_t capacity)
 		return ANN_OUT_OF_MEMORY;
 	}
 	memset(lookup, 0, lookup_size);
-	if (backend->graph.size() != 0) {
-		memcpy(entries, backend->entries, backend->graph.size() *
+	if (backend->graph->size() != 0) {
+		memcpy(entries, backend->entries, backend->graph->size() *
 		       sizeof(*entries));
 		for (size_t i = 0; i < backend->lookup_capacity; ++i) {
 			const auto &bucket = backend->lookup[i];
@@ -521,7 +581,7 @@ ann_usearch_prepare_shared(struct ann_backend *backend, uint64_t label,
 	if (out == nullptr)
 		return ANN_INVALID;
 	*out = nullptr;
-	if (backend == nullptr || vector == nullptr)
+	if (backend == nullptr || !backend->graph || vector == nullptr)
 		return ANN_INVALID;
 	if (backend->pending != nullptr && !backend->pending->applied)
 		return ANN_BUSY;
@@ -540,7 +600,7 @@ ann_usearch_prepare_shared(struct ann_backend *backend, uint64_t label,
 	if (valid != ANN_OK)
 		return ANN_INVALID;
 	if (backend->free_head == AnnGraph::missing_k &&
-	    backend->graph.size() == backend->capacity) {
+	    backend->graph->size() == backend->capacity) {
 		if (backend->capacity == AnnGraph::missing_k)
 			return ANN_OUT_OF_MEMORY;
 		uint32_t next = backend->capacity == 0 ? 4 :
@@ -558,7 +618,7 @@ ann_usearch_prepare_shared(struct ann_backend *backend, uint64_t label,
 	change->backend = backend;
 	change->previous = backend->pending;
 	change->label = label;
-	change->slot = backend->graph.size();
+	change->slot = backend->graph->size();
 	ann_vector_ref(vector);
 	change->vector = vector;
 	if (backend->free_head != AnnGraph::missing_k) {
@@ -578,13 +638,14 @@ ann_usearch_prepare_shared(struct ann_backend *backend, uint64_t label,
 static bool
 ann_usearch_contains(const struct ann_backend *backend, uint64_t label)
 {
-	return backend != nullptr && ann_usearch_find(backend, label) >= 0;
+	return backend != nullptr && backend->graph &&
+	       ann_usearch_find(backend, label) >= 0;
 }
 
 static uint64_t
 ann_usearch_reclaimable(const struct ann_backend *backend, uint64_t *size)
 {
-	*size = backend->graph.size();
+	*size = backend->view ? backend->view->size() : backend->graph->size();
 	return backend->reclaim_count;
 }
 
@@ -612,7 +673,7 @@ ann_usearch_apply(struct ann_change *change,
 	struct ann_backend *backend = change->backend;
 	struct ann_usearch_entry *entry = &backend->entries[change->slot];
 
-	auto savepoint = backend->graph.snapshot();
+	auto savepoint = backend->graph->snapshot();
 	AnnUsearchValue value(change->vector);
 	struct ann_usearch_metric metric = {backend->config, state};
 	AnnGraph::traversal_context_t scratch(
@@ -623,22 +684,22 @@ ann_usearch_apply(struct ann_change *change,
 	 * graph, so bound it before drawing from a rebuild's quota reserve.
 	 */
 	uint32_t expansion = std::min(backend->options.expansion_add,
-				      backend->graph.size());
+				      backend->graph->size());
 	AnnGraph::operation_t options{
 		expansion,
 		{ann_usearch_control::poll, &state},
 	};
 	const status_t result = change->reused ?
-		backend->graph.replace(change->slot, change->label,
+		backend->graph->replace(change->slot, change->label,
 					std::move(value), metric, scratch,
 					options) :
-		backend->graph.insert(change->label, std::move(value),
+		backend->graph->insert(change->label, std::move(value),
 				       metric, scratch, options).status;
 	if (result != status_t::success_k)
 		return ann_usearch_status(result, state);
 	if (!state.check(false)) {
 		[[maybe_unused]] auto restored =
-			backend->graph.restore(savepoint);
+			backend->graph->restore(savepoint);
 		assert(restored == status_t::success_k);
 		return state.status;
 	}
@@ -668,6 +729,21 @@ ann_usearch_release_slot(struct ann_backend *backend, uint32_t slot)
 	++backend->reclaim_count;
 }
 
+/**
+ * GC changes admission without copying a pinned graph page. Older readers
+ * may observe either value of the cutoff: both admit their snapshot ID.
+ * New readers acquire the cutoff when the writer hands them their view.
+ */
+static void
+ann_usearch_reclaim_slot(struct ann_backend *backend, uint32_t slot)
+{
+	auto root = backend->graph->snapshot();
+	const auto &value = root.published_value_of(slot);
+	value.last_visible.store(backend->snapshot_id,
+				 std::memory_order_relaxed);
+	ann_usearch_release_slot(backend, slot);
+}
+
 /** Restore the saved graph and metadata without allocations. */
 static void
 ann_usearch_rollback(struct ann_change *change)
@@ -686,13 +762,15 @@ ann_usearch_rollback(struct ann_change *change)
 	struct ann_usearch_entry *entry = &backend->entries[change->slot];
 	ann_usearch_lookup_erase(backend, change->label);
 	ann_usearch_set_entry_live(backend, entry, false);
-	if (!change->has_committed_insert) {
-		[[maybe_unused]] auto restored =
-			backend->graph.restore(*change->savepoint);
-		assert(restored == status_t::success_k);
+	if (change->has_committed_insert) {
+		/* The newer root still needs this slot for routing. */
+		ann_usearch_reclaim_slot(backend, change->slot);
+		return;
 	}
-	/* A newer root may still use an appended slot for routing. */
-	if (change->reused || change->has_committed_insert)
+	[[maybe_unused]] auto restored =
+		backend->graph->restore(*change->savepoint);
+	assert(restored == status_t::success_k);
+	if (change->reused)
 		ann_usearch_release_slot(backend, change->slot);
 }
 
@@ -718,7 +796,7 @@ ann_usearch_finish(struct ann_change *change)
 static enum ann_status
 ann_usearch_set_live(struct ann_backend *backend, uint64_t label, bool live)
 {
-	if (backend == nullptr)
+	if (backend == nullptr || !backend->graph)
 		return ANN_INVALID;
 	int64_t slot = ann_usearch_find(backend, label);
 	if (slot < 0)
@@ -731,7 +809,7 @@ ann_usearch_set_live(struct ann_backend *backend, uint64_t label, bool live)
 static bool
 ann_usearch_is_live(const struct ann_backend *backend, uint64_t label)
 {
-	if (backend == nullptr)
+	if (backend == nullptr || !backend->graph)
 		return false;
 	int64_t slot = ann_usearch_find(backend, label);
 	return slot >= 0 && backend->entries[slot].live;
@@ -741,7 +819,7 @@ ann_usearch_is_live(const struct ann_backend *backend, uint64_t label)
 static enum ann_status
 ann_usearch_reclaim(struct ann_backend *backend, uint64_t label)
 {
-	if (backend == nullptr)
+	if (backend == nullptr || !backend->graph)
 		return ANN_INVALID;
 	if (backend->pending != nullptr)
 		return ANN_BUSY;
@@ -750,7 +828,7 @@ ann_usearch_reclaim(struct ann_backend *backend, uint64_t label)
 		return ANN_NOT_FOUND;
 	/* Navigation remains valid until a successful slot replacement. */
 	ann_usearch_lookup_erase(backend, label);
-	ann_usearch_release_slot(backend, slot);
+	ann_usearch_reclaim_slot(backend, slot);
 	return ANN_OK;
 }
 
@@ -832,7 +910,8 @@ ann_usearch_search(struct ann_backend *backend, const float *query,
 	    opts->control == nullptr || out_count == nullptr ||
 	    (opts->candidate_limit != 0 && out == nullptr) ||
 	    opts->query_dimension != backend->config.dimension ||
-	    (opts->filter != nullptr && opts->filter->accept == nullptr))
+	    (opts->filter != nullptr && opts->filter->accept == nullptr) ||
+	    (backend->view && opts->filter == nullptr))
 		return ANN_INVALID;
 	const auto *algorithm =
 		static_cast<const struct ann_hnsw_search_opts *>(
@@ -849,7 +928,14 @@ ann_usearch_search(struct ann_backend *backend, const float *query,
 	if (status != ANN_OK || opts->candidate_limit == 0)
 		return status;
 
-	auto graph = backend->graph.snapshot();
+	/*
+	 * Only a writer takes a new root reference. Frozen readers use their
+	 * pinned root directly, with an independent metric and scratch buffers.
+	 */
+	std::optional<AnnGraph::snapshot_t> current;
+	if (!backend->view)
+		current.emplace(backend->graph->snapshot());
+	const auto &graph = backend->view ? *backend->view : *current;
 	const uint32_t limit = std::min(opts->candidate_limit, graph.size());
 	if (limit == 0)
 		return ANN_OK;
@@ -871,7 +957,11 @@ ann_usearch_search(struct ann_backend *backend, const float *query,
 	auto predicate = [&](uint32_t slot, uint64_t label,
 			     const AnnUsearchValue &value) noexcept {
 		const double distance = ordered ? metric.take_distance() : 0;
-		if (backend->entries[slot].reclaimed || !state.check(true))
+		bool reclaimed = backend->view ?
+			value.last_visible.load(std::memory_order_relaxed) <
+				backend->snapshot_id :
+			backend->entries[slot].reclaimed;
+		if (reclaimed || !state.check(true))
 			return false;
 		bool accepted = opts->filter == nullptr ?
 			backend->entries[slot].live :
@@ -926,14 +1016,16 @@ ann_usearch_stat(const struct ann_backend *backend,
 	memset(out, 0, sizeof(*out));
 	out->resident_bytes = backend->retained_bytes;
 	out->graph_layers = 1;
-	out->capacity = backend->capacity;
-	out->live = backend->live_count;
-	out->retired = backend->graph.size() - backend->live_count;
-	out->reclaimable = backend->reclaim_count;
-	out->lookup_bytes = (uint64_t)backend->capacity *
-		sizeof(*backend->entries) +
-		(uint64_t)backend->lookup_capacity *
-		 sizeof(*backend->lookup);
+	if (backend->graph) {
+		out->capacity = backend->capacity;
+		out->live = backend->live_count;
+		out->retired = backend->graph->size() - backend->live_count;
+		out->reclaimable = backend->reclaim_count;
+		out->lookup_bytes = (uint64_t)backend->capacity *
+			sizeof(*backend->entries) +
+			(uint64_t)backend->lookup_capacity *
+			 sizeof(*backend->lookup);
+	}
 	out->graph_bytes = out->resident_bytes - out->lookup_bytes;
 }
 
@@ -943,5 +1035,5 @@ extern "C" const struct ann_backend_ops ann_usearch_ops = {
 	ann_usearch_contains, ann_usearch_reclaimable, ann_usearch_apply,
 	ann_usearch_rollback, ann_usearch_finish, ann_usearch_set_live,
 	ann_usearch_is_live, ann_usearch_reclaim, ann_usearch_search,
-	ann_usearch_stat, nullptr,
+	ann_usearch_stat, ann_usearch_snapshot,
 };
