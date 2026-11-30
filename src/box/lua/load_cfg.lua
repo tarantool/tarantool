@@ -618,7 +618,6 @@ end
 -- load_cfg() may report an error, but box will be configured in
 -- fact.
 local dynamic_cfg = {
-    replication             = private.cfg_set_replication,
     io_collect_interval     = private.cfg_set_io_collect_interval,
     readahead               = private.cfg_set_readahead,
     too_long_threshold      = private.cfg_set_too_long_threshold,
@@ -671,7 +670,6 @@ local dynamic_cfg = {
     replication_linearizable_quorum =
         private.cfg_set_replication_linearizable_quorum,
     replication_skip_conflict = private.cfg_set_replication_skip_conflict,
-    replication_anon        = private.cfg_set_replication_anon,
     replication_anon_ttl    = private.cfg_set_replication_anon_ttl,
     bootstrap_strategy      = private.cfg_set_bootstrap_strategy,
     bootstrap_leader        = private.cfg_set_bootstrap_leader,
@@ -717,6 +715,25 @@ local dynamic_cfg = {
 -- to "safe" value given in `revert_fallback`. "safe" in sense that
 -- reverting to it should always be successful.
 local dynamic_cfg_modules = {
+    --
+    -- Registration must use the requested upstreams without first subscribing
+    -- to them anonymously. Restore the upstream list if registration fails.
+    --
+    replication_group = {
+        cfg = private.cfg_set_replication_group,
+        options = {
+            replication = true,
+            replication_anon = true,
+        },
+        skip_at_load = true,
+        revert_cfg = private.cfg_set_replication,
+        revert_fallback = function()
+            return {
+                replication = {},
+                replication_anon = box.cfg.replication_anon,
+            }
+        end,
+    },
     listen = {
         cfg = private.cfg_set_listen,
         options = {
@@ -724,9 +741,9 @@ local dynamic_cfg_modules = {
         },
         skip_at_load = true,
         revert_cfg = private.cfg_set_listen,
-        revert_fallback = {
-            listen = nil,
-        },
+        revert_fallback = function()
+            return {listen = nil}
+        end,
     },
     feedback = {
         cfg = ifdef_feedback_set_params,
@@ -802,16 +819,7 @@ local dynamic_cfg_order = {
     bootstrap_leader        = 175,
     -- The `linearizable_quorum` depends on `synchro_quorum`.
     replication_linearizable_quorum = 175,
-    replication             = 200,
-    -- Anon is set after `replication` as a temporary workaround
-    -- for the problem, that `replication` and `replication_anon`
-    -- depend on each other. If anon would be configured before
-    -- `replication`, it could lead to a bug, when anon is changed
-    -- from true to false together with `replication`, and it
-    -- would try to deanon the old `replication` before applying
-    -- the new one. This should be fixed when box.cfg is able to
-    -- apply some parameters together and atomically.
-    replication_anon        = 250,
+    replication_group       = 200,
     -- Cleanup delay should be ignored if replication_anon is set.
     wal_cleanup_delay       = 260,
     election_mode           = 300,
@@ -839,7 +847,6 @@ local dynamic_cfg_skip_at_load = {
     election_mode           = true,
     election_timeout        = true,
     election_fencing_mode   = true,
-    replication             = true,
     replication_timeout     = true,
     replication_reconnect_timeout = true,
     replication_connect_timeout = true,
@@ -851,7 +858,6 @@ local dynamic_cfg_skip_at_load = {
     replication_synchro_queue_max_size = true,
     replication_linearizable_quorum = true,
     replication_skip_conflict = true,
-    replication_anon        = true,
     txn_synchro_timeout     = true,
     bootstrap_strategy      = true,
     bootstrap_leader        = true,
@@ -1074,8 +1080,9 @@ local function rollback_module(module, oldcfg, keys, values)
                       key, err)
         end
 
+        local fallback = module.revert_fallback()
         for key in pairs(module.options) do
-            oldcfg[key] = module.revert_fallback[key]
+            oldcfg[key] = fallback[key]
         end
         -- Setting to this special value should not fail
         assert(pcall(module.revert_cfg))
