@@ -340,6 +340,15 @@ local function feedback_apply_default_if(_data, _w)
     return box.internal.feedback_daemon ~= nil
 end
 
+--
+-- The coordinator may manage several replicasets. Derive the synchronous
+-- policy from the managed replicaset's configuration.
+--
+local function is_sync(self, iconfig, replicaset_name)
+    return self:get(iconfig,
+        {'failover', 'replicasets', replicaset_name, 'synchro_mode'}) == true
+end
+
 return schema.new('instance_config', schema.record({
     config = schema.record({
         reload = schema.enum({
@@ -2523,6 +2532,7 @@ return schema.new('instance_config', schema.record({
         base_dir = base_dir,
         prepare_file_path = prepare_file_path,
         enhance_uri_ssl_params = enhance_uri_ssl_params,
+        is_sync = is_sync,
     },
     _extra_annotations = {
         descriptions = descriptions.instance_descriptions,
