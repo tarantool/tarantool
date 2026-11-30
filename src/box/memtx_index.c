@@ -372,6 +372,30 @@ rollback:
 }
 
 /**
+ * memtx_tx_add_stmt() stores the primary index result at slot zero.
+ * VECTOR can reuse the displaced tuple's node if the coordinates match.
+ * Otherwise MVCC keeps the old node for readers.
+ */
+static int
+memtx_index_replace_vector_mvcc(struct index *index, struct tuple *new_tuple,
+				struct rlist *results)
+{
+	assert(new_tuple != NULL);
+	struct memtx_index_replace_result *result =
+		memtx_index_replace_result_new(results);
+	if (tuple_key_is_excluded(new_tuple, index->def->key_def, MULTIKEY_NONE))
+		return 0;
+	struct memtx_index_replace_result *primary =
+		rlist_first_entry(results - index->dense_id,
+				  struct memtx_index_replace_result, link);
+	assert(primary->inserted.tuple == new_tuple);
+	result->inserted.tuple = new_tuple;
+	return memtx_index_replace_impl(index, primary->replaced.tuple,
+					result->inserted, DUP_REPLACE_OR_INSERT,
+					&result->replaced, &result->successor);
+}
+
+/**
  * Replace at most one regular-index entry and record one result step.
  */
 static int
@@ -438,6 +462,9 @@ memtx_index_replace(struct index *index, struct tuple *old_tuple,
 	else if (index->def->key_def->for_func_index)
 		rc = memtx_index_replace_func(index, old_tuple, new_tuple, mode,
 					      results);
+	else if (index->def->type == VECTOR && results != &unused &&
+		 mode == DUP_REPLACE_OR_INSERT)
+		rc = memtx_index_replace_vector_mvcc(index, new_tuple, results);
 	else
 		rc = memtx_index_replace_regular(index, old_tuple, new_tuple,
 						 mode, results);

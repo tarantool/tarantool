@@ -127,6 +127,10 @@ memtx_index_get_internal(struct index *index, const char *key,
 /**
  * Replace a tuple in the index.
  *
+ * For VECTOR with DUP_REPLACE_OR_INSERT, non-NULL results must point to
+ * direct_results[index->dense_id] in memtx_tx_add_stmt(). VECTOR reads
+ * the primary index result from direct_results[0].
+ *
  * If a non-null result set is passed and the replace succeeds, it is allocated
  * on the fiber region and remains valid until the caller truncates it. The
  * caller must then either clean up or roll back the result set before

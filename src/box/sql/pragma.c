@@ -146,6 +146,8 @@ sql_pragma_table_stats(struct space *space, void *data)
 	for (uint32_t i = 0; i < space->index_count; ++i) {
 		struct index *idx = space->index[i];
 		assert(idx != NULL);
+		if (idx->def->type == VECTOR)
+			continue;
 		size_t avg_tuple_size_idx = sql_index_tuple_size(space, idx);
 		sqlVdbeMultiLoad(v, 2, "sii", idx->def->name,
 				     avg_tuple_size_idx,

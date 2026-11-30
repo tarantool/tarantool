@@ -4359,7 +4359,13 @@ sqlIndexedByLookup(Parse * pParse, struct SrcList_item *pFrom)
 		return -1;
 	}
 	assert(index_id <= pFrom->space->index_id_max);
-	pFrom->pIBIndex = pFrom->space->index_map[index_id]->def;
+	struct index_def *def = pFrom->space->index_map[index_id]->def;
+	if (def->type == VECTOR) {
+		diag_set(ClientError, ER_UNSUPPORTED, "SQL", "VECTOR indexes");
+		pParse->is_aborted = true;
+		return -1;
+	}
+	pFrom->pIBIndex = def;
 	return 0;
 }
 

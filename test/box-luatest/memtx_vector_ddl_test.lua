@@ -1,10 +1,10 @@
 local server = require('luatest.server')
 local t = require('luatest')
 
-local g = t.group('memtx_vector_ddl')
+local g = t.group('memtx_vector_ddl', {{mvcc = false}, {mvcc = true}})
 
 g.before_all(function(cg)
-    cg.server = server:new()
+    cg.server = server:new({box_cfg = {memtx_use_mvcc_engine = cg.params.mvcc}})
     cg.server:start()
 end)
 
@@ -26,6 +26,23 @@ g.after_each(function(cg)
         box.space.vector_ddl:drop()
     end)
 end)
+
+g.test_distance_and_catalog_options = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local options = {type = 'experimental.vector', dimension = 2,
+                         distance = 'euclid', algorithm = 'hnsw',
+                         connectivity = 8, ef_construction = 32, ef_search = 16,
+                         unique = false, parts = {{2, 'embedding'}}}
+        s:create_index('vec', options)
+        local stored = box.space._index:get{s.id, 1}[5]
+        t.assert_equals(stored.distance, 'euclid')
+        t.assert_equals(stored.algorithm, 'hnsw')
+        t.assert_equals(stored.connectivity, options.connectivity)
+        t.assert_equals(stored.ef_construction, options.ef_construction)
+        t.assert_equals(stored.ef_search, options.ef_search)
+    end)
+end
 
 g.test_invalid_algorithm_options = function(cg)
     cg.server:exec(function()
@@ -120,6 +137,11 @@ g.test_if_not_exists = function(cg)
         local existing, status = s:create_index('pk', opts)
         t.assert_is(existing, s.index.pk)
         t.assert_equals(status, 'not created')
+        opts.type = 'experimental.vector'
+        local idx = s:create_index('vec', opts)
+        existing, status = s:create_index('vec', opts)
+        t.assert_is(existing, idx)
+        t.assert_equals(status, 'not created')
     end)
 end
 
@@ -199,5 +221,91 @@ g.test_vector_requires_experimental_prefix = function(cg)
             t.assert_error_covers(err, s.create_index, s, 'vec',
                                   {type = type_name})
         end
+    end)
+end
+
+g.test_vector_defaults = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local idx = s:create_index('vec', {type = 'Experimental.VeCtOr'})
+        local def = box.space._index:get{s.id, idx.id}
+        t.assert_equals(def[4], 'vector')
+        t.assert_equals(idx.type, 'VECTOR')
+        t.assert_equals(idx.dimension, 2)
+        t.assert_equals(idx.parts[1].fieldno, 2)
+        t.assert_equals(idx.parts[1].type, 'embedding')
+    end)
+end
+
+g.test_alter_hnsw_options = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local idx = s:create_index('vec', {
+            type = 'experimental.vector',
+            connectivity = 8, ef_construction = 32,
+        })
+        s:insert{1, require('experimental.embedding').new({1, 0})}
+        idx:rename('other')
+        t.assert_is(idx, s.index.other)
+        local alter_opts = {ef_search = 24}
+        idx:alter(alter_opts)
+        t.assert_equals(alter_opts.type, nil)
+        idx:alter(alter_opts)
+        local catalog = box.space._index
+        local key = {s.id, idx.id}
+        local opts = catalog:get(key).opts
+        t.assert_equals(opts.connectivity, 8)
+        t.assert_equals(opts.ef_construction, 32)
+        t.assert_equals(opts.ef_search, 24)
+        t.assert_error_covers({name = 'WRONG_INDEX_OPTIONS'}, idx.alter, idx,
+                              {algorithm = 'other'})
+        t.assert_error_covers({name = 'MODIFY_INDEX'}, idx.alter, idx,
+                              {connectivity = 33})
+        s:delete{1}
+        idx:alter{connectivity = 12}
+        catalog:update(key, {{'=', '[5].ef_construction', 48}})
+    end)
+end
+
+g.test_failed_alter_preserves_graph = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local idx = s:create_index('vec', {type = 'experimental.vector',
+                                           distance = 'euclid'})
+        local row = s:insert{1, require('experimental.embedding').new({0, 0})}
+        local def = box.space._index:get{s.id, idx.id}
+        local err = {name = 'UNSUPPORTED_INDEX_FEATURE',
+                     feature = 'building on a nonempty space'}
+        t.assert_error_covers(err, s.create_index, s, 'other',
+                              {type = 'experimental.vector'})
+        t.assert_equals(s.index.other, nil)
+        for _, opts in ipairs({
+            {dimension = 3}, {distance = 'cosine'},
+            {connectivity = 8}, {ef_construction = 64},
+        }) do
+            t.assert_error_covers(err, idx.alter, idx, opts)
+            t.assert_equals(box.space._index:get{s.id, idx.id}, def)
+            t.assert_equals(s:get{1}, row)
+        end
+    end)
+end
+
+g.test_create_retries_after_allocation_failure = function(cg)
+    t.tarantool.skip_if_not_debug()
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local opts = {type = 'experimental.vector'}
+        local errinj = box.error.injection
+        errinj.set('ERRINJ_VECTOR_ALLOC', 0)
+        local ok, err = pcall(s.create_index, s, 'vec', opts)
+        errinj.set('ERRINJ_VECTOR_ALLOC', -1)
+        t.assert_not(ok)
+        t.assert_equals(err.type, 'OutOfMemory')
+        t.assert_equals(s.index.vec, nil)
+        t.assert_equals(box.space._index.index.name:get{s.id, 'vec'}, nil)
+        local index = s:create_index('vec', opts)
+        local before = index:bsize()
+        s:insert{1, require('experimental.embedding').new({1, 0})}
+        t.assert_gt(index:bsize(), before)
     end)
 end
