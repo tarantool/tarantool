@@ -20,60 +20,7 @@
 
 #define UNIT_TAP_COMPATIBLE 1
 #include "unit.h"
-#include "ann_test_vector.h"
-
-/** Allocation owner used to verify context and failure handling. */
-struct owner {
-	/** Number of attempted allocations. */
-	int allocations;
-	/** Attempt number that should fail, or zero. */
-	int fail_at;
-	/** Bytes currently owned by this context. */
-	size_t live;
-	/** Deallocations with a mismatched owner or size. */
-	int wrong_free;
-};
-
-/** Aligned header preceding every test allocation. */
-struct block {
-	/** Context that created this allocation. */
-	struct owner *owner;
-	/** Number of charged payload bytes. */
-	size_t size;
-	/** Ensure the following payload is maximally aligned. */
-	max_align_t align;
-};
-
-static void *
-owner_alloc(void *ctx, size_t size)
-{
-	struct owner *owner = ctx;
-	if (++owner->allocations == owner->fail_at)
-		return NULL;
-	struct block *block = xmalloc(sizeof(*block) + size);
-	block->owner = owner;
-	block->size = size;
-	owner->live += size;
-	return block + 1;
-}
-
-static void
-owner_free(void *ctx, void *ptr, size_t size)
-{
-	struct owner *owner = ctx;
-	struct block *block = (struct block *)ptr - 1;
-	if (block->owner != owner || block->size != size)
-		++owner->wrong_free;
-	owner->live -= block->size;
-	free(block);
-}
-
-static struct ann_memory
-owner_memory(struct owner *owner)
-{
-	struct ann_memory memory = {owner, owner_alloc, owner_free};
-	return memory;
-}
+#include "ann_test_utils.h"
 
 static struct ann_search_control
 search_control(uint64_t work_limit)
@@ -81,20 +28,6 @@ search_control(uint64_t work_limit)
 	struct ann_search_control control = {0};
 	control.work_limit = work_limit;
 	return control;
-}
-
-static enum ann_status
-insert(const struct ann_backend_ops *ops, struct ann_backend *backend,
-       uint64_t label, const float *vector)
-{
-	struct ann_change *change = NULL;
-	enum ann_status status = prepare_insert(ops, backend, label,
-						vector, 2, &change);
-	if (status != ANN_OK)
-		return status;
-	status = ops->apply(change, NULL);
-	ops->finish(change);
-	return status;
 }
 
 static bool
@@ -635,7 +568,7 @@ test_lifecycle(void)
 	is(ops->reclaim(backend, 2), ANN_OK, "retired version reclaimed");
 	ops->stat(backend, &stats);
 	ok(stats.live == 2 && stats.retired == 0 &&
-	   stats.resident_bytes == first.live,
+	   stats.resident_bytes == first.bytes,
 	   "GC updates retained-version and memory counters");
 	is(prepare_insert(ops, backend, 4, one, 1, &change),
 	   ANN_INVALID, "insert dimension mismatch rejected");
@@ -650,20 +583,20 @@ test_lifecycle(void)
 	is(prepare_insert(ops, backend, 4, one, 2, &change),
 	   ANN_OK, "rollback insert prepared");
 	ops->stat(backend, &stats);
-	is(stats.resident_bytes, first.live, "prepare counts the undo record");
+	is(stats.resident_bytes, first.bytes, "prepare counts the undo record");
 	is(ops->apply(change, NULL), ANN_OK, "rollback insert applied");
-	int allocations = first.allocations;
+	size_t allocations = first.calls;
 	first.fail_at = allocations + 1;
 	ops->rollback(change);
 	ops->finish(change);
 	ops->stat(backend, &stats);
-	ok(first.allocations == allocations &&
-	   stats.resident_bytes == first.live,
+	ok(first.calls == allocations &&
+	   stats.resident_bytes == first.bytes,
 	   "rollback and finish release the undo record without allocating");
 	ops->destroy(backend);
 	ops->destroy(other);
-	ok(first.live == 0 && second.live == 0 &&
-	   first.wrong_free == 0 && second.wrong_free == 0,
+	ok(first.bytes == 0 && second.bytes == 0 &&
+	   first.bad_free == 0 && second.bad_free == 0,
 	   "both allocation contexts fully released");
 	check_plan();
 	footer();
@@ -722,7 +655,7 @@ test_control(const char *backend_name)
 	is(ops->search(backend, invalid, &opts, NULL, &count), ANN_INVALID,
 	   "zero limit still validates query");
 	ops->destroy(backend);
-	is(owner.live, 0, "control test memory released");
+	is(owner.bytes, 0, "control test memory released");
 	check_plan();
 	footer();
 }
@@ -773,7 +706,7 @@ test_metric_search(void)
 	   out[1].label == 11 && out[1].distance == 0,
 	   "IP Flat returns negative distance in exact order");
 	ops->destroy(backend);
-	ok(owner.live == 0 && owner.wrong_free == 0,
+	ok(owner.bytes == 0 && owner.bad_free == 0,
 	   "metric backends release all owner memory");
 	check_plan();
 	footer();
@@ -872,7 +805,7 @@ test_flat_top_k(void)
 	ok(ops->search(backend, query, &opts, out, &count) == ANN_STOPPED &&
 	   count == 0, "cancel before publishing the sorted candidates");
 	ops->destroy(backend);
-	ok(owner.live == 0 && owner.wrong_free == 0, "release backend storage");
+	ok(owner.bytes == 0 && owner.bad_free == 0, "release backend storage");
 
 	check_plan();
 	footer();
@@ -892,13 +825,13 @@ test_failure(void)
 	is(ops->create(&config, &failed_memory, &failed_backend),
 	   ANN_OUT_OF_MEMORY, "create reports allocation failure");
 	is(failed_backend, NULL, "failed create clears output pointer");
-	is(failed_owner.live, 0, "failed create retains no memory");
+	is(failed_owner.bytes, 0, "failed create retains no memory");
 	for (int point = 1; point <= 2; ++point) {
 		struct owner owner = {0};
 		struct ann_memory memory = owner_memory(&owner);
 		struct ann_backend *backend = NULL;
 		fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
-		owner.fail_at = owner.allocations + point;
+		owner.fail_at = owner.calls + point;
 		struct ann_change *change = NULL;
 		is(prepare_insert(ops, backend, 1, vector, 2, &change),
 		   ANN_OUT_OF_MEMORY, "prepare fails at allocation %d", point);
@@ -907,7 +840,7 @@ test_failure(void)
 		ops->stat(backend, &stats);
 		is(stats.live, 0, "failed prepare leaves logical state empty");
 		ops->destroy(backend);
-		ok(owner.live == 0 && owner.wrong_free == 0,
+		ok(owner.bytes == 0 && owner.bad_free == 0,
 		   "failed prepare releases owner %d", point);
 	}
 	check_plan();
@@ -993,12 +926,12 @@ test_nested_changes(void)
 		    ANN_OK);
 	struct ann_backend_stats stats;
 	ops->stat(backend, &stats);
-	is(stats.resident_bytes + ann_vector_overhead(), owner.live,
+	is(stats.resident_bytes + ann_vector_overhead(), owner.bytes,
 	   "count both undo records and exclude the shared vector");
 	ops->destroy(backend);
 	ok(released[0] == 1 && released[1] == 1,
 	   "destroy releases the remaining external owner once");
-	ok(owner.live == 0 && owner.wrong_free == 0,
+	ok(owner.bytes == 0 && owner.bad_free == 0,
 	   "destroy frees both applied and unapplied changes");
 
 	check_plan();
@@ -1067,7 +1000,7 @@ test_backend_contract(const char *backend_name)
 		0, 0, 0, 128, 63, 0, 0, 0, 64,
 	};
 	int released = 0;
-	owner.fail_at = owner.allocations + 1;
+	owner.fail_at = owner.calls + 1;
 	is(ann_vector_borrow(&memory, packed + 1, 2, &released,
 			     release_borrowed), NULL,
 	   "failed borrow returns ownership to the caller");
@@ -1120,7 +1053,7 @@ test_backend_contract(const char *backend_name)
 	float native[] = {3, 4};
 	vector = ann_vector_new(&memory, native, 2);
 	fail_unless(vector != NULL);
-	owner.fail_at = owner.allocations + 1;
+	owner.fail_at = owner.calls + 1;
 	is(ops->prepare_shared(backend, 21, vector, &change), ANN_OUT_OF_MEMORY,
 	   "failed prepare preserves the caller's shared reference");
 	owner.fail_at = 0;
@@ -1145,10 +1078,11 @@ test_backend_contract(const char *backend_name)
 	   "native coordinate ownership has the same search contract");
 	ops->destroy(backend);
 	is(released, 1, "external owner released exactly once");
-	ok(owner.live == 0 && owner.wrong_free == 0,
+	ok(owner.bytes == 0 && owner.bad_free == 0,
 	   "all shared and backend allocations released through their owner");
 	ok(ann_backend_find(NULL) == NULL &&
-	   ann_backend_find("missing") == NULL,
+	   ann_backend_find("missing") == NULL &&
+	   ann_backend_find("hnsw") == NULL,
 	   "unknown implementations are not silently substituted");
 	check_plan();
 	footer();
