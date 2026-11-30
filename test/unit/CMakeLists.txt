@@ -106,7 +106,7 @@ target_include_directories(embedding.test PRIVATE
 
 create_unit_test(PREFIX ann
                  SOURCES ann.c
-                 LIBRARIES ann core unit)
+                 LIBRARIES ann_backends core unit)
 
 if(TARGET_OS_DARWIN AND ENABLE_BACKTRACE)
     add_library(dladdr_no_symbol SHARED dladdr_no_symbol.c)
