@@ -59,6 +59,11 @@ struct memtx_space {
 	 */
 	uint64_t rowid;
 	/**
+	 * First PSN covered by the non-MVCC VECTOR build trigger.
+	 * Zero if inactive or invalidated by an older writer's rollback.
+	 */
+	int64_t vector_build_psn;
+	/**
 	 * A pointer to replace function, set to different values
 	 * at different stages of recovery.
 	 */

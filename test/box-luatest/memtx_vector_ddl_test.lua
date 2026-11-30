@@ -47,6 +47,11 @@ g.test_distance_and_catalog_options = function(cg)
                                            {iterator = 'neighbor',
                                             limit = 1})[1][1],
                         2)
+        options.distance = 'cosine'
+        local cosine = s:create_index('cosine', options)
+        t.assert_equals(cosine:select({{1, 0}}, {
+            iterator = 'neighbor', limit = 1,
+        })[1][1], 1)
     end)
 end
 

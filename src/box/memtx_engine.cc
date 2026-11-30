@@ -874,7 +874,6 @@ memtx_engine_rollback_statement(struct engine *engine, struct txn *txn,
 				struct txn_stmt *stmt)
 {
 	(void)engine;
-	(void)txn;
 	/* Only roll back the changes if they were made. */
 	if (stmt->engine_savepoint == NULL)
 		return;
@@ -909,6 +908,9 @@ memtx_engine_rollback_statement(struct engine *engine, struct txn *txn,
 	 */
 	if (memtx_tx_manager_use_mvcc_engine)
 		return memtx_tx_history_rollback_stmt(stmt);
+
+	if (txn->psn != 0 && txn->psn < memtx_space->vector_build_psn)
+		memtx_space->vector_build_psn = 0;
 
 	if (memtx_space->replace == memtx_space_replace_all_keys)
 		index_count = space->index_count;

@@ -43,6 +43,7 @@
 #include "memtx_bitset.h"
 #include "memtx_vector.h"
 #include "memtx_engine.h"
+#include "clock.h"
 #include "column_mask.h"
 #include "sequence.h"
 #include "memtx_space_upgrade.h"
@@ -66,6 +67,9 @@ enum { MEMTX_DDL_YIELD_LOOPS = 1000 };
 #else
 enum { MEMTX_DDL_YIELD_LOOPS = 10 };
 #endif
+
+/** Graph insertion cost varies with the embedding dimensions and graph. */
+static const int64_t vector_build_slice_ns = 1000000;
 
 static void
 memtx_space_destroy(struct space *space)
@@ -1377,6 +1381,9 @@ memtx_build_on_replace_rollback(struct trigger *base, void *event)
 	/* The trigger is fired and will be deleted - remove from the state. */
 	rlist_del_entry(trigger, in_state);
 	assert(stmt != NULL);
+	bool is_vector = state->index->def->type == VECTOR;
+	if (is_vector && state->rc != 0)
+		return 0;
 
 	struct memtx_stmt_rollback_info *undo =
 		(typeof(undo))stmt->engine_savepoint;
@@ -1394,8 +1401,17 @@ memtx_build_on_replace_rollback(struct trigger *base, void *event)
 		if (tuple_compare(state->cursor, HINT_NONE, cmp_tuple,
 				  HINT_NONE, state->cmp_def) < 0)
 			continue;
-		/* Old tuple's format is valid if it exists. */
-		assert(old_tuple == NULL ||
+		/*
+		 * The VECTOR cursor may have passed a row that was deleted
+		 * before the build checked it against the new format.
+		 */
+		if (is_vector && old_tuple != NULL &&
+		    memtx_tuple_validate(state->format, old_tuple) != 0) {
+			state->rc = -1;
+			diag_move(diag_get(), &state->diag);
+			return 0;
+		}
+		assert(is_vector || old_tuple == NULL ||
 		       memtx_tuple_validate(state->format, old_tuple) == 0);
 		/*
 		 * Use DUP_REPLACE_OR_INSERT mode because if we tried to
@@ -1422,6 +1438,10 @@ memtx_build_on_replace_rollback(struct trigger *base, void *event)
 		if (undo->new_tuple != NULL)
 			tuple_unref(undo->new_tuple);
 	}
+	if (is_vector && undo->new_tuple != NULL &&
+	    (undo->old_tuples == NULL ||
+	     undo->old_tuples->tuple != undo->new_tuple))
+		memtx_vector_index_gc_tuple(state->index, undo->new_tuple);
 
 	return 0;
 }
@@ -1445,6 +1465,10 @@ memtx_build_on_replace(struct trigger *trigger, void *event)
 {
 	struct memtx_ddl_state *state = trigger->data;
 	struct txn_stmt *stmt = (struct txn_stmt *)event;
+
+	bool is_vector = state->index->def->type == VECTOR;
+	if (is_vector && state->rc != 0)
+		return 0;
 
 	struct memtx_stmt_rollback_info *undo =
 		(typeof(undo))stmt->engine_savepoint;
@@ -1478,8 +1502,16 @@ memtx_build_on_replace(struct trigger *trigger, void *event)
 			return 0;
 		}
 	});
-	if (!replaced_in_built_range)
+	/*
+	 * A prepared writer can roll back after the VECTOR cursor has passed
+	 * a key that was still ahead of it when the statement ran.
+	 */
+	if (!replaced_in_built_range && !is_vector)
 		return 0;
+	/* Engine commit releases versions retired by the build trigger. */
+	if (is_vector && replaced_in_built_range && undo->old_tuples != NULL)
+		memtx_stmt_rollback_info_pin_vector(undo, state->index, NULL,
+						    &in_txn()->region);
 	/*
 	 * All tuples stored in a memtx space are
 	 * referenced by the primary index. That is
@@ -1512,6 +1544,31 @@ memtx_build_on_replace(struct trigger *trigger, void *event)
 	return 0;
 }
 
+/**
+ * DDL on a fully temporary space can commit while a writer that also
+ * changed a persistent space is waiting for WAL. The writer still needs
+ * the old space to finish its statements, even a no-op DELETE.
+ */
+static int
+memtx_space_check_vector_build(struct space *space, struct index *index)
+{
+	if (index->def->type != VECTOR || !space_is_temporary(space))
+		return 0;
+	struct txn *txn;
+	rlist_foreach_entry(txn, &txns, in_txns) {
+		if (txn == in_txn() || txn_has_flag(txn, TXN_IS_DONE))
+			continue;
+		struct txn_stmt *stmt;
+		stailq_foreach_entry(stmt, &txn->stmts, next) {
+			if (stmt->space == space) {
+				diag_set(ClientError, ER_TRANSACTION_CONFLICT);
+				return -1;
+			}
+		}
+	}
+	return 0;
+}
+
 static int
 memtx_space_build_index(struct space *src_space, struct index *new_index,
 			struct tuple_format *new_format,
@@ -1519,28 +1576,21 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 {
 	/* In memtx unique check comes for free so we never skip it. */
 	(void)check_unique_constraint;
+	struct memtx_space *memtx_space = (struct memtx_space *)src_space;
 
 	struct txn *txn = in_txn();
 	/**
 	 * If it's a secondary key, and we're not building them
 	 * yet (i.e. it's snapshot recovery for memtx), do nothing.
 	 */
-	if (new_index->def->iid != 0) {
-		struct memtx_space *memtx_space;
-		memtx_space = (struct memtx_space *)src_space;
-		if (!(memtx_space->replace == memtx_space_replace_all_keys))
-			return 0;
-	}
+	if (new_index->def->iid != 0 &&
+	    memtx_space->replace != memtx_space_replace_all_keys)
+		return 0;
 	struct index *pk = index_find(src_space, 0);
 	if (pk == NULL)
 		return -1;
 	if (index_size(pk) == 0)
-		return 0;
-	if (new_index->def->type == VECTOR) {
-		diag_set(UnsupportedIndexFeature, new_index->def,
-			 "building on a nonempty space");
-		return -1;
-	}
+		return memtx_space_check_vector_build(src_space, new_index);
 
 	struct errinj *inj = errinj(ERRINJ_BUILD_INDEX, ERRINJ_INT);
 	if (inj != NULL && inj->iparam == (int)new_index->def->iid) {
@@ -1551,10 +1601,6 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 	if (txn_check_singlestatement(txn, "index build") != 0)
 		return -1;
 
-	/* Now deal with any kind of add index during normal operation. */
-	struct iterator *it = index_create_iterator(pk, ITER_ALL, NULL, 0);
-	if (it == NULL)
-		return -1;
 	/*
 	 * If we insert a tuple during index being built, new tuple will or
 	 * will not be inserted in index depending on result of lexicographical
@@ -1567,10 +1613,19 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 	inj = errinj(ERRINJ_BUILD_INDEX_DISABLE_YIELD, ERRINJ_BOOL);
 	if (inj != NULL && inj->bparam == true)
 		can_yield = false;
-
+	bool is_vector = new_index->def->type == VECTOR;
+	if (is_vector && !can_yield) {
+		diag_set(ClientError, ER_UNSUPPORTED, "VECTOR index",
+			 "building on a populated space without yielding");
+		return -1;
+	}
+	struct iterator *it = index_create_iterator(pk, ITER_ALL, NULL, 0);
+	if (it == NULL)
+		return -1;
 	struct memtx_engine *memtx = (struct memtx_engine *)src_space->engine;
 	struct memtx_ddl_state state;
 	struct trigger on_replace;
+	bool track_rollback = is_vector && !memtx_tx_manager_use_mvcc_engine;
 	/*
 	 * Create trigger and initialize ddl state
 	 * if build in background is enabled.
@@ -1595,6 +1650,10 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 		 */
 		if (!memtx_tx_manager_use_mvcc_engine)
 			trigger_add(&src_space->on_replace, &on_replace);
+		if (track_rollback) {
+			assert(memtx_space->vector_build_psn == 0);
+			memtx_space->vector_build_psn = txn_next_psn;
+		}
 	}
 
 	/*
@@ -1608,6 +1667,9 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 	int rc;
 	struct tuple *tuple;
 	size_t count = 0;
+	bool online_vector = is_vector && memtx->state == MEMTX_OK;
+	int64_t deadline = online_vector ?
+			   clock_monotonic64() + vector_build_slice_ns : 0;
 	while ((rc = iterator_next_internal(it, &tuple)) == 0 &&
 	       tuple != NULL) {
 		struct key_def *key_def = new_index->def->key_def;
@@ -1651,9 +1713,16 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 		 */
 		state.cursor = tuple;
 		tuple_ref(state.cursor);
-		if (++count % MEMTX_DDL_YIELD_LOOPS == 0 &&
-		    memtx->state == MEMTX_OK)
+		if (online_vector) {
+			if (clock_monotonic64() >= deadline) {
+				fiber_sleep(0);
+				deadline = clock_monotonic64() +
+					   vector_build_slice_ns;
+			}
+		} else if (++count % MEMTX_DDL_YIELD_LOOPS == 0 &&
+			   memtx->state == MEMTX_OK) {
 			fiber_sleep(0);
+		}
 		/*
 		 * Sleep after at least one tuple is inserted to test
 		 * on_replace triggers for index build.
@@ -1674,9 +1743,16 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 			diag_move(&state.diag, diag_get());
 			break;
 		}
+		if (track_rollback && memtx_space->vector_build_psn == 0) {
+			diag_set(ClientError, ER_TRANSACTION_CONFLICT);
+			rc = -1;
+			break;
+		}
 	}
 	iterator_delete(it);
 	if (can_yield) {
+		if (track_rollback)
+			memtx_space->vector_build_psn = 0;
 		struct memtx_build_stmt_trigger *trg;
 		rlist_foreach_entry(trg, &state.stmt_triggers, in_state) {
 			trigger_clear(&trg->on_rollback);
@@ -1685,7 +1761,9 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 		diag_destroy(&state.diag);
 		trigger_clear(&on_replace);
 	}
-	return rc;
+	if (rc != 0)
+		return rc;
+	return memtx_space_check_vector_build(src_space, new_index);
 }
 
 static int
@@ -1816,6 +1894,7 @@ memtx_space_new(struct memtx_engine *memtx,
 
 	memset(&memtx_space->tuple_stat, 0, sizeof(memtx_space->tuple_stat));
 	memtx_space->rowid = 0;
+	memtx_space->vector_build_psn = 0;
 	memtx_space->replace = memtx_space_replace_no_keys;
 	return (struct space *)memtx_space;
 }
