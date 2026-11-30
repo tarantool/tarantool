@@ -16,6 +16,7 @@ struct index;
 struct index_def;
 struct memtx_engine;
 struct port;
+struct space_read_view_handle;
 
 /** Options for a VECTOR index search. */
 struct memtx_vector_search_opts {
@@ -47,6 +48,13 @@ int
 memtx_vector_search(uint32_t space_id, uint32_t index_id,
 		    const struct memtx_vector_search_opts *opts,
 		    struct port *port, double *distances);
+
+/** Search a frozen graph and resolve the results in its primary index. */
+int
+memtx_vector_read_view_search(struct space_read_view_handle *space,
+			      uint32_t index_id,
+			      const struct memtx_vector_search_opts *opts,
+			      struct port *port, double *distances);
 
 #if defined(__cplusplus)
 } /* extern "C" */

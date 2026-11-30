@@ -10,6 +10,7 @@ local check_param_table = utils.check_param_table
 local check_primary_index = box.internal.check_primary_index
 local check_iterator_type = box.internal.check_iterator_type
 local check_select_opts = box.internal.check_select_opts
+local check_vector_search_args = box.internal.check_vector_search_args
 local check_pairs_opts = box.internal.check_pairs_opts
 local check_space_arg = box.internal.check_space_arg
 
@@ -685,6 +686,15 @@ function read_view_index_methods_ffi:count(key, opts)
         box.error(box.error.last(), 2)
     end
     return count
+end
+
+function read_view_index_methods_common:vector_search(vector, opts)
+    check_index_arg(self, 'vector_search', 2)
+    check_index_read_view_is_open(self)
+    local key, limit, timeout, ef_search, filter_field, filter_values,
+          with_distance = check_vector_search_args(self, vector, opts)
+    return internal.index_search(self, self.id, key, limit, timeout, ef_search,
+                                 filter_field, filter_values, with_distance)
 end
 
 --

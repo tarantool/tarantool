@@ -357,6 +357,31 @@ g.test_alter_hnsw_options = function(cg)
     end)
 end
 
+g.test_alter_rebuild = function(cg)
+    cg.server:exec(function()
+        local e = require('experimental.embedding').new
+        local s = box.space.vector_ddl
+        local idx = s:create_index('vec', {type = 'experimental.vector',
+                                           distance = 'euclid'})
+        local a = s:insert{1, e({10, 0}), e({1, 0, 0})}
+        local b = s:insert{2, e({1, 1}), e({0, 1, 0})}
+        local rv = box.read_view.open()
+        s:delete{1}
+        s:delete{2}
+        idx:alter{distance = 'cosine', dimension = 3,
+                  parts = {{3, 'embedding'}}}
+        t.assert_equals(idx.dimension, 3)
+        s:insert(a)
+        s:insert(b)
+        t.assert_equals(idx:vector_search(b[3], {limit = 1}), {b})
+        rv:with(function()
+            local old = rv.space.vector_ddl.index.vec
+            t.assert_equals(old:vector_search(e({1, 0}), {limit = 1}), {b})
+        end)
+        rv:close()
+    end)
+end
+
 g.test_failed_alter_preserves_graph = function(cg)
     cg.server:exec(function()
         local s = box.space.vector_ddl

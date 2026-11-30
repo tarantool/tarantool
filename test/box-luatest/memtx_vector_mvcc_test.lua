@@ -661,7 +661,7 @@ g.test_uncommitted_versions_survive_generation_switch = function(cg)
     end)
 end
 
-g.test_repeated_coordinates_with_reader_rollback = function(cg)
+g.test_repeated_coordinates_with_reader_rollback_and_snapshots = function(cg)
     cg.server:exec(function()
         local proxy = require('test.box.lua.txn_proxy')
         local e = require('experimental.embedding').new
@@ -671,7 +671,7 @@ g.test_repeated_coordinates_with_reader_rollback = function(cg)
             type = 'experimental.vector', dimension = 2, unique = false,
             parts = {{2, 'embedding'}}, connectivity = 4, ef_search = 1,
         })
-        local a, b = e({1, 0}), e({0, 1})
+        local a, b = e({1, 0}), e({1, 1})
         local function check(coords, payload)
             local rows = idx:vector_search(coords, {limit = 8})
             t.assert_equals(rows, {{1, coords, payload}})
@@ -690,6 +690,7 @@ g.test_repeated_coordinates_with_reader_rollback = function(cg)
         s:replace{1, b, 'B'}
         check(b, 'B')
         t.assert_equals(idx:stat().slots.nodes, 2)
+        local rv_b = box.read_view.open()
         s:replace{1, a, 'second A'}
         check(a, 'second A')
         t.assert_equals(idx:stat().slots.nodes, 3)
@@ -704,7 +705,20 @@ g.test_repeated_coordinates_with_reader_rollback = function(cg)
         check(b, 'uncommitted B')
         box.rollback()
         check(a, 'second A')
+        -- Both A nodes match the primary snapshot, but only one may
+        -- contribute to limit or search width.
         s:insert{2, b, 'other'}
+        local rv_a = box.read_view.open()
+        local function check_distinct()
+            local frozen = rv_a.space.vector_mvcc.index.vec
+            t.assert_equals(frozen:vector_search(a, {limit = 2}), {
+                {1, a, 'second A'}, {2, b, 'other'},
+            })
+            -- The old B node for tuple 1 differs from A only at the end.
+            t.assert_equals(frozen:vector_search(b, {limit = 1}),
+                            {{2, b, 'other'}})
+        end
+        rv_a:with(check_distinct)
         t.assert_equals(reader(read), {1, 'first A'})
         t.assert_equals(reader:commit(), '')
         reader:close()
@@ -714,5 +728,14 @@ g.test_repeated_coordinates_with_reader_rollback = function(cg)
         s:delete{2}
         box.internal.memtx_tx_gc(1000)
         t.assert_equals(idx:stat().slots.embeddings, 0)
+        s:insert{2, b, 'reused slot'}
+        idx:drop()
+        rv_b:with(function()
+            local frozen = rv_b.space.vector_mvcc.index.vec
+            t.assert_equals(frozen:vector_search(b, {limit = 8}), {{1, b, 'B'}})
+        end)
+        rv_a:with(check_distinct)
+        rv_b:close()
+        rv_a:close()
     end)
 end

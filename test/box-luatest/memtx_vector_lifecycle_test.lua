@@ -119,6 +119,30 @@ g.test_statistics = function(cg)
     end)
 end
 
+g.test_read_view_preserves_statistics = function(cg)
+    cg.server:exec(function()
+        local e = require('experimental.embedding').new
+        local s = box.space.vector_lifecycle
+        s:insert{1, e({1, 0})}
+        s:insert{2, e({0, 1})}
+        local stat = s.index.vec:stat()
+        local rv = box.read_view.open()
+        local memory = s.index.vec:stat().memory
+        t.assert_gt(memory.read_views, 0)
+        t.assert_equals(memory.total, stat.memory.total + memory.read_views)
+        rv:with(function()
+            local idx = rv.space.vector_lifecycle.index.vec
+            local rows = idx:vector_search(e({1, 0}), {limit = 2})
+            t.assert_equals(rows, {{1, e({1, 0})}, {2, e({0, 1})}})
+        end)
+        rv:close()
+        local after = s.index.vec:stat()
+        t.assert_equals(after.memory, stat.memory)
+        t.assert_equals(after.search, stat.search)
+        t.assert_equals(after.hnsw, stat.hnsw)
+    end)
+end
+
 g.test_retired_slots_are_reused = function(cg)
     cg.server:exec(function()
         local helper = require('test.box-luatest.memtx_vector_helper')

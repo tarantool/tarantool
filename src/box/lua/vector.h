@@ -15,6 +15,10 @@ extern "C" {
 int
 lbox_vector_search(struct lua_State *L);
 
+/** Search a VECTOR index in a read view. */
+int
+lbox_vector_read_view_search(struct lua_State *L);
+
 #if defined(__cplusplus)
 } /* extern "C" */
 #endif /* defined(__cplusplus) */

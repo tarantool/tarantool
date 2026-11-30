@@ -26,6 +26,7 @@
 #include "mp_embedding.h"
 #include "mp_extension_types.h"
 #include "port.h"
+#include "read_view.h"
 #include "rmean.h"
 #include "small/rb.h"
 #include "small/region.h"
@@ -80,6 +81,8 @@ struct memtx_vector_index {
 	unsigned dimension;
 	/** All generation allocators, including ones pinned by read views. */
 	struct rlist generations;
+	/** Read-view headers charged separately from shared graph pages. */
+	struct ann_quota_memory read_view_memory;
 	/** All backend allocations are charged to the memtx quota. */
 	struct ann_quota_memory *memory_owner;
 	/** Private generation being built or reclaimed, if any. */
@@ -173,6 +176,20 @@ vector_generation_unref(struct ann_quota_memory *memory)
 	struct ann_quota_memory last = *memory;
 	struct ann_memory alloc = ann_quota_memory_bind(&last);
 	alloc.free(alloc.ctx, owner, sizeof(*owner));
+}
+
+/** Count each retained generation once, irrespective of snapshot count. */
+static uint64_t
+vector_snapshot_bytes(struct memtx_vector_index *index)
+{
+	uint64_t bytes = 0;
+	struct vector_generation_memory *owner;
+	rlist_foreach_entry(owner, &index->generations, link) {
+		if (&owner->base != index->memory_owner &&
+		    &owner->base != index->transient_memory)
+			bytes += owner->base.bytes;
+	}
+	return bytes + index->read_view_memory.bytes;
 }
 
 /** TX-thread-local monotonic diagnostic generation counter. */
@@ -1247,12 +1264,247 @@ memtx_vector_index_delete_entry(struct index *base,
 	return 0;
 }
 
+/** Read view of a VECTOR index. */
+struct vector_read_view {
+	/** Public index read-view interface. */
+	struct index_read_view base;
+	/** Index pin keeps the immutable key allocator alive. */
+	struct memtx_vector_index *index;
+	/** Allocator of graph pages shared with the source. */
+	struct ann_quota_memory *source_memory;
+	/** Frozen graph root shared by all searches in this read view. */
+	struct ann_backend *backend;
+};
+
+/** Predicate context for lookups in the frozen primary index. */
+struct vector_read_view_filter {
+	/** Search budget and optional field filter. */
+	struct vector_search search;
+	/** VECTOR index field in the snapshot. */
+	struct key_part *part;
+	/** Primary index of the same space read view. */
+	struct index_read_view *primary;
+	/** Preserve the first lookup error across the backend traversal. */
+	struct diag diag;
+};
+
+/** Return 1 for a visible match, 0 for a miss, or -1 on error. */
+static int
+vector_read_view_matches(struct vector_read_view_filter *filter,
+			 const struct ann_vector *vector)
+{
+	struct vector_search *search = &filter->search;
+	enum ann_status status = ann_search_control_step(&search->control);
+	if (status != ANN_OK)
+		return memtx_vector_search_diag(status, search);
+	const char *key = vector_key_from_vector(vector)->key;
+	uint32_t part_count = mp_decode_array(&key);
+	struct read_view_tuple raw;
+	if (index_read_view_get_raw(filter->primary, key, part_count,
+				    &raw) != 0)
+		return -1;
+	if (raw.data == NULL)
+		return 0;
+	if (search->fieldno != 0) {
+		const char *value = tuple_field_raw(tuple_format_runtime,
+						    raw.data, NULL,
+						    search->fieldno - 1);
+		if (!vector_filter_matches(search, value))
+			return 0;
+	}
+	const char *field = tuple_field_raw_by_part(
+		tuple_format_runtime, raw.data, NULL, filter->part,
+		MULTIKEY_NONE);
+	uint32_t dimension = vector->dimension;
+	const char *bytes = vector_embedding_data(field, dimension);
+	if (bytes == NULL)
+		return 0;
+	const char *expected = (const char *)vector->data;
+	for (uint32_t i = 0; i < dimension; ++i) {
+		status = ann_search_control_step(&search->control);
+		if (status != ANN_OK)
+			return memtx_vector_search_diag(status, search);
+		if (memcmp(bytes, expected, sizeof(float)) != 0)
+			return 0;
+		bytes += sizeof(float);
+		expected += sizeof(float);
+	}
+	return 1;
+}
+
+/** Rejected versions may still be used to navigate the frozen graph. */
+static bool
+vector_read_view_accept(uint64_t label, const struct ann_vector *vector,
+			void *ctx)
+{
+	(void)label;
+	auto *filter = (struct vector_read_view_filter *)ctx;
+	if (!diag_is_empty(&filter->diag))
+		return false;
+	size_t svp = region_used(&fiber()->gc);
+	int rc = vector_read_view_matches(filter, vector);
+	if (rc < 0)
+		diag_move(diag_get(), &filter->diag);
+	region_truncate(&fiber()->gc, svp);
+	return rc > 0;
+}
+
+static void
+vector_read_view_free(struct index_read_view *base)
+{
+	auto *view = (struct vector_read_view *)base;
+	struct memtx_vector_index *index = view->index;
+	index->ops->destroy(view->backend);
+	vector_generation_unref(view->source_memory);
+	struct ann_memory memory =
+		ann_quota_memory_bind(&index->read_view_memory);
+	memory.free(memory.ctx, view, sizeof(*view));
+	index_unref(&index->base);
+}
+
+int
+memtx_vector_read_view_search(struct space_read_view_handle *space,
+			      uint32_t index_id,
+			      const struct memtx_vector_search_opts *request,
+			      struct port *port, double *distances)
+{
+	assert(space->owner == cord());
+	struct index_read_view *base = space_read_view_index(space->ptr,
+							     index_id);
+	if (base == NULL) {
+		diag_set(ClientError, ER_NO_SUCH_INDEX_ID, index_id,
+			 space->ptr->name);
+		return -1;
+	}
+	struct vector_read_view_filter ctx = {};
+	struct vector_search *search = &ctx.search;
+	const char *key = memtx_vector_search_key(search, base->def,
+						  space->format,
+						  space->ptr->fields, request);
+	if (key == NULL || memtx_vector_search_check_opts(request) != 0)
+		return -1;
+	RegionGuard region_guard(&fiber()->gc);
+	if (memtx_vector_search_prepare(search, base->def, key, request,
+					vector_index_now_ns(NULL)) != 0)
+		return -1;
+	if (search->candidates == NULL)
+		return 0;
+	ctx.primary = space_read_view_index(base->space, 0);
+	if (ctx.primary == NULL) {
+		diag_set(ClientError, ER_UNSUPPORTED, "VECTOR index",
+			 "search without a primary index read view");
+		return -1;
+	}
+	ctx.part = base->def->key_def->parts;
+	diag_create(&ctx.diag);
+	struct ann_filter filter = {vector_read_view_accept, &ctx};
+	auto *view = (struct vector_read_view *)base;
+	struct ann_quota_memory scratch;
+	ann_quota_memory_create(&scratch, view->index->read_view_memory.quota);
+	struct ann_memory memory = ann_quota_memory_bind(&scratch);
+	search->opts.filter = &filter;
+	search->opts.memory = &memory;
+	uint32_t count;
+	enum ann_status status = view->index->ops->search(
+		view->backend, search->query, &search->opts,
+		search->candidates, &count);
+	assert(scratch.blocks == 0);
+	if (!diag_is_empty(&ctx.diag)) {
+		diag_move(&ctx.diag, diag_get());
+		return -1;
+	}
+	if (status == ANN_INVALID &&
+	    memtx_vector_validate_query(base->def, search->query) != 0)
+		return -1;
+	if (memtx_vector_search_diag(status, search) != 0)
+		return -1;
+	for (uint32_t i = 0; i < count; ++i) {
+		status = ann_search_control_step(&search->control);
+		if (memtx_vector_search_diag(status, search) != 0)
+			return -1;
+		const struct ann_vector *vector = search->candidates[i].vector;
+		const char *pk = vector_key_from_vector(vector)->key;
+		const char *pk_end = (const char *)vector->data;
+		struct tuple *tuple;
+		if (box_index_read_view_get(space, 0, pk, pk_end, &tuple) != 0)
+			return -1;
+		assert(tuple != NULL);
+		port_c_add_tuple(port, tuple);
+		if (distances != NULL)
+			distances[i] = vector_result_distance(
+				base->def, search->candidates[i].distance);
+	}
+	return memtx_vector_search_poll(search);
+}
+
+static int
+vector_read_view_create_iterator(struct index_read_view *, enum iterator_type,
+				 const char *, uint32_t, const char *,
+				 struct index_read_view_iterator *)
+{
+	diag_set(ClientError, ER_UNSUPPORTED, "VECTOR read view", "iteration");
+	return -1;
+}
+
+static int
+vector_read_view_get_raw(struct index_read_view *base, const char *key,
+			 uint32_t part_count, struct read_view_tuple *out)
+{
+	(void)key;
+	(void)part_count;
+	(void)out;
+	diag_set(UnsupportedIndexFeature, base->def, "get()");
+	return -1;
+}
+
+/** Pin the HNSW graph for the lifetime of the read view. */
+static struct index_read_view *
+memtx_vector_read_view_new(struct index *base)
+{
+	static const struct index_read_view_vtab vtab = {
+		.free = vector_read_view_free,
+		.count = generic_index_read_view_count,
+		.quantile = generic_index_read_view_quantile,
+		.get_raw = vector_read_view_get_raw,
+		.create_iterator = vector_read_view_create_iterator,
+		.create_iterator_with_offset =
+			generic_index_read_view_create_iterator_with_offset,
+		.create_arrow_stream =
+			generic_index_read_view_create_arrow_stream,
+	};
+	auto *index = (struct memtx_vector_index *)base;
+	struct ann_memory memory =
+		ann_quota_memory_bind(&index->read_view_memory);
+	auto *view = (struct vector_read_view *)
+		memory.alloc(memory.ctx, sizeof(struct vector_read_view));
+	if (view == NULL) {
+		diag_set(OutOfMemory, sizeof(*view), "ann_quota_alloc",
+			 "VECTOR read view");
+		return NULL;
+	}
+	enum ann_status status = index->ops->snapshot(index->backend, &memory,
+						     &view->backend);
+	if (vector_index_diag(status, "read view") != 0) {
+		memory.free(memory.ctx, view, sizeof(*view));
+		return NULL;
+	}
+	view->index = index;
+	index_ref(base);
+	view->source_memory = index->memory_owner;
+	auto *owner = (struct vector_generation_memory *)view->source_memory;
+	assert(owner->refs < UINT32_MAX);
+	++owner->refs;
+	index_read_view_create(&view->base, &vtab, base->def);
+	return &view->base;
+}
+
 /** Return the index quota charge across retained generations. */
 static ssize_t
 memtx_vector_index_bsize(struct index *base)
 {
 	struct memtx_vector_index *index = (struct memtx_vector_index *)base;
-	return index->common_memory.bytes + index->memory_owner->bytes +
+	return vector_snapshot_bytes(index) + index->common_memory.bytes +
+		index->memory_owner->bytes +
 		(index->transient_memory == NULL ? 0 :
 		 index->transient_memory->bytes);
 }
@@ -1287,6 +1539,7 @@ memtx_vector_index_stat(struct index *base, struct info_handler *handler)
 		index->common_memory.bytes;
 	uint64_t transient = index->transient_memory == NULL ? 0 :
 		index->transient_memory->bytes;
+	uint64_t read_views = vector_snapshot_bytes(index);
 	uint64_t reserved = index->maintenance.reserved +
 		(index->transient_memory == NULL ? 0 :
 		 index->transient_memory->reserved);
@@ -1330,8 +1583,9 @@ memtx_vector_index_stat(struct index *base, struct info_handler *handler)
 	info_append_int(handler, "temporary_peak", index->temporary_peak);
 	info_append_int(handler, "maintenance_reserved", reserved);
 	info_append_int(handler, "transient", transient);
+	info_append_int(handler, "read_views", read_views);
 	info_append_int(handler, "total",
-			current_bytes + transient);
+			current_bytes + transient + read_views);
 	info_table_end(handler);
 	info_table_begin(handler, "search");
 	info_append_int(handler, "requests", index->stat.search_requests);
@@ -1377,6 +1631,7 @@ memtx_vector_index_destroy(struct index *base)
 		vector_node_unlink(index, node);
 		vector_node_drop(node);
 	}
+	assert(index->read_view_memory.blocks == 0);
 	vector_generation_unref(index->memory_owner);
 	assert(rlist_empty(&index->generations));
 	assert(index->common_memory.blocks == 0);
@@ -1427,7 +1682,7 @@ static const struct index_vtab memtx_vector_index_vtab_base = {
 	/* .create_iterator_with_offset = */
 	generic_index_create_iterator_with_offset,
 	/* .create_arrow_stream = */ generic_index_create_arrow_stream,
-	/* .create_read_view = */ generic_index_create_read_view,
+	/* .create_read_view = */ memtx_vector_read_view_new,
 	/* .info = */ generic_index_info,
 	/* .stat = */ memtx_vector_index_stat,
 	/* .compact = */ memtx_vector_index_compact,
@@ -1463,6 +1718,7 @@ memtx_vector_index_new(struct memtx_engine *memtx, struct index_def *def)
 	index->ops = ann_backend_find("usearch");
 	assert(index->ops != NULL);
 	rlist_create(&index->generations);
+	ann_quota_memory_create(&index->read_view_memory, &memtx->quota);
 	ann_quota_memory_create(&index->maintenance, &memtx->quota);
 	index->memory_owner = vector_generation_new(index, false);
 	if (index->memory_owner == NULL) {

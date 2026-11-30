@@ -12,6 +12,7 @@
 
 #include "box/error.h"
 #include "box/lua/misc.h"
+#include "box/lua/read_view.h"
 #include "box/lua/tuple.h"
 #include "box/memtx_vector.h"
 #include "box/port.h"
@@ -22,18 +23,19 @@
 #include "small/region.h"
 
 /** Encode the query and return the matching tuples and optional distances. */
-int
-lbox_vector_search(struct lua_State *L)
+static int
+lbox_vector_search_impl(struct lua_State *L, bool is_read_view)
 {
 	uint32_t ctypeid;
-	if (lua_gettop(L) != 9 || !lua_isnumber(L, 1) ||
+	if (lua_gettop(L) != 9 ||
+	    (is_read_view ? !lua_istable(L, 1) : !lua_isnumber(L, 1)) ||
 	    !lua_isnumber(L, 2) || luaL_tocpointer(L, 3, &ctypeid) == NULL ||
 	    ctypeid != CTID_EMBEDDING || !lua_isnumber(L, 4) ||
 	    !lua_isnumber(L, 5) || !lua_isnumber(L, 6) ||
 	    !(lua_isnil(L, 7) || lua_type(L, 7) == LUA_TSTRING) ||
 	    !lua_isboolean(L, 9))
 		return luaL_error(L, "Invalid VECTOR search arguments");
-	uint32_t space_id = lua_tonumber(L, 1);
+	uint32_t space_id = is_read_view ? 0 : lua_tonumber(L, 1);
 	uint32_t index_id = lua_tonumber(L, 2);
 	bool with_distance = lua_toboolean(L, 9);
 	struct memtx_vector_search_opts opts = {0};
@@ -66,10 +68,27 @@ lbox_vector_search(struct lua_State *L)
 			goto fail;
 		}
 	}
+	struct space_read_view_handle *space = NULL;
+	if (is_read_view) {
+		/* A metamethod may have closed the view during encoding. */
+		lua_pushliteral(L, "_cspace");
+		lua_rawget(L, 1);
+		if (lua_isnil(L, -1)) {
+			diag_set(ClientError, ER_READ_VIEW_CLOSED);
+			goto fail;
+		}
+		space = lbox_check_space_read_view_handle(L, -1);
+	}
 	struct port port;
 	port_c_create(&port);
-	int rc = memtx_vector_search(space_id, index_id, &opts, &port,
-				     distances);
+	int rc;
+	if (is_read_view) {
+		rc = memtx_vector_read_view_search(space, index_id, &opts,
+						   &port, distances);
+	} else {
+		rc = memtx_vector_search(space_id, index_id, &opts, &port,
+					 distances);
+	}
 	uint32_t count = ((struct port_c *)&port)->size;
 	if (rc == 0)
 		port_dump_lua(&port, L, PORT_DUMP_LUA_MODE_TABLE);
@@ -89,4 +108,16 @@ lbox_vector_search(struct lua_State *L)
 fail:
 	region_truncate(region, svp);
 	return luaT_error(L);
+}
+
+int
+lbox_vector_search(struct lua_State *L)
+{
+	return lbox_vector_search_impl(L, false);
+}
+
+int
+lbox_vector_read_view_search(struct lua_State *L)
+{
+	return lbox_vector_search_impl(L, true);
 }
