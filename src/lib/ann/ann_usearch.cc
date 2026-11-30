@@ -316,6 +316,8 @@ struct ann_usearch_metric {
 	std::array<double, 64> distances{};
 	/** Number of staged distances. */
 	size_t count = 0;
+	/** Offset of the next distance delivered to the result predicate. */
+	size_t next_distance = 0;
 
 	void
 	reset(struct ann_coordinate_ref value) noexcept
@@ -362,13 +364,22 @@ struct ann_usearch_metric {
 		return usearch::metric_staging_t::staged_k;
 	}
 
-	/** Copy the scored batch to the graph builder. */
+	/** Expose the batch while keeping distances available to admission. */
 	void
 	drain(unum::usearch::compat::span<double> out, double) noexcept
 	{
 		assert(out.size() == count);
 		memcpy(out.data(), distances.data(), count * sizeof(double));
+		next_distance = 0;
 		count = 0;
+	}
+
+	/** Snapshot search admits every row of the drained batch in order. */
+	double
+	take_distance() noexcept
+	{
+		assert(next_distance < distances.size());
+		return distances[next_distance++];
 	}
 };
 
@@ -709,6 +720,170 @@ ann_usearch_reclaim(struct ann_backend *backend, uint64_t label)
 	return ANN_OK;
 }
 
+/** Retain the best distinct candidates among all rows scored by the walk. */
+static void
+ann_usearch_offer(struct ann_candidate *out, uint32_t &count, uint32_t limit,
+		  const struct ann_candidate &candidate,
+		  const struct ann_hnsw_search_opts &order)
+{
+	if (count == limit && candidate.distance > out[count - 1].distance)
+		return;
+	auto before = [&order](const struct ann_candidate &a,
+			       const struct ann_candidate &b) {
+		if (a.distance != b.distance)
+			return a.distance < b.distance;
+		return order.compare_equal(&a, &b, order.compare_ctx) < 0;
+	};
+	auto *pos = std::lower_bound(out, out + count, candidate, before);
+	if (pos == out + limit ||
+	    (pos != out + count && !before(candidate, *pos)))
+		return;
+	if (count < limit)
+		++count;
+	std::move_backward(pos, out + count - 1, out + count);
+	*pos = candidate;
+}
+
+/** Return the candidate identified by a match in the pinned root. */
+static inline struct ann_candidate
+ann_usearch_candidate(const AnnGraph::snapshot_t &graph,
+		      const AnnGraph::scored_node_t &match)
+{
+	const auto row = graph.at(match.node_id);
+	assert(row.status == status_t::success_k);
+	return {*row.value.key, match.distance, row.value.value->vector};
+}
+
+/** Keep only one physical node per result in USearch's stopping width. */
+static bool
+ann_usearch_admit(const AnnGraph::snapshot_t &graph,
+		  const AnnGraph::traversal_context_t &scratch,
+		  uint32_t width, const struct ann_candidate &candidate,
+		  const struct ann_hnsw_search_opts &order,
+		  struct ann_usearch_control &state)
+{
+	const auto &admitted = scratch.admitted;
+	/* A full native buffer won't retain a row tied with its worst one. */
+	if (admitted.empty() || (admitted.size() == width &&
+				 candidate.distance >= admitted.top().distance))
+		return true;
+	auto closer = [](const auto &item, double distance) {
+		return item.distance < distance;
+	};
+	auto *match = std::lower_bound(admitted.begin(), admitted.end(),
+				       candidate.distance, closer);
+	for (; match != admitted.end() && match->distance == candidate.distance;
+	     ++match) {
+		if (!state.check(true))
+			return false;
+		const auto existing = ann_usearch_candidate(graph, *match);
+		if (order.compare_equal(&existing, &candidate,
+					order.compare_ctx) == 0)
+			return false;
+	}
+	return true;
+}
+
+/** Walk a pinned root with request-local scratch and metric. */
+static enum ann_status
+ann_usearch_search(struct ann_backend *backend, const float *query,
+		   const struct ann_search_opts *opts,
+		   struct ann_candidate *out, uint32_t *out_count)
+{
+	if (out_count != nullptr)
+		*out_count = 0;
+	if (opts != nullptr && opts->stats != nullptr)
+		*opts->stats = {};
+	if (backend == nullptr || query == nullptr || opts == nullptr ||
+	    opts->control == nullptr || out_count == nullptr ||
+	    (opts->candidate_limit != 0 && out == nullptr) ||
+	    opts->query_dimension != backend->config.dimension ||
+	    (opts->filter != nullptr && opts->filter->accept == nullptr))
+		return ANN_INVALID;
+	const auto *algorithm =
+		static_cast<const struct ann_hnsw_search_opts *>(
+			opts->algorithm);
+	uint32_t expansion = algorithm != nullptr ? algorithm->expansion :
+			     backend->options.expansion_search;
+	const struct ann_memory &memory = opts->memory != nullptr ?
+					  *opts->memory : backend->memory;
+	if (expansion == 0 || memory.alloc == nullptr || memory.free == nullptr)
+		return ANN_INVALID;
+	enum ann_status status = ann_query_validate(
+		query, backend->config.dimension, backend->config.metric,
+		opts->control);
+	if (status != ANN_OK || opts->candidate_limit == 0)
+		return status;
+
+	auto graph = backend->graph.snapshot();
+	const uint32_t limit = std::min(opts->candidate_limit, graph.size());
+	if (limit == 0)
+		return ANN_OK;
+	const uint32_t width = std::clamp(expansion, limit, graph.size());
+	struct ann_usearch_control state = {opts->control};
+	AnnGraph::traversal_context_t scratch(
+		0, AnnGraphAllocator{memory, nullptr});
+	struct ann_usearch_metric metric = {backend->config, state};
+	AnnGraph::operation_t options{
+		width,
+		{ann_usearch_control::poll, &state},
+		/* Avoid linear shifts in wide routing lists. */
+		width >= 4096,
+	};
+	bool ordered = algorithm != nullptr &&
+		       algorithm->compare_equal != nullptr;
+	bool exhaustive = width == graph.size();
+	uint32_t count = 0;
+	auto predicate = [&](uint32_t slot, uint64_t label,
+			     const AnnUsearchValue &value) noexcept {
+		const double distance = ordered ? metric.take_distance() : 0;
+		if (backend->entries[slot].reclaimed || !state.check(true))
+			return false;
+		bool accepted = opts->filter == nullptr ?
+			backend->entries[slot].live :
+			opts->filter->accept(label, value.vector,
+					     opts->filter->ctx);
+		if (!accepted || !ordered)
+			return accepted;
+		struct ann_candidate candidate = {
+			label, distance, value.vector,
+		};
+		/*
+		 * An exhaustive walk visits every slot. Only narrower walks
+		 * need a distinct native result set to decide when to stop.
+		 */
+		if (!exhaustive && !ann_usearch_admit(graph, scratch, width,
+						      candidate, *algorithm,
+						      state))
+			return false;
+		ann_usearch_offer(out, count, limit, candidate, *algorithm);
+		return !exhaustive;
+	};
+	const status_t result = graph.search(
+		ann_coordinate_ref{query, false}, limit, metric, scratch,
+		options, predicate);
+	if (opts->stats != nullptr) {
+		*opts->stats = {
+			scratch.telemetry.computed_distances,
+			scratch.telemetry.visited_members,
+			scratch.telemetry.restarts,
+		};
+	}
+	if (result != status_t::success_k)
+		return ann_usearch_status(result, state);
+	if (!ordered) {
+		for (const auto &match : scratch.results) {
+			if (!state.check(true))
+				return state.status;
+			out[count++] = ann_usearch_candidate(graph, match);
+		}
+	}
+	if (!state.check(false))
+		return state.status;
+	*out_count = count;
+	return ANN_OK;
+}
+
 /** Report retained bytes and physical slot accounting. */
 static void
 ann_usearch_stat(const struct ann_backend *backend,
@@ -733,6 +908,6 @@ extern "C" const struct ann_backend_ops ann_usearch_ops = {
 	ann_usearch_reserve, ann_usearch_prepare_shared,
 	ann_usearch_contains, ann_usearch_reclaimable, ann_usearch_apply,
 	ann_usearch_rollback, ann_usearch_finish, ann_usearch_set_live,
-	ann_usearch_is_live, ann_usearch_reclaim, nullptr,
+	ann_usearch_is_live, ann_usearch_reclaim, ann_usearch_search,
 	ann_usearch_stat, nullptr,
 };

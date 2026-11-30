@@ -9,5 +9,5 @@ target_link_libraries(ann_usearch PRIVATE USearch::USearch PUBLIC ann)
 
 if(BUILD_TESTING)
     add_library(ann_test_backends STATIC ann_registry.c ann_flat.c)
-    target_link_libraries(ann_test_backends ann)
+    target_link_libraries(ann_test_backends ann_usearch ann)
 endif()

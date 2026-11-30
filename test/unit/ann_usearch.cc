@@ -19,6 +19,224 @@
 #include "unit.h"
 #include "ann_test_utils.h"
 
+static enum ann_status
+search(const struct ann_backend_ops *ops, struct ann_backend *backend,
+       const float *query, struct ann_candidate *out,
+       uint32_t *count)
+{
+	struct ann_search_control control = {};
+	control.work_limit = 100000;
+	struct ann_search_opts opts = {};
+	opts.candidate_limit = 2;
+	opts.query_dimension = 2;
+	opts.control = &control;
+	return ops->search(backend, query, &opts, out, count);
+}
+
+static bool
+accept_odd_label(uint64_t label, const struct ann_vector *, void *)
+{
+	return (label & 1) != 0;
+}
+
+/** Count calls for the reclaimed label, which must bypass the filter. */
+static bool
+accept_retained_odd_label(uint64_t label, const struct ann_vector *vector,
+			  void *ctx)
+{
+	if (label == 3)
+		++*static_cast<unsigned *>(ctx);
+	return accept_odd_label(label, vector, nullptr);
+}
+
+static void
+test_filtered_topk(const struct ann_backend_ops *ops)
+{
+	header();
+	plan(3);
+	struct owner owner = {};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_config config = {2, ANN_L2, nullptr};
+	struct ann_backend *backend = nullptr;
+	is(ops->create(&config, &memory, &backend), ANN_OK,
+	   "filtered reference backend creates");
+	for (uint64_t label = 1; label <= 80; ++label) {
+		float vector[] = {(float)label, 0};
+		fail_unless(insert(ops, backend, label, vector) == ANN_OK);
+	}
+	unsigned reclaimed_calls = 0;
+	struct ann_filter filter = {accept_retained_odd_label,
+				    &reclaimed_calls};
+	struct ann_search_control control = {};
+	control.work_limit = 1000000;
+	struct ann_hnsw_search_opts algorithm = {128, nullptr, nullptr};
+	struct ann_search_opts opts = {};
+	opts.candidate_limit = 10;
+	opts.query_dimension = 2;
+	opts.filter = &filter;
+	opts.control = &control;
+	if (ops == &ann_usearch_ops)
+		opts.algorithm = &algorithm;
+	float query[] = {0, 0};
+	struct ann_candidate found[10];
+	uint32_t count = 0;
+	fail_unless(ops->set_live(backend, 3, false) == ANN_OK);
+	fail_unless(ops->reclaim(backend, 3) == ANN_OK);
+	fail_unless(ops->set_live(backend, 5, false) == ANN_OK);
+	bool matches = ops->search(backend, query, &opts, found, &count) ==
+		       ANN_OK && count == 10 && reclaimed_calls == 0;
+	for (uint32_t i = 0; matches && i < count; ++i) {
+		uint64_t label = i == 0 ? 1 : 2 * i + 3;
+		matches = found[i].label == label &&
+			  found[i].distance == (double)(label * label);
+	}
+	ok(matches, "filter sees retired rows and skips reclaimed rows");
+	ops->destroy(backend);
+	ok(owner.bytes == 0 && owner.bad_free == 0,
+	   "filtered search releases all memory");
+	check_plan();
+	footer();
+}
+
+/** Labels with the same tens digit represent one result identity. */
+static int
+compare_tied_labels(const struct ann_candidate *a,
+		    const struct ann_candidate *b, void *ctx)
+{
+	(void)ctx;
+	uint64_t left = a->label / 10, right = b->label / 10;
+	return (left > right) - (left < right);
+}
+
+static int
+count_tied_comparisons(const struct ann_candidate *a,
+		       const struct ann_candidate *b, void *ctx)
+{
+	++*static_cast<unsigned *>(ctx);
+	return compare_tied_labels(a, b, nullptr);
+}
+
+static void
+test_exhaustive_ordered_search(void)
+{
+	header();
+	plan(5);
+	const struct ann_backend_ops *ops = &ann_usearch_ops;
+	struct owner owner = {};
+	struct ann_memory memory = owner_memory(&owner);
+	/* The 80 initial landmarks span two metric batches of up to 64. */
+	struct ann_hnsw_config hnsw = {80, 80, 96};
+	struct ann_config config = {2, ANN_L2, &hnsw};
+	struct ann_backend *backend = nullptr;
+	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+	for (unsigned i = 0; i < 96; ++i) {
+		unsigned identity = 23 - i / 4;
+		uint64_t label = identity * 10 + i % 4 + 1;
+		float vector[] = {(float)(identity % 3), 0};
+		fail_unless(insert(ops, backend, label, vector) == ANN_OK);
+	}
+	unsigned comparisons = 0;
+	struct ann_hnsw_search_opts algorithm = {
+		96, count_tied_comparisons, &comparisons,
+	};
+	struct ann_search_control control = {};
+	control.work_limit = 1000000;
+	struct ann_filter filter = {accept_odd_label, nullptr};
+	struct ann_search_stats stats = {};
+	struct ann_search_opts opts = {};
+	struct ann_candidate found[11];
+	opts.candidate_limit = lengthof(found);
+	opts.query_dimension = 2;
+	opts.filter = &filter;
+	opts.control = &control;
+	opts.algorithm = &algorithm;
+	opts.stats = &stats;
+	float query[] = {0, 0};
+	uint32_t count = 0;
+	is(ops->search(backend, query, &opts, found, &count), ANN_OK,
+	   "complete the ordered walk across metric batches");
+	is(stats.computed_distances, 96, "score every physical version");
+	bool matches = count == lengthof(found);
+	for (uint32_t i = 0; matches && i < count; ++i) {
+		uint64_t identity = i < 8 ? 3 * i : 1 + 3 * (i - 8);
+		matches = found[i].label % 2 == 1 &&
+			  found[i].label / 10 == identity &&
+			  found[i].distance == (i < 8 ? 0 : 1);
+	}
+	ok(matches, "rank distinct accepted identities by distance and key");
+	opts.candidate_limit = 1;
+	control.work_done = 0;
+	comparisons = 0;
+	ok(ops->search(backend, query, &opts, found, &count) == ANN_OK &&
+	   count == 1 && found[0].label / 10 == 0 && comparisons <= 96,
+	   "full-width top-1 uses linear tie comparisons");
+	ops->destroy(backend);
+	ok(owner.bytes == 0 && owner.bad_free == 0, "release graph storage");
+	check_plan();
+	footer();
+}
+
+static void
+test_ranked_topk(void)
+{
+	header();
+	plan(6);
+	struct owner owner = {};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_hnsw_config hnsw = {4, 4, 1};
+	struct ann_config config = {2, ANN_L2, &hnsw};
+	struct ann_backend *backend = nullptr;
+	const auto *ops = &ann_usearch_ops;
+	is(ops->create(&config, &memory, &backend), ANN_OK, "create graph");
+	float nearest[] = {0, 0}, next[] = {1, 0};
+	struct ann_hnsw_search_opts algorithm = {
+		1, compare_tied_labels, nullptr,
+	};
+	struct ann_search_control control = {};
+	control.work_limit = 100000;
+	struct ann_search_opts opts = {};
+	opts.candidate_limit = 2;
+	opts.query_dimension = 2;
+	opts.control = &control;
+	opts.algorithm = &algorithm;
+	struct ann_candidate found[2];
+	uint32_t count;
+	float distant[] = {100, 0};
+	fail_unless(insert(ops, backend, 11, nearest) == ANN_OK);
+	fail_unless(insert(ops, backend, 23, distant) == ANN_OK);
+	fail_unless(insert(ops, backend, 32, next) == ANN_OK);
+	fail_unless(insert(ops, backend, 13, nearest) == ANN_OK);
+	fail_unless(insert(ops, backend, 34, next) == ANN_OK);
+	fail_unless(insert(ops, backend, 15, nearest) == ANN_OK);
+	struct ann_filter filter = {accept_odd_label, nullptr};
+	opts.filter = &filter;
+	is(ops->search(backend, nearest, &opts, found, &count), ANN_OK,
+	   "search the graph at minimum breadth");
+	ok(count == 2 && found[0].label / 10 == 1 && found[1].label == 23 &&
+	   found[0].distance == 0 && found[1].distance == 10000,
+	   "duplicate identities don't shorten the graph walk");
+
+	struct ann_memory scratch = memory;
+	scratch.alloc = [](void *ctx, size_t size) -> void * {
+		return size > 4096 ? nullptr : owner_alloc(ctx, size);
+	};
+	opts.memory = &scratch;
+	algorithm.expansion = 8192;
+	ok(ops->search(backend, nearest, &opts, found, &count) == ANN_OK &&
+	   count == 2 && found[0].label / 10 == 1 && found[1].label == 23,
+	   "wide search on a small graph needs bounded scratch");
+	struct ann_candidate wide[1024];
+	opts.candidate_limit = lengthof(wide);
+	algorithm.expansion = 1;
+	ok(ops->search(backend, nearest, &opts, wide, &count) == ANN_OK &&
+	   count == 2 && wide[0].label / 10 == 1 && wide[1].label == 23,
+	   "oversized top-k returns all distinct matches with bounded scratch");
+	ops->destroy(backend);
+	ok(owner.bytes == 0 && owner.bad_free == 0, "release graph");
+	check_plan();
+	footer();
+}
+
 static void
 test_validation(void)
 {
@@ -135,7 +353,7 @@ static void
 test_nested_updates(void)
 {
 	header();
-	plan(9);
+	plan(10);
 	const struct ann_backend_ops *ops = &ann_usearch_ops;
 	struct ann_config config = {2, ANN_L2, nullptr};
 	struct owner owner = {};
@@ -165,6 +383,12 @@ test_nested_updates(void)
 	struct ann_backend_stats stats;
 	ops->stat(backend, &stats);
 	is(stats.live, 1, "only the inner label remains live");
+
+	struct ann_candidate found[2];
+	uint32_t count = 0;
+	ok(search(ops, backend, second, found, &count) == ANN_OK &&
+	   count == 1 && found[0].label == UINT64_MAX && found[0].distance == 0,
+	   "search reaches the committed inner vector after both rollbacks");
 
 	fail_unless(ops->set_live(backend, UINT64_MAX, false) == ANN_OK);
 	is(insert(ops, backend, UINT64_MAX, first), ANN_EXISTS,
@@ -224,7 +448,7 @@ static void
 test_lifecycle(const struct ann_backend_ops *ops)
 {
 	header();
-	plan(16);
+	plan(24);
 	struct owner owner = {};
 	struct ann_memory memory = owner_memory(&owner);
 	struct ann_config config = {2, ANN_L2, nullptr};
@@ -240,6 +464,16 @@ test_lifecycle(const struct ann_backend_ops *ops)
 	ops->stat(backend, &stats);
 	ok(stats.live == 2 && stats.resident_bytes == owner.bytes,
 	   "all backend allocations appear in resident memory");
+	struct ann_candidate found[2];
+	uint32_t count = 0;
+	is(search(ops, backend, first, found, &count), ANN_OK,
+	   "search succeeds");
+	ops->stat(backend, &stats);
+	is(stats.resident_bytes, owner.bytes,
+	   "search releases temporary buffers");
+	is(count, 2, "two candidates found");
+	is(found[0].label, 11, "nearest label is first");
+	is(found[0].distance, 0, "nearest distance is zero");
 	size_t alloc_before = owner.calls;
 	is(ops->set_live(backend, 11, false), ANN_OK,
 	   "existing label deactivates without preparation");
@@ -252,11 +486,18 @@ test_lifecycle(const struct ann_backend_ops *ops)
 	ok(owner.calls == alloc_before,
 	   "visibility compensation makes no allocations");
 	is(ops->set_live(backend, 11, false), ANN_OK, "retire the label");
+	is(search(ops, backend, first, found, &count), ANN_OK,
+	   "search after retire succeeds");
+	ok(count == 1 && found[0].label == 22,
+	   "retired label is excluded");
 	is(ops->reclaim(backend, 11), ANN_OK,
 	   "visibility GC releases the retired label");
 	ok(!ops->is_live(backend, 11), "reclaimed graph label is not live");
 	is(insert(ops, backend, 11, first), ANN_OK,
 	   "released label can be assigned to a new version");
+	ok(search(ops, backend, first, found, &count) == ANN_OK &&
+	   count == 2 && found[0].label == 11,
+	   "reclaimed graph node does not appear in results");
 	ops->destroy(backend);
 	ok(owner.bytes == 0 && owner.bad_free == 0,
 	   "backend returns every allocation to its owner");
@@ -298,8 +539,12 @@ test_failed_insert(void)
 		owner.fail_at = owner.calls + point;
 		enum ann_status status = insert(&ann_usearch_ops, backend,
 						22, second);
+		struct ann_candidate found[2];
+		uint32_t count = 0;
 		owner.fail_at = 0;
 		if (status != ANN_OUT_OF_MEMORY ||
+		    search(&ann_usearch_ops, backend, first, found, &count) !=
+		    ANN_OK || count != 1 || found[0].label != 11 ||
 		    !ann_usearch_ops.is_live(backend, 11) ||
 		    ann_usearch_ops.contains(backend, 22))
 			consistent = false;
@@ -318,6 +563,213 @@ test_failed_insert(void)
 	}
 	ok(steps != 0, "second insert exercises allocations");
 	ok(consistent, "allocation failure preserves labels and ownership");
+	check_plan();
+	footer();
+}
+
+static void
+test_search_validation(void)
+{
+	header();
+	plan(7);
+	const struct ann_backend_ops *ops = &ann_usearch_ops;
+	struct owner owner = {};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_config config = {2, ANN_L2, nullptr};
+	struct ann_backend *backend = nullptr;
+	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+	float query[] = {1, 0};
+	struct ann_search_control control = {};
+	control.work_limit = 100000;
+	struct ann_search_stats stats = {1, 1, 1};
+	struct ann_hnsw_search_opts algorithm = {};
+	struct ann_search_opts opts = {};
+	opts.query_dimension = 2;
+	opts.control = &control;
+	opts.algorithm = &algorithm;
+	opts.stats = &stats;
+	uint32_t count = 9;
+	is(ops->search(backend, query, &opts, nullptr, &count), ANN_INVALID,
+	   "zero search width is invalid even with no output requested");
+	ok(count == 0 && stats.computed_distances == 0 &&
+	   stats.expanded_nodes == 0 && stats.restarts == 0,
+	   "validation clears the candidate count and traversal counters");
+	algorithm.expansion = 8;
+	struct ann_memory scratch = memory;
+	opts.memory = &scratch;
+	scratch.alloc = nullptr;
+	is(ops->search(backend, query, &opts, nullptr, &count), ANN_INVALID,
+	   "search scratch requires an allocation callback");
+	scratch = memory;
+	scratch.free = nullptr;
+	is(ops->search(backend, query, &opts, nullptr, &count), ANN_INVALID,
+	   "search scratch requires a release callback");
+	opts.memory = nullptr;
+	struct ann_filter filter = {};
+	opts.filter = &filter;
+	is(ops->search(backend, query, &opts, nullptr, &count), ANN_INVALID,
+	   "a filter requires a predicate");
+	opts.filter = nullptr;
+	opts.candidate_limit = 1;
+	struct ann_candidate found;
+	ok(ops->search(backend, query, &opts, &found, &count) == ANN_OK &&
+	   count == 0 && stats.computed_distances == 0 &&
+	   stats.expanded_nodes == 0 && stats.restarts == 0,
+	   "search of an empty graph reports no candidates or visits");
+	ops->destroy(backend);
+	ok(owner.bytes == 0 && owner.bad_free == 0, "release empty graph");
+	check_plan();
+	footer();
+}
+
+/** The backend publishes traversal counters before returning results. */
+static bool
+stop_after_walk(void *ctx)
+{
+	auto *stats = static_cast<struct ann_search_stats *>(ctx);
+	return stats->computed_distances != 0;
+}
+
+static bool
+reject_and_stop(uint64_t, const struct ann_vector *, void *ctx)
+{
+	++*static_cast<unsigned *>(ctx);
+	return false;
+}
+
+static bool
+filter_requested_stop(void *ctx)
+{
+	return *static_cast<unsigned *>(ctx) != 0;
+}
+
+static void
+test_interrupted_search(bool ordered)
+{
+	header();
+	plan(7);
+	const struct ann_backend_ops *ops = &ann_usearch_ops;
+	struct owner owner = {};
+	struct ann_memory memory = owner_memory(&owner);
+	struct ann_config config = {2, ANN_L2, nullptr};
+	struct ann_backend *backend = nullptr;
+	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+	float query[] = {1, 0};
+	uint64_t labels[] = {11, 12, 21};
+	for (uint64_t label : labels)
+		fail_unless(insert(ops, backend, label, query) == ANN_OK);
+	struct ann_hnsw_search_opts algorithm = {
+		2, compare_tied_labels, nullptr,
+	};
+	struct ann_search_control control = {};
+	control.work_limit = 100000;
+	struct ann_search_stats stats;
+	struct ann_search_opts opts = {};
+	opts.candidate_limit = 2;
+	opts.query_dimension = 2;
+	opts.control = &control;
+	opts.algorithm = ordered ? &algorithm : nullptr;
+	opts.stats = &stats;
+	struct ann_candidate found[2];
+	uint32_t count;
+	ok(ops->search(backend, query, &opts, found, &count) == ANN_OK &&
+	   count == 2 && stats.computed_distances == 3 &&
+	   stats.expanded_nodes != 0, "completed walk reports its work");
+	uint64_t cost = control.work_done;
+	uint64_t budget = 1;
+	for (; budget <= cost; ++budget) {
+		control.work_limit = budget;
+		control.work_done = 0;
+		count = 9;
+		enum ann_status status =
+			ops->search(backend, query, &opts, found, &count);
+		bool complete = budget == cost;
+		if (status != (complete ? ANN_OK : ANN_WORK_LIMIT) ||
+		    count != (complete ? 2u : 0u) ||
+		    control.work_done != budget)
+			break;
+	}
+	ok(budget > cost, "search at each work limit (last %llu, ordered %d)",
+	   (unsigned long long)budget, (int)ordered);
+
+	control.work_limit = cost;
+	control.work_done = 0;
+	control.ctx = &stats;
+	control.should_stop = stop_after_walk;
+	is(ops->search(backend, query, &opts, found, &count), ANN_STOPPED,
+	   "stop request after traversal reaches the caller");
+	ok(count == 0 && stats.computed_distances == 3 &&
+	   stats.expanded_nodes != 0,
+	   "late stop keeps traversal counters and publishes no results");
+
+	unsigned calls = 0;
+	struct ann_filter filter = {reject_and_stop, &calls};
+	opts.filter = &filter;
+	control.work_done = 0;
+	control.ctx = &calls;
+	control.should_stop = filter_requested_stop;
+	count = 9;
+	is(ops->search(backend, query, &opts, found, &count), ANN_STOPPED,
+	   "filter can request a stop during admission");
+	ok(calls == 1 && count == 0,
+	   "remaining candidates in the batch skip the stopped filter");
+	ops->destroy(backend);
+	ok(owner.bytes == 0 && owner.bad_free == 0, "release graph");
+	check_plan();
+	footer();
+}
+
+static void
+test_failed_search(void)
+{
+	header();
+	plan(4);
+	const struct ann_backend_ops *ops = &ann_usearch_ops;
+	struct owner graphs = {}, requests = {};
+	struct ann_memory memory = owner_memory(&graphs);
+	struct ann_memory scratch = owner_memory(&requests);
+	struct ann_config config = {2, ANN_L2, nullptr};
+	struct ann_backend *backend = nullptr;
+	fail_unless(ops->create(&config, &memory, &backend) == ANN_OK);
+	float first[] = {1, 0}, second[] = {10, 0};
+	fail_unless(insert(ops, backend, 11, first) == ANN_OK);
+	fail_unless(insert(ops, backend, 22, second) == ANN_OK);
+	struct ann_search_control control = {};
+	control.work_limit = 100000;
+	struct ann_search_opts opts = {};
+	opts.candidate_limit = 2;
+	opts.query_dimension = 2;
+	opts.control = &control;
+	opts.memory = &scratch;
+	struct ann_candidate found[2];
+	uint32_t count;
+	size_t graph_calls = graphs.calls;
+	ok(ops->search(backend, first, &opts, found, &count) == ANN_OK &&
+	   count == 2 && requests.calls != 0 && requests.bytes == 0,
+	   "search allocates temporary buffers through the request owner");
+	size_t steps = requests.calls;
+	size_t point = 1;
+	for (; point <= steps; ++point) {
+		requests.fail_at = requests.calls + point;
+		count = 9;
+		control.work_done = 0;
+		if (ops->search(backend, first, &opts, found, &count) !=
+		    ANN_OUT_OF_MEMORY || count != 0 || requests.bytes != 0)
+			break;
+		requests.fail_at = 0;
+		control.work_done = 0;
+		if (ops->search(backend, first, &opts, found, &count) !=
+		    ANN_OK || count != 2 || found[0].label != 11 ||
+		    found[1].label != 22 || requests.bytes != 0)
+			break;
+	}
+	ok(point > steps, "each scratch allocation can fail and retry (%zu)",
+	   point);
+	is(graphs.calls, graph_calls, "search uses only the request allocator");
+	ops->destroy(backend);
+	ok(graphs.bytes == 0 && graphs.bad_free == 0 &&
+	   requests.bytes == 0 && requests.bad_free == 0,
+	   "all allocations return to their original owner");
 	check_plan();
 	footer();
 }
@@ -360,7 +812,11 @@ test_interrupted_insert(void)
 			     ops->contains(backend, 33) == complete;
 		ops->rollback(change);
 		ops->finish(change);
-		if (!valid || !ops->is_live(backend, 11) ||
+		struct ann_candidate found[2];
+		uint32_t count = 0;
+		if (search(ops, backend, first, found, &count) != ANN_OK ||
+		    count != 2 || found[0].label != 11 || !valid ||
+		    !ops->is_live(backend, 11) ||
 		    !ops->is_live(backend, 22) || ops->contains(backend, 33))
 			break;
 	}
@@ -428,12 +884,14 @@ test_late_cancel(void)
 	ok(owner.calls == calls && !ann_usearch_ops.contains(backend, 22),
 	   "late cancellation leaves allocation-free rollback and no new label");
 
-	uint64_t size;
-	ann_usearch_ops.reclaimable(backend, &size);
-	bool restored = size == 1 && ann_usearch_ops.is_live(backend, 11);
+	struct ann_candidate found[2];
+	uint32_t count = 0;
+	bool restored = search(&ann_usearch_ops, backend, first, found,
+			       &count) == ANN_OK &&
+		count == 1 && found[0].label == 11;
 	ann_usearch_ops.destroy(backend);
 	ok(restored && owner.bytes == 0 && owner.bad_free == 0,
-	   "rollback restores the original graph and releases all allocations");
+	   "search sees the original root and all allocations are released");
 	check_plan();
 	footer();
 }
@@ -484,7 +942,7 @@ static void
 test_growth_and_retire(void)
 {
 	header();
-	plan(5);
+	plan(6);
 	struct owner owner = {};
 	struct ann_memory memory = owner_memory(&owner);
 	struct ann_hnsw_config algorithm = {8, 32, 64};
@@ -515,6 +973,12 @@ test_growth_and_retire(void)
 	ok(stats.live == 64 && stats.retired == 64 &&
 	   stats.resident_bytes == owner.bytes,
 	   "growth and tombstones remain charged");
+	float query[] = {64, 1};
+	struct ann_candidate found[2];
+	uint32_t count = 0;
+	ok(search(&ann_usearch_ops, backend, query, found, &count) == ANN_OK &&
+	   count > 0 && found[0].label == 65 && found[0].distance == 0,
+	   "search finds exact live vector through retired nodes");
 	ann_usearch_ops.destroy(backend);
 	ok(owner.bytes == 0 && owner.bad_free == 0,
 	   "grown graph releases every allocation");
@@ -548,7 +1012,12 @@ test_shared_memtx_quota(void)
 	ok(quota_used(&quota) > 0 && older_owner.blocks > 0 &&
 	   newer_owner.blocks > 0, "both owners charge shared quota");
 	ann_usearch_ops.destroy(older);
-	is(older_owner.blocks, 0, "old graph releases its quota charge");
+	struct ann_candidate found[2];
+	uint32_t count = 0;
+	ok(older_owner.blocks == 0 &&
+	   search(&ann_usearch_ops, newer, vector, found, &count) == ANN_OK &&
+	   count == 1 && found[0].label == 22,
+	   "old graph releases charge while newer remains searchable");
 	ann_usearch_ops.destroy(newer);
 	ok(older_owner.blocks == 0 && newer_owner.blocks == 0,
 	   "both graph owners release every allocation");
@@ -561,7 +1030,7 @@ static void
 test_quota_exhaustion(void)
 {
 	header();
-	plan(8);
+	plan(9);
 	struct quota quota;
 	quota_init(&quota, 1024 * 1024);
 	struct ann_quota_memory owner;
@@ -584,6 +1053,11 @@ test_quota_exhaustion(void)
 	   "failed insertion returns temporary charges");
 	is(quota_set(&quota, 1024 * 1024), 1024 * 1024,
 	   "quota limit is restored");
+	struct ann_candidate found[2];
+	uint32_t count = 0;
+	ok(search(&ann_usearch_ops, backend, first, found, &count) == ANN_OK &&
+	   count == 1 && found[0].label == 11,
+	   "failed insertion leaves baseline graph intact");
 	is(insert(&ann_usearch_ops, backend, 22, second), ANN_OK,
 	   "insertion succeeds after quota restoration");
 	ann_usearch_ops.destroy(backend);
@@ -597,7 +1071,7 @@ static void
 test_shared_coordinates(void)
 {
 	header();
-	plan(11);
+	plan(12);
 	struct owner coordinates = {}, old_owner = {}, new_owner = {};
 	struct ann_memory shared_memory = owner_memory(&coordinates);
 	struct ann_memory old_memory = owner_memory(&old_owner);
@@ -633,6 +1107,10 @@ test_shared_coordinates(void)
 	ok(old_owner.bytes == 0 && new_owner.bytes != 0 &&
 	   coordinates.bytes == bytes,
 	   "destroying the old graph releases only its own allocations");
+	struct ann_candidate found[2];
+	uint32_t count = 0;
+	ok(search(&ann_usearch_ops, fresh, data, found, &count) == ANN_OK &&
+	   count == 1 && found[0].label == 1, "replacement remains searchable");
 	ann_usearch_ops.destroy(fresh);
 	ok(coordinates.bytes == 0 && new_owner.bytes == 0 &&
 	   coordinates.bad_free == 0 && old_owner.bad_free == 0 &&
@@ -652,7 +1130,7 @@ static void
 test_borrowed_coordinates(enum ann_metric metric)
 {
 	header();
-	plan(10);
+	plan(11);
 	struct owner coordinates = {}, graphs = {};
 	struct ann_memory memory = owner_memory(&coordinates);
 	struct ann_memory graph_memory = owner_memory(&graphs);
@@ -684,6 +1162,12 @@ test_borrowed_coordinates(enum ann_metric metric)
 	is(released, 0, "graph retains the external owner");
 	is(insert(&ann_usearch_ops, backend, 3, next), ANN_OK,
 	   "score the borrowed neighbor while inserting a native vector");
+	float query[] = {1, 2};
+	struct ann_candidate found[2];
+	uint32_t count = 0;
+	ok(search(&ann_usearch_ops, backend, query, found, &count) == ANN_OK &&
+	   count == 2 && found[0].label == 1 && found[0].distance == 0,
+	   "search reads unaligned little-endian coordinates");
 	ann_usearch_ops.destroy(backend);
 	ok(released == 1 && coordinates.bytes == 0 && graphs.bytes == 0,
 	   "last graph releases external storage exactly once");
@@ -694,7 +1178,7 @@ test_borrowed_coordinates(enum ann_metric metric)
 int
 main(void)
 {
-	plan(17);
+	plan(25);
 	test_validation();
 	test_lookup_collisions();
 	test_destroy_pending();
@@ -702,7 +1186,15 @@ main(void)
 	test_reserve_failure();
 	test_lifecycle(ann_backend_find("flat"));
 	test_lifecycle(&ann_usearch_ops);
+	test_filtered_topk(ann_backend_find("flat"));
+	test_filtered_topk(&ann_usearch_ops);
+	test_ranked_topk();
+	test_exhaustive_ordered_search();
 	test_failed_insert();
+	test_search_validation();
+	test_interrupted_search(false);
+	test_interrupted_search(true);
+	test_failed_search();
 	test_interrupted_insert();
 	test_late_cancel();
 	test_rollback_no_alloc();
