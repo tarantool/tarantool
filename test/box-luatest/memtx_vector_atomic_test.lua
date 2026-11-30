@@ -294,6 +294,11 @@ g.test_later_index_rejects_replace = function(cg)
             if vector[2] == 0 then
                 t.assert_equals(s.index.vec:bsize(), before)
             end
+            local rows, _, distances = s.index.vec:vector_search(e({1, 0}), {
+                limit = 2, with_distance = true,
+            })
+            t.assert_equals(rows, {s:get{1}, s:get{2}})
+            t.assert_equals(distances, {0, 1})
             t.assert_equals(s:get{1}:totable(), {1, e({1, 0}), 'a'})
         end
         s:replace{1, e({1, 1}), 'c'}
@@ -314,7 +319,8 @@ g.test_shared_embedding_version_lifetime = function(cg)
         -- Payload-only versions belong to memtx history.
         t.assert_equals(s.index.vec:bsize(), before)
         box.rollback_to_savepoint(savepoint)
-        t.assert_equals(s:get{1}[3], 'b')
+        local rows = s.index.vec:vector_search(e({1, 0}), {limit = 1})
+        t.assert_equals(rows[1][3], 'b')
         box.commit()
         box.internal.memtx_tx_gc(1000)
         t.assert_equals(s.index.vec:bsize(), before)
@@ -397,6 +403,8 @@ g.test_dml_and_ddl_in_one_transaction = function(cg)
             t.assert_equals(s:get{1}:totable(),
                             {1, first, commit and new_tag or old_tag})
             t.assert_equals(s:get{2}, nil)
+            t.assert_equals(s.index.vec:vector_search(first, {limit = 2}),
+                            {s:get{1}})
             return s.index.vec:bsize()
         end
         for _, commit in ipairs({false, true}) do
@@ -440,6 +448,8 @@ g.test_ddl_with_prepared_blind_replace = function(cg)
             ok, err = ddl:join()
             t.assert(ok, tostring(err))
             t.assert_equals(s:get{1}:totable(), {1, e({0, 1}), 'last'})
+            t.assert_equals(s.index.vec:vector_search(e({0, 1}), {limit = 2}),
+                            {s:get{1}})
             return s.index.vec:bsize()
         end
         local size = write_and_drop()

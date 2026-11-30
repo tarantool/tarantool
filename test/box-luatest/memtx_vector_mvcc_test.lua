@@ -130,6 +130,30 @@ g.test_read_your_writes = function(cg)
     end)
 end
 
+g.test_search_own_changes = function(cg)
+    cg.server:exec(function()
+        local e = require('experimental.embedding').new
+        local s = box.space.vector_mvcc
+        local vector = e({0, 0})
+        s:format({{name = 'id', type = 'unsigned'},
+                  {name = 'vec', type = 'embedding'},
+                  {name = 'payload', type = 'string'},
+                  {name = 'bucket', type = 'unsigned', is_nullable = true}})
+        s.index.vec:alter{distance = 'euclid'}
+        for i = 1, 40 do s:insert{i, e({i, 0}), 'old'} end
+        box.begin()
+        local opts = {limit = 1, filter = {field = 'bucket', values = {1}}}
+        s:replace{1, e({100, 0}), 'new', 1}
+        t.assert_equals(s.index.vec:vector_search(vector, opts), {s:get{1}})
+        local rows = s.index.vec:vector_search(vector, {limit = 40})
+        t.assert_equals(rows[1][1], 2)
+        t.assert_equals(rows[#rows][1], 1)
+        box.rollback()
+        t.assert_equals(s.index.vec:vector_search(vector, opts), {})
+        t.assert_equals(s.index.vec:vector_search(vector, {limit = 1})[1][1], 1)
+    end)
+end
+
 g.test_uncommitted_insert_is_invisible = function(cg)
     cg.server:exec(function()
         local e = require('experimental.embedding').new
