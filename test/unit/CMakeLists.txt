@@ -130,6 +130,11 @@ create_unit_test(PREFIX tt_pthread
                  LIBRARIES unit pthread
 )
 
+create_unit_test(PREFIX ann_memory
+                 SOURCES ann_memory.c core_test_utils.c
+                         ${PROJECT_SOURCE_DIR}/src/box/ann_memory.c
+                 LIBRARIES ann_test_backends core unit)
+
 create_unit_test(PREFIX heap
                  SOURCES heap.c
                  LIBRARIES unit
