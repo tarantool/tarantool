@@ -36,7 +36,7 @@
 #include "fiber.h"
 #include "tt_static.h"
 
-const char *index_type_strs[] = { "HASH", "TREE", "BITSET", "RTREE" };
+const char *index_type_strs[] = { "HASH", "TREE", "BITSET", "RTREE", "VECTOR" };
 
 const char *rtree_index_distance_type_strs[] = { "EUCLID", "MANHATTAN" };
 
@@ -44,6 +44,10 @@ const struct index_opts index_opts_default = {
 	/* .unique              = */ true,
 	/* .dimension           = */ 2,
 	/* .distance            = */ RTREE_INDEX_DISTANCE_TYPE_EUCLID,
+	/* .vector_distance     = */ VECTOR_INDEX_DISTANCE_COSINE,
+	/* .vector_connectivity = */ 16,
+	/* .vector_ef_construction = */ 200,
+	/* .vector_ef_search    = */ 64,
 	/* .range_size          = */ 0,
 	/* .page_size           = */ 8192,
 	/* .run_count_per_level = */ 2,
@@ -56,6 +60,53 @@ const struct index_opts index_opts_default = {
 	/* .covered_field_count = */ 0,
 	/* .aggregates          = */ NULL,
 };
+
+/** Names in vector_index_distance_type order. */
+static const char *const vector_distances[] = {
+	[VECTOR_INDEX_DISTANCE_EUCLID] = "euclid",
+	[VECTOR_INDEX_DISTANCE_COSINE] = "cosine",
+	[VECTOR_INDEX_DISTANCE_INNER_PRODUCT] = "inner_product",
+};
+
+static_assert(lengthof(vector_distances) ==
+	      vector_index_distance_type_MAX, "vector distance names");
+
+/** Look up the name in both sets of metrics until the index type is known. */
+static int
+index_opts_parse_distance(const char **data, void *raw, struct region *region)
+{
+	(void)region;
+	struct index_opts *opts = raw;
+	if (mp_typeof(**data) != MP_STR) {
+		diag_set(IllegalParams, "'distance' must be enum");
+		return -1;
+	}
+	uint32_t len;
+	const char *name = mp_decode_str(data, &len);
+	opts->distance = STRN2ENUM(rtree_index_distance_type, name, len);
+	opts->vector_distance = strnindex(vector_distances, name, len,
+					  lengthof(vector_distances));
+	return 0;
+}
+
+/** HNSW is the only supported VECTOR algorithm. */
+static int
+index_opts_parse_algorithm(const char **data, void *raw, struct region *region)
+{
+	(void)region;
+	(void)raw;
+	if (mp_typeof(**data) != MP_STR) {
+		diag_set(IllegalParams, "'algorithm' must be a string");
+		return -1;
+	}
+	uint32_t len;
+	const char *value = mp_decode_str(data, &len);
+	if (len != 4 || strncasecmp(value, "hnsw", len) != 0) {
+		diag_set(IllegalParams, "unknown VECTOR algorithm");
+		return -1;
+	}
+	return 0;
+}
 
 /**
  * Parse index hint option from msgpack.
@@ -148,8 +199,7 @@ index_opts_parse_aggregates(const char **data, void *opts,
 const struct opt_def index_opts_reg[] = {
 	OPT_DEF("unique", OPT_BOOL, struct index_opts, is_unique),
 	OPT_DEF("dimension", OPT_INT64, struct index_opts, dimension),
-	OPT_DEF_ENUM("distance", rtree_index_distance_type, struct index_opts,
-		     distance, NULL),
+	OPT_DEF_CUSTOM("distance", index_opts_parse_distance),
 	OPT_DEF("range_size", OPT_INT64, struct index_opts, range_size),
 	OPT_DEF("page_size", OPT_INT64, struct index_opts, page_size),
 	OPT_DEF("run_count_per_level", OPT_INT64, struct index_opts, run_count_per_level),
@@ -161,6 +211,13 @@ const struct opt_def index_opts_reg[] = {
 	OPT_DEF_CUSTOM("hint", index_opts_parse_hint),
 	OPT_DEF_CUSTOM("covers", index_opts_parse_covered_fields),
 	OPT_DEF_CUSTOM("aggregates", index_opts_parse_aggregates),
+	/* VECTOR index options. */
+	OPT_DEF_CUSTOM("algorithm", index_opts_parse_algorithm),
+	OPT_DEF("connectivity", OPT_UINT32, struct index_opts,
+		vector_connectivity),
+	OPT_DEF("ef_construction", OPT_UINT32, struct index_opts,
+		vector_ef_construction),
+	OPT_DEF("ef_search", OPT_UINT32, struct index_opts, vector_ef_search),
 	OPT_END,
 };
 
@@ -384,7 +441,8 @@ index_def_check_field_types(struct index_def *index_def, const char *space_name)
 
 		if (type == FIELD_TYPE_ANY || type == FIELD_TYPE_INTERVAL ||
 		    type == FIELD_TYPE_ARRAY || type == FIELD_TYPE_MAP ||
-		    type == FIELD_TYPE_EMBEDDING) {
+		    (type == FIELD_TYPE_EMBEDDING &&
+		     index_def->type != VECTOR)) {
 			diag_set(ClientError, ER_MODIFY_INDEX,
 				 index_def->name, space_name,
 				 tt_sprintf("field type '%s' is not supported",

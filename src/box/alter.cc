@@ -211,6 +211,25 @@ err:
 	return -1;
 }
 
+/** Check the option names so explicit VECTOR defaults are rejected too. */
+static bool
+index_has_vector_opts(const char *data)
+{
+	static const char *const names[] = {
+		"algorithm", "connectivity", "ef_construction", "ef_search",
+	};
+	uint32_t count = mp_decode_map(&data);
+	for (uint32_t i = 0; i < count; ++i) {
+		uint32_t len;
+		const char *name = mp_decode_str(&data, &len);
+		uint32_t id = strnindex(names, name, len, lengthof(names));
+		if (id != lengthof(names))
+			return true;
+		mp_next(&data);
+	}
+	return false;
+}
+
 /**
  * Validates index options.
  */
@@ -220,6 +239,12 @@ index_opts_validate(struct index_opts *opts)
 	if (opts->distance == rtree_index_distance_type_MAX) {
 		diag_set(ClientError, ER_WRONG_INDEX_OPTIONS,
 			 "distance must be either 'euclid' or 'manhattan'");
+		return -1;
+	}
+	if (opts->vector_distance == vector_index_distance_type_MAX) {
+		diag_set(ClientError, ER_WRONG_INDEX_OPTIONS,
+			 "distance must be one of 'euclid', 'cosine', "
+			 "or 'inner_product'");
 		return -1;
 	}
 	if (opts->page_size <= 0 || (opts->range_size > 0 &&
@@ -331,11 +356,17 @@ index_def_new_from_tuple(struct tuple *tuple, struct space *space)
 	index_opts_create(&opts);
 	struct region *gc = &fiber()->gc;
 	RegionGuard region_guard(gc);
+	const char *opts_map = opts_field;
 	if (opts_decode(&opts, index_opts_reg, &opts_field, gc) != 0) {
 		diag_set(ClientError, ER_WRONG_INDEX_OPTIONS,
 			 diag_last_error(diag_get())->errmsg);
 		return NULL;
 	}
+	/* Restore the unused metric so explicit defaults compare equal. */
+	if (type == VECTOR)
+		opts.distance = index_opts_default.distance;
+	else
+		opts.vector_distance = index_opts_default.vector_distance;
 	if (index_opts_validate(&opts) != 0)
 		return NULL;
 	if (opts.covered_field_count != 0 && index_id == 0) {
@@ -392,6 +423,12 @@ index_def_new_from_tuple(struct tuple *tuple, struct space *space)
 			      space->def->engine_name, type, &opts, key_def,
 			      space_index_key_def(space, 0));
 	auto index_def_guard = make_scoped_guard([=] { index_def_delete(index_def); });
+	if (type != VECTOR && index_has_vector_opts(opts_map)) {
+		diag_set(ClientError, ER_MODIFY_INDEX, index_def->name,
+			 space_name(space),
+			 "VECTOR options require a VECTOR index");
+		return NULL;
+	}
 	if (index_def_check(index_def, space_name(space)) != 0)
 		return NULL;
 	if (space_check_index_def(space, index_def) != 0)

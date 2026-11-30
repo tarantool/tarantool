@@ -1149,6 +1149,10 @@ local index_options = {
     hint = 'boolean',
     covers = 'table',
     aggregates = 'table',
+    algorithm = 'string',
+    connectivity = 'number',
+    ef_construction = 'number',
+    ef_search = 'number',
 }
 
 local function jsonpaths_from_idx_parts(parts)
@@ -1194,6 +1198,17 @@ end
 --
 local create_index_template = table.deepcopy(alter_index_template)
 create_index_template.if_not_exists = "boolean"
+
+local function normalize_index_type(name)
+    local lower = name and name:lower()
+    if lower == 'experimental.vector' then
+        return 'vector'
+    elseif lower == 'vector' then
+        box.error(box.error.ILLEGAL_PARAMS,
+                  "Use 'experimental.vector' to create a VECTOR index", 3)
+    end
+    return name
+end
 
 -- Find a function id by given function name
 local function func_id_by_name(func_name, level)
@@ -1273,8 +1288,10 @@ box.schema.index.create = atomic_wrapper(function(space_id, name, options)
         type = 'tree',
     }
     options = update_param_table(options, options_defaults)
+    options.type = normalize_index_type(options.type)
     local type_dependent_defaults = {
         rtree = {parts = { 2, 'array' }, unique = false},
+        vector = {parts = { 2, 'embedding' }, unique = false},
         bitset = {parts = { 2, 'unsigned' }, unique = false},
         other = {parts = { 1, 'unsigned' }, unique = true},
     }
@@ -1347,6 +1364,10 @@ box.schema.index.create = atomic_wrapper(function(space_id, name, options)
             hint = options.hint,
             covers = options.covers,
             aggregates = options.aggregates,
+            algorithm = options.algorithm,
+            connectivity = options.connectivity,
+            ef_construction = options.ef_construction,
+            ef_search = options.ef_search,
     }
     local field_type_aliases = {
         num = 'unsigned'; -- Deprecated since 1.7.2
@@ -1443,6 +1464,7 @@ box.schema.index.alter = atomic_wrapper(function(space_id, index_id, options)
     end
 
     check_param_table(options, alter_index_template, 2)
+    local new_type = normalize_index_type(options.type)
 
     if type(space_id) ~= "number" then
         space_id = space.id
@@ -1475,7 +1497,7 @@ box.schema.index.alter = atomic_wrapper(function(space_id, index_id, options)
         end
         add_op(options.id, 2)
         add_op(options.name, 3)
-        add_op(options.type, 4)
+        add_op(new_type, 4)
         _index:update({space_id, index_id}, ops)
         return
     end
@@ -1497,8 +1519,11 @@ box.schema.index.alter = atomic_wrapper(function(space_id, index_id, options)
     if options.name == nil then
         options.name = tuple.name
     end
-    if options.type == nil then
-        options.type = tuple.type
+    if new_type == nil then
+        new_type = tuple.type
+        if space.index[index_id].type ~= 'VECTOR' then
+            options.type = new_type
+        end
     end
     for k, _ in pairs(index_options) do
         if options[k] ~= nil then
@@ -1533,7 +1558,7 @@ box.schema.index.alter = atomic_wrapper(function(space_id, index_id, options)
                                                         space_id, index_id,
                                                         space.name,
                                                         options.name, 2)
-    _index:replace{space_id, index_id, options.name, options.type,
+    _index:replace{space_id, index_id, options.name, new_type,
                    index_opts, parts}
     if index_opts.func ~= nil then
         local _func_index = box.space[box.schema.FUNC_INDEX_ID]
