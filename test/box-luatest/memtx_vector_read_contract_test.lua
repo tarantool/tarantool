@@ -48,6 +48,30 @@ g.after_each(function(cg)
     end)
 end)
 
+g.test_count_all_and_keyed_rejection = function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local s = box.space.vector_read_contract
+        local idx = s.index.vec
+        t.assert_equals(idx:count(), 2)
+        t.assert_equals(idx:count({}), 2)
+        t.assert_equals(idx:count({}, {iterator = 'ALL'}), 2)
+        t.assert_error_covers({code = box.error.UNSUPPORTED},
+                              idx.count, idx, {{1, 0}},
+                              {iterator = 'NEIGHBOR'})
+        t.assert_error_covers({code = box.error.UNSUPPORTED},
+                              idx.count, idx, {{1, 0}}, {iterator = 'ALL'})
+        box.begin()
+        s:delete{1}
+        s:insert{3, embedding.new({1, 1})}
+        s:insert{4, embedding.new({2, 1})}
+        t.assert_equals(idx:count(), 3)
+        t.assert_equals(idx:count(), s:count())
+        box.rollback()
+        t.assert_equals(idx:count(), 2)
+    end)
+end
+
 g.test_count_hash_primary = function(cg)
     cg.server:exec(function()
         local embedding = require('experimental.embedding')
@@ -87,11 +111,39 @@ g.test_count_mvcc_visibility = function(cg)
     end)
 end
 
+g.test_c_iterator_and_count_contract = function(cg)
+    cg.server:exec(function()
+        local ffi = require('ffi')
+        local msgpack = require('msgpack')
+        local s = box.space.vector_read_contract
+        local idx = s.index.vec
+        for _, request in ipairs({
+            {box.index.ALL, {}}, {box.index.NEIGHBOR, {{1, 0}}},
+        }) do
+            local key = msgpack.encode(request[2])
+            local begin = ffi.cast('const char *', key)
+            local it = ffi.C.box_index_iterator_with_offset(
+                s.id, idx.id, request[1], begin, begin + #key, nil, nil, 0)
+            t.assert(it == nil)
+            t.assert_equals(box.error.last().code, box.error.UNSUPPORTED)
+            local count = ffi.C.box_index_count(s.id, idx.id, request[1],
+                                                begin, begin + #key)
+            if request[1] == box.index.ALL then
+                t.assert_equals(tonumber(count), 2)
+            else
+                t.assert_equals(tonumber(count), -1)
+                t.assert_equals(box.error.last().code,
+                                box.error.UNSUPPORTED)
+            end
+        end
+    end)
+end
+
 g.test_select_all_with_offset = function(cg)
     cg.server:exec(function()
         local idx = box.space.vector_read_contract.index.vec
         t.assert_error_covers({name = 'UNSUPPORTED'},
                               idx.select, idx, {}, {iterator = 'ALL',
-                                                    offset = 1})
+                                                    offset = 1, limit = 1})
     end)
 end

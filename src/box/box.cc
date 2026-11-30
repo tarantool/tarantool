@@ -57,6 +57,7 @@
 #include "engine.h"
 #include "memtx_engine.h"
 #include "memtx_space.h"
+#include "memtx_vector.h"
 #include "memcs_engine.h"
 #include "quiver_engine.h"
 #include "sysview.h"
@@ -3925,6 +3926,20 @@ box_select(uint32_t space_id, uint32_t index_id,
 	if (index == NULL)
 		return -1;
 
+	if (index->def->type == VECTOR) {
+		if (iterator != ITER_NEIGHBOR) {
+			diag_set(ClientError, ER_UNSUPPORTED, "VECTOR index",
+				 "select() with this iterator");
+			return -1;
+		}
+		if (offset != 0 || update_pos ||
+		    (packed_pos != NULL && *packed_pos != NULL)) {
+			diag_set(ClientError, ER_UNSUPPORTED, "VECTOR index",
+				 "pagination");
+			return -1;
+		}
+	}
+
 	enum iterator_type type = (enum iterator_type) iterator;
 	const char *key_array = key;
 	uint32_t part_count = key ? mp_decode_array(&key) : 0;
@@ -3947,6 +3962,15 @@ box_select(uint32_t space_id, uint32_t index_id,
 	struct txn_ro_savepoint svp;
 	if (txn_begin_ro_stmt(space, &txn, &svp) != 0)
 		return -1;
+
+	if (index->def->type == VECTOR) {
+		port_c_create(port);
+		int rc = memtx_vector_index_select(index, key, limit, port);
+		txn_end_ro_stmt(txn, &svp);
+		if (rc != 0)
+			port_destroy(port);
+		return rc;
+	}
 
 	struct iterator *it = index_create_iterator_with_offset(
 		index, type, key, part_count, pos, offset);

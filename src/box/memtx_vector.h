@@ -15,6 +15,7 @@ extern "C" {
 struct index;
 struct index_def;
 struct memtx_engine;
+struct port;
 struct rlist;
 struct tuple;
 
@@ -37,6 +38,11 @@ memtx_vector_index_gc_retired_tuple(struct index *index, struct tuple *tuple);
 void
 memtx_vector_index_replace_finish(struct index *index, struct rlist *results,
 				  bool rollback);
+
+/** Select and prepare a bounded batch of neighbor tuples. */
+int
+memtx_vector_index_select(struct index *index, const char *key,
+			  uint32_t limit, struct port *port);
 
 #if defined(__cplusplus)
 } /* extern "C" */

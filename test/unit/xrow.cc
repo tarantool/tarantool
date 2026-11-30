@@ -510,7 +510,7 @@ static void
 test_xrow_decode_dml_keys()
 {
 	header();
-	plan(106);
+	plan(112);
 
 	const size_t buf_size = 1024;
 	char buf[buf_size];
@@ -553,10 +553,10 @@ test_xrow_decode_dml_keys()
 
 	/* Offset: MP_UINT. */
 	header.body[0].iov_len = mp_format(buf, buf_size, "{%u%u}",
-					   IPROTO_OFFSET, 1);
+					   IPROTO_OFFSET, UINT32_MAX);
 	is(xrow_decode_dml(&header, &r, empty_key_map), 0,
 	   "MP_UINT offset is valid");
-	is(r.offset, 1, "MP_UINT offset is decoded");
+	is(r.offset, UINT32_MAX, "MP_UINT offset is decoded");
 
 	/* Offset: MP_NIL. */
 	header.body[0].iov_len = mp_format(buf, buf_size, "{%uNIL}",
@@ -579,10 +579,10 @@ test_xrow_decode_dml_keys()
 
 	/* Limit: MP_UINT. */
 	header.body[0].iov_len = mp_format(buf, buf_size, "{%u%u}",
-					   IPROTO_LIMIT, 1);
+					   IPROTO_LIMIT, UINT32_MAX);
 	is(xrow_decode_dml(&header, &r, empty_key_map), 0,
 	   "MP_UINT limit is valid");
-	is(r.limit, 1, "MP_UINT limit is decoded");
+	is(r.limit, UINT32_MAX, "MP_UINT limit is decoded");
 
 	/* Limit: MP_STR. */
 	header.body[0].iov_len = mp_format(buf, buf_size, "{%u%s}",
@@ -592,16 +592,27 @@ test_xrow_decode_dml_keys()
 
 	/* Iterator: MP_UINT. */
 	header.body[0].iov_len = mp_format(buf, buf_size, "{%u%u}",
-					   IPROTO_ITERATOR, 1);
+					   IPROTO_ITERATOR, UINT32_MAX);
 	is(xrow_decode_dml(&header, &r, empty_key_map), 0,
 	   "MP_UINT iterator is valid");
-	is(r.iterator, 1, "MP_UINT iterator is decoded");
+	is(r.iterator, UINT32_MAX, "MP_UINT iterator is decoded");
 
 	/* Iterator: MP_FLOAT. */
 	header.body[0].iov_len = mp_format(buf, buf_size, "{%u%f}",
 					   IPROTO_ITERATOR, 0.1);
 	xrow_decode_dml_fail(&header, &r, "MP_FLOAT iterator is invalid",
 			     "Invalid MsgPack - packet body");
+
+	const enum iproto_key select_keys[] = {
+		IPROTO_OFFSET, IPROTO_LIMIT, IPROTO_ITERATOR,
+	};
+	for (size_t i = 0; i < lengthof(select_keys); i++) {
+		enum iproto_key key = select_keys[i];
+		header.body[0].iov_len = mp_format(buf, buf_size, "{%u%llu}",
+						   (unsigned)key, 1ULL << 32);
+		xrow_decode_dml_fail(&header, &r, iproto_key_name(key),
+				     "Invalid MsgPack - packet body");
+	}
 
 	/* Fetch position: MP_BOOL. */
 	header.body[0].iov_len = mp_format(buf, buf_size, "{%u%b}",

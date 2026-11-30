@@ -2558,6 +2558,9 @@ memtx_tx_handle_gap_write(struct memtx_story_link *link,
 	assert(link->newer_link == NULL);
 	struct tuple *tuple = link->story->tuple;
 	struct index *index = link->in_index;
+	/* VECTOR full scans are tracked when the writer prepares. */
+	if (index->def->type == VECTOR)
+		return;
 	struct gap_item_base *item_base, *tmp;
 	rlist_foreach_entry_safe(item_base, &index->read_gaps,
 				 in_read_gaps, tmp) {
@@ -3674,6 +3677,30 @@ memtx_tx_history_prepare_delete_stmt(struct txn_stmt *stmt)
 	}
 }
 
+/**
+ * A bounded NEIGHBOR search can skip a changed row. Notify its full-scan
+ * readers at prepare, including those that searched after the DML statement.
+ */
+static void
+memtx_tx_handle_vector_readers(struct txn_stmt *stmt)
+{
+	struct memtx_space *space = (struct memtx_space *)stmt->space;
+	for (uint32_t i = space->first_vector_index;
+	     i < space->base.index_count; ++i) {
+		struct index *index = space->base.index[i];
+		if (index->def->type != VECTOR)
+			continue;
+		struct gap_item_base *item, *tmp;
+		rlist_foreach_entry_safe(item, &index->read_gaps,
+					 in_read_gaps, tmp) {
+			if (item->type == GAP_FULL_SCAN &&
+			    item->txn != stmt->txn)
+				txn_send_to_read_view(item->txn,
+						      stmt->txn->psn);
+		}
+	}
+}
+
 void
 memtx_tx_history_prepare_stmt(struct txn_stmt *stmt)
 {
@@ -3689,10 +3716,13 @@ memtx_tx_history_prepare_stmt(struct txn_stmt *stmt)
 	 * * It's a deletion from space by key that was not found in the space.
 	 * In all these cases nothing must be done in MVCC engine.
 	 */
-	if (stmt->add_story != NULL)
-		memtx_tx_history_prepare_insert_stmt(stmt);
-	else if (stmt->del_stories != NULL)
-		memtx_tx_history_prepare_delete_stmt(stmt);
+	if (stmt->add_story != NULL || stmt->del_stories != NULL) {
+		memtx_tx_handle_vector_readers(stmt);
+		if (stmt->add_story != NULL)
+			memtx_tx_history_prepare_insert_stmt(stmt);
+		else
+			memtx_tx_history_prepare_delete_stmt(stmt);
+	}
 
 	memtx_tx_story_gc();
 }

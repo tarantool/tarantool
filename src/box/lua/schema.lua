@@ -24,6 +24,7 @@ local check_primary_index = box.internal.check_primary_index
 local check_iterator_type = box.internal.check_iterator_type
 local check_pairs_opts = box.internal.check_pairs_opts
 local check_select_opts = box.internal.check_select_opts
+local check_vector_select_opts = box.internal.check_vector_select_opts
 local normalize_txn_isolation_level = box.internal.normalize_txn_isolation_level
 local normalize_constraint = box.internal.tuple_format.normalize_constraint
 local normalize_foreign_key = box.internal.tuple_format.normalize_foreign_key
@@ -2182,6 +2183,11 @@ base_index_mt.select_ffi = function(index, key, opts)
         return base_index_mt.select_luac(index, key, opts)
     end
     check_index_arg(index, 'select', 2)
+    local iterator, offset, limit, after, fetch_pos
+    if index.type == 'VECTOR' then
+        iterator, offset, limit, after, fetch_pos =
+            check_vector_select_opts(opts, 2)
+    end
     -- Encode the key on cord ibuf. Note, since the ibuf may be
     -- reallocated when we encode iterator_pos, we can't use the pointers
     -- returned by tuple_encode(). Instead we remember the key size
@@ -2191,8 +2197,10 @@ base_index_mt.select_ffi = function(index, key, opts)
     local key_size = ibuf:size()
     local key_is_nil = key_size <= 1
     local new_position = nil
-    local iterator, offset, limit, after, fetch_pos =
-        check_select_opts(opts, key_is_nil, 2)
+    if iterator == nil then
+        iterator, offset, limit, after, fetch_pos =
+            check_select_opts(opts, key_is_nil, 2)
+    end
     local region_svp = builtin.box_region_used()
     local nok = not iterator_pos_set(index, after, ibuf, 2)
     local key, key_end = ibuf.rpos, ibuf.rpos + key_size
@@ -2226,10 +2234,17 @@ end
 
 base_index_mt.select_luac = function(index, key, opts)
     check_index_arg(index, 'select', 2)
+    local iterator, offset, limit, after, fetch_pos
+    if index.type == 'VECTOR' then
+        iterator, offset, limit, after, fetch_pos =
+            check_vector_select_opts(opts, 2)
+    end
     local key = keify(key)
     local key_is_nil = #key == 0
-    local iterator, offset, limit, after, fetch_pos =
-        check_select_opts(opts, key_is_nil, 2)
+    if iterator == nil then
+        iterator, offset, limit, after, fetch_pos =
+            check_select_opts(opts, key_is_nil, 2)
+    end
     return internal.select(index.space_id, index.id, iterator,
         offset, limit, key, after, fetch_pos)
 end

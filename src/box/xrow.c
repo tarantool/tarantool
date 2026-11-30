@@ -968,6 +968,17 @@ iproto_send_event(struct obuf *out, uint64_t sync,
 	(void)p;
 }
 
+/** Decode an MP_UINT into a 32-bit request field without truncation. */
+static bool
+xrow_decode_uint32(const char **data, uint32_t *out)
+{
+	uint64_t value = mp_decode_uint(data);
+	if (value > UINT32_MAX)
+		return false;
+	*out = (uint32_t)value;
+	return true;
+}
+
 int
 xrow_decode_dml_internal(struct xrow_header *row, struct request *request,
 			 uint64_t key_map, bool accept_space_name)
@@ -1010,16 +1021,19 @@ error:
 			request->index_id = mp_decode_uint(&value);
 			break;
 		case IPROTO_OFFSET:
-			request->offset = mp_decode_uint(&value);
+			if (!xrow_decode_uint32(&value, &request->offset))
+				goto error;
 			break;
 		case IPROTO_INDEX_BASE:
 			request->index_base = mp_decode_uint(&value);
 			break;
 		case IPROTO_LIMIT:
-			request->limit = mp_decode_uint(&value);
+			if (!xrow_decode_uint32(&value, &request->limit))
+				goto error;
 			break;
 		case IPROTO_ITERATOR:
-			request->iterator = mp_decode_uint(&value);
+			if (!xrow_decode_uint32(&value, &request->iterator))
+				goto error;
 			break;
 		case IPROTO_FETCH_POSITION:
 			request->fetch_position = mp_decode_bool(&value);

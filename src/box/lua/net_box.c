@@ -927,6 +927,22 @@ netbox_encode_index_id_or_name(lua_State *L, int idx, struct mpstream *stream)
 	}
 }
 
+/** SELECT encodes both offset and limit as unsigned 32-bit integers. */
+static int
+netbox_check_select_uint32(lua_State *L, int idx, const char *name,
+			   uint32_t *result)
+{
+	double value = lua_tonumber(L, idx);
+	if (lua_type(L, idx) != LUA_TNUMBER ||
+	    !(value >= 0 && value <= UINT32_MAX) || (uint32_t)value != value) {
+		diag_set(IllegalParams, "%s must be an unsigned 32-bit integer",
+			 name);
+		return -1;
+	}
+	*result = (uint32_t)value;
+	return 0;
+}
+
 /* Encode select request. */
 static int
 netbox_encode_select(lua_State *L, int idx,
@@ -936,6 +952,10 @@ netbox_encode_select(lua_State *L, int idx,
 	 * Lua stack at idx: space_id, index_id, iterator, offset, limit, key,
 	 * after, fetch_pos.
 	 */
+	uint32_t offset, limit;
+	if (netbox_check_select_uint32(L, idx + 3, "offset", &offset) != 0 ||
+	    netbox_check_select_uint32(L, idx + 4, "limit", &limit) != 0)
+		return -1;
 	size_t svp = netbox_begin_encode(ctx->stream, ctx->sync, IPROTO_SELECT,
 					 ctx->thread_id, ctx->stream_id);
 	uint32_t map_size = 6;
@@ -948,8 +968,6 @@ netbox_encode_select(lua_State *L, int idx,
 		map_size++;
 	mpstream_encode_map(ctx->stream, map_size);
 	int iterator = lua_tointeger(L, idx + 2);
-	uint32_t offset = lua_tonumber(L, idx + 3);
-	uint32_t limit = lua_tonumber(L, idx + 4);
 
 	netbox_encode_space_id_or_name(L, idx, ctx->stream);
 

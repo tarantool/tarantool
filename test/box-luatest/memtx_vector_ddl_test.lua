@@ -29,6 +29,7 @@ end)
 
 g.test_distance_and_catalog_options = function(cg)
     cg.server:exec(function()
+        local embedding = require('experimental.embedding')
         local s = box.space.vector_ddl
         local options = {type = 'vector', dimension = 2,
                          distance = 'l2', algorithm = 'hnsw',
@@ -40,6 +41,12 @@ g.test_distance_and_catalog_options = function(cg)
         t.assert_equals(stored.distance, 'l2')
         t.assert_equals(stored.algorithm, 'hnsw')
         t.assert_equals(stored.opts, options.opts)
+        s:insert{1, embedding.new({10, 0})}
+        s:insert{2, embedding.new({1, 1})}
+        t.assert_equals(s.index.vec:select({{1, 0}},
+                                           {iterator = 'neighbor',
+                                            limit = 1})[1][1],
+                        2)
     end)
 end
 
@@ -135,6 +142,57 @@ g.test_alter_to_vector_is_unsupported = function(cg)
         t.assert_error_covers(err, catalog.update, catalog, {s.id, idx.id},
                               {{'=', 4, 'VECTOR'}})
         t.assert_equals(catalog:get{s.id, idx.id}, def)
+    end)
+end
+
+g.test_catalog_recovery = function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local s = box.space.vector_ddl
+        s:create_index('vec', {type = 'vector', dimension = 2,
+                               distance = 'ip', algorithm = 'hnsw',
+                               opts = {m = 12, ef_construction = 48,
+                                       ef_search = 24},
+                               unique = false, parts = {{2, 'embedding'}}})
+        s:insert{1, embedding.new({1, 0})}
+        s:insert{2, embedding.new({10, 0})}
+        box.snapshot()
+    end)
+    cg.server:restart()
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local opts = box.space._index:get{s.id, 1}[5]
+        t.assert_equals(opts.distance, 'ip')
+        t.assert_equals(opts.opts.m, 12)
+        t.assert_equals(opts.opts.ef_construction, 48)
+        t.assert_equals(opts.opts.ef_search, 24)
+        t.assert_equals(s.index.vec:select({{1, 0}},
+                                           {iterator = 'neighbor',
+                                            limit = 1})[1][1],
+                        2)
+    end)
+end
+
+g.test_path_and_nullable = function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local s = box.space.vector_ddl
+        s:format({{name = 'id', type = 'unsigned'},
+                  {name = 'vec', type = 'map'}})
+        local parts = {{field = 2, type = 'embedding', path = 'embedding'}}
+        s:create_index('vec', {type = 'vector', dimension = 2,
+                               unique = false, parts = parts})
+        s:insert{1, {embedding = embedding.new({1, 0})}}
+        t.assert_equals(s.index.vec:select({{1, 0}},
+                                           {iterator = 'neighbor',
+                                            limit = 1})[1][1],
+                        1)
+        s.index.vec:drop()
+        parts[1].is_nullable = true
+        t.assert_equals(pcall(function()
+            s:create_index('vec', {type = 'vector', dimension = 2,
+                                   unique = false, parts = parts})
+        end), false)
     end)
 end
 
