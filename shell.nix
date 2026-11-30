@@ -76,9 +76,9 @@ let
       git # third_party/luajit/cmake/SetVersion.cmake
     ];
     buildInputs = with pkgs; [
-      c-ares # Used by the bundled libcurl sub-build.
+      c-ares # Keep until tarantool-release is updated to 3.10 (gh-13862).
       icu # -DENABLE_BUNDLED_ICU=OFF
-      nghttp2 # Used by the bundled libcurl sub-build.
+      nghttp2 # Keep until tarantool-release is updated to 3.10 (gh-13862).
       openssl # -DENABLE_BUNDLED_OPENSSL=OFF
       readline # -DENABLE_BUNDLED_READLINE=OFF
       zlib # -DENABLE_BUNDLED_ZLIB=OFF
