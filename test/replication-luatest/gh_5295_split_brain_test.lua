@@ -1,5 +1,6 @@
 local t = require('luatest')
 local cluster = require('luatest.replica_set')
+local tools = require('test.replication-luatest.lib.tools')
 local server = require('luatest.server')
 
 local g = t.group('gh-5295')
@@ -343,6 +344,24 @@ g_very_old_term.before_each(function(cg)
         local s = box.schema.space.create('sync', {is_sync = true})
         s:create_index('pk')
     end)
+    for i = 2, 3 do
+        cg.servers[i]:wait_for_vclock_of(cg.servers[1])
+    end
+    local timeouts = {
+        replication_timeout = 1000,
+        replication_reconnect_timeout = 0.1,
+    }
+    tools.reconnect_fullmesh(cg.servers, timeouts)
+    cg.cluster:wait_for_fullmesh()
+    -- The test cases reconfigure the servers with copies of the config, and
+    -- restart them. The timeouts must survive both. Otherwise the servers
+    -- end up with different ones, and their connections keep breaking.
+    for name, value in pairs(timeouts) do
+        cg.box_cfg[name] = value
+        for _, s in ipairs(cg.servers) do
+            s.box_cfg[name] = value
+        end
+    end
 end)
 
 g_very_old_term.after_each(function(cg)
