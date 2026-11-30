@@ -2947,12 +2947,16 @@ memtx_tx_add_stmt(struct space *space, struct tuple *old_tuple,
 	 */
 	for (i++; i < space->index_count; i++) {
 		struct index *index = space->index[i];
-		if (memtx_index_replace(index,
-					use_mvcc ? NULL : primary_replaced,
-					new_tuple,
-					use_mvcc ? DUP_REPLACE_OR_INSERT
-						: DUP_INSERT,
-					&direct_results[i]) != 0)
+		int rc;
+		if (use_mvcc)
+			rc = memtx_index_replace_mvcc(index, primary_replaced,
+						      new_tuple,
+						      &direct_results[i]);
+		else
+			rc = memtx_index_replace(index, primary_replaced,
+						 new_tuple, DUP_INSERT,
+						 &direct_results[i]);
+		if (rc != 0)
 			goto rollback;
 	}
 
@@ -2987,6 +2991,8 @@ rollback:
 	/*
 	 * Rollback index changes.
 	 */
+	if (!space->def->opts.is_ephemeral)
+		txn_set_flags(in_txn(), TXN_STMT_ROLLBACK);
 	for (; i > 0; i--)
 		memtx_index_replace_rollback(space->index[i - 1],
 					     &direct_results[i - 1]);

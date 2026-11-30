@@ -1125,8 +1125,7 @@ memtx_space_create_index(struct space *space, struct index_def *index_def)
 	case RTREE:
 		return memtx_rtree_index_new(memtx, index_def);
 	case VECTOR:
-		diag_set(UnsupportedIndexFeature, index_def, "index creation");
-		return NULL;
+		return memtx_vector_index_new(memtx, index_def);
 	case BITSET:
 		return memtx_bitset_index_new(memtx, index_def);
 	default:
@@ -1516,6 +1515,11 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 		return -1;
 	if (index_size(pk) == 0)
 		return 0;
+	if (new_index->def->type == VECTOR) {
+		diag_set(UnsupportedIndexFeature, new_index->def,
+			 "building on a nonempty space");
+		return -1;
+	}
 
 	struct errinj *inj = errinj(ERRINJ_BUILD_INDEX, ERRINJ_INT);
 	if (inj != NULL && inj->iparam == (int)new_index->def->iid) {

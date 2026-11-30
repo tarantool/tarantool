@@ -27,6 +27,22 @@ g.after_each(function(cg)
     end)
 end)
 
+g.test_distance_and_catalog_options = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local options = {type = 'experimental.vector', dimension = 2,
+                         distance = 'l2', algorithm = 'hnsw',
+                         opts = {m = 8, ef_construction = 32,
+                                 ef_search = 16},
+                         unique = false, parts = {{2, 'embedding'}}}
+        s:create_index('vec', options)
+        local stored = box.space._index:get{s.id, 1}[5]
+        t.assert_equals(stored.distance, 'l2')
+        t.assert_equals(stored.algorithm, 'hnsw')
+        t.assert_equals(stored.opts, options.opts)
+    end)
+end
+
 g.test_invalid_algorithm_options = function(cg)
     cg.server:exec(function()
         local s = box.space.vector_ddl
@@ -179,5 +195,67 @@ g.test_vector_requires_experimental_prefix = function(cg)
             t.assert_error_covers(err, s.create_index, s, 'vec',
                                   {type = type_name})
         end
+    end)
+end
+
+g.test_vector_defaults = function(cg)
+    cg.server:exec(function()
+        local msgpack = require('msgpack')
+        local s = box.space.vector_ddl
+        local idx = s:create_index('vec', {
+            type = 'Experimental.VeCtOr', opts = {},
+        })
+        local def = box.space._index:get{s.id, idx.id}
+        t.assert_equals(def[4], 'vector')
+        t.assert_equals(msgpack.encode(def[5].opts), '\x80')
+        t.assert_equals(idx.type, 'VECTOR')
+        t.assert_equals(idx.dimension, 2)
+        t.assert_equals(idx.parts[1].fieldno, 2)
+        t.assert_equals(idx.parts[1].type, 'embedding')
+    end)
+end
+
+g.test_alter_hnsw_options = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local idx = s:create_index('vec', {
+            type = 'experimental.vector', opts = {M = 8, ef_construction = 32},
+        })
+        idx:rename('other')
+        t.assert_is(idx, s.index.other)
+        idx:alter{opts = {ef_search = 24}}
+        idx:alter{opts = {}}
+        local catalog = box.space._index
+        local key = {s.id, idx.id}
+        t.assert_equals(catalog:get(key).opts.opts,
+                        {M = 8, ef_construction = 32, ef_search = 24})
+        t.assert_error_covers({name = 'WRONG_INDEX_OPTIONS'}, idx.alter, idx,
+                              {algorithm = 'other'})
+        t.assert_error_covers({name = 'WRONG_INDEX_OPTIONS'}, idx.alter, idx,
+                              {opts = {m = 12, M = 13}})
+        t.assert_error_covers({name = 'MODIFY_INDEX'}, idx.alter, idx,
+                              {opts = {m = 33}})
+        idx:alter{opts = {m = 12}}
+        catalog:update(key, {{'=', '[5].opts.ef_construction', 48}})
+    end)
+end
+
+g.test_create_retries_after_allocation_failure = function(cg)
+    t.tarantool.skip_if_not_debug()
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local opts = {type = 'experimental.vector'}
+        local errinj = box.error.injection
+        errinj.set('ERRINJ_VECTOR_ALLOC', 0)
+        local ok, err = pcall(s.create_index, s, 'vec', opts)
+        errinj.set('ERRINJ_VECTOR_ALLOC', -1)
+        t.assert_not(ok)
+        t.assert_equals(err.type, 'OutOfMemory')
+        t.assert_equals(s.index.vec, nil)
+        t.assert_equals(box.space._index.index.name:get{s.id, 'vec'}, nil)
+        local index = s:create_index('vec', opts)
+        local before = index:bsize()
+        s:insert{1, require('experimental.embedding').new({1, 0})}
+        t.assert_gt(index:bsize(), before)
     end)
 end
