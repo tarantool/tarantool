@@ -416,7 +416,6 @@ g.test_replication = function()
         box.cfg({replication_connect_timeout = replication_connect_timeout})
         t.assert_equals(box.info.status, 'orphan')
         t.assert_not(box.info.replication[1].upstream)
-        box.cfg({replication = {}})
 
         -- No CA and client certificate is okay.
         box.cfg({replication = {
@@ -425,7 +424,6 @@ g.test_replication = function()
         }})
         t.assert_equals(box.info.status, 'running')
         t.assert_equals(box.info.replication[1].upstream.status, 'follow')
-        box.cfg({replication = {}})
 
         -- Passing client certificate is okay.
         box.cfg({replication = {
@@ -438,7 +436,6 @@ g.test_replication = function()
         }})
         t.assert_equals(box.info.status, 'running')
         t.assert_equals(box.info.replication[1].upstream.status, 'follow')
-        box.cfg({replication = {}})
 
         -- Check server authority.
         -- Non CA cert.
@@ -475,7 +472,6 @@ g.test_replication = function()
         }})
         t.assert_equals(box.info.status, 'running')
         t.assert_equals(box.info.replication[1].upstream.status, 'follow')
-        box.cfg({replication = {}})
     end, {g.master.net_box_uri, CA_FILE, CLIENT_CERT_FILE, CLIENT_KEY_FILE,
         CA2_FILE})
 
@@ -530,7 +526,6 @@ g.test_replication = function()
         }})
         t.assert_equals(box.info.status, 'running')
         t.assert_equals(box.info.replication[1].upstream.status, 'follow')
-        box.cfg({replication = {}})
     end, {g.master.net_box_uri, CLIENT_CERT_FILE, CLIENT_KEY_FILE,
         CLIENT2_CERT_FILE, CLIENT2_KEY_FILE})
 end
