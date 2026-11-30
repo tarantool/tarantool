@@ -3,6 +3,7 @@
 local ffi = require('ffi')
 local msgpack = require('msgpack')
 local msgpackffi = require('msgpackffi')
+local embedding = require('experimental.embedding')
 local fun = require('fun')
 local log = require('log')
 local buffer = require('buffer')
@@ -24,6 +25,7 @@ local check_primary_index = box.internal.check_primary_index
 local check_iterator_type = box.internal.check_iterator_type
 local check_pairs_opts = box.internal.check_pairs_opts
 local check_select_opts = box.internal.check_select_opts
+local check_vector_limit = box.internal.check_vector_limit
 local check_vector_select_opts = box.internal.check_vector_select_opts
 local normalize_txn_isolation_level = box.internal.normalize_txn_isolation_level
 local normalize_constraint = box.internal.tuple_format.normalize_constraint
@@ -2176,6 +2178,116 @@ base_index_mt.get_luac = function(index, key)
     check_index_arg(index, 'get', 2)
     key = keify(key)
     return internal.get(index.space_id, index.id, key)
+end
+
+-- Bound the input before MsgPack encoding, including sparse tables.
+-- A serialization metatable must not change the validated array.
+local function vector_search_array(array, limit)
+    local count = 0
+    local last = 0
+    local copy = getmetatable(array) ~= nil and {} or nil
+    for k, v in next, array do
+        if type(k) ~= 'number' or k < 1 or k > limit or k % 1 ~= 0 or
+           (type(v) ~= 'number' and
+            (type(v) ~= 'cdata' or tonumber(v) == nil)) then
+            return nil
+        end
+        count = count + 1
+        last = math.max(last, k)
+        if copy ~= nil then
+            copy[k] = v
+        end
+    end
+    if count == last then
+        return copy or array
+    end
+end
+
+base_index_mt.search = function(index, query, opts)
+    check_index_arg(index, 'search', 2)
+    local function invalid(message)
+        box.error(box.error.ILLEGAL_PARAMS, message, 3)
+    end
+    if index.type ~= 'VECTOR' then
+        box.error(box.error.UNSUPPORTED, index.type .. ' index', 'search()', 2)
+    end
+    if type(query) == 'table' then
+        query = vector_search_array(query, 4096)
+    elseif not embedding.is(query) then
+        query = nil
+    end
+    if query == nil then
+        invalid('VECTOR query must be a dense numeric array or embedding')
+    end
+    if opts == nil then
+        opts = {}
+    end
+    if type(opts) ~= 'table' then
+        invalid('VECTOR search options must be a table')
+    end
+    for name in pairs(opts) do
+        if name ~= 'limit' and
+           name ~= 'with_distance' and name ~= 'timeout' and
+           name ~= 'filter' and name ~= 'opts' then
+            invalid('Unknown VECTOR search option: ' .. tostring(name))
+        end
+    end
+    local limit = check_vector_limit(opts.limit, 2)
+    local with_distance = opts.with_distance
+    if with_distance ~= nil and type(with_distance) ~= 'boolean' then
+        invalid('VECTOR with_distance must be boolean')
+    end
+    local timeout = opts.timeout
+    if timeout == nil then
+        timeout = 1
+    end
+    if type(timeout) ~= 'number' or timeout ~= timeout or
+       timeout <= 0 or timeout > 30 then
+        invalid('VECTOR timeout must be in (0, 30]')
+    end
+    local ef_search = 0
+    local algorithm_opts = opts.opts
+    if algorithm_opts ~= nil then
+        if type(algorithm_opts) ~= 'table' then
+            invalid('VECTOR opts must be a table')
+        end
+        for name in pairs(algorithm_opts) do
+            if name ~= 'ef_search' then
+                invalid('Unknown VECTOR search option: ' .. tostring(name))
+            end
+        end
+        ef_search = algorithm_opts.ef_search
+        if ef_search == nil then
+            invalid('VECTOR opts requires ef_search')
+        end
+        if type(ef_search) ~= 'number' or ef_search % 1 ~= 0 or
+           ef_search < 1 or ef_search > 8192 then
+            invalid('VECTOR ef_search must be in [1, 8192]')
+        end
+    end
+    local filter_field
+    local filter_values
+    local filter = opts.filter
+    if filter ~= nil then
+        if type(filter) == 'table' then
+            filter_field, filter_values = filter.field, filter.values
+        end
+        if type(filter_field) ~= 'string' or type(filter_values) ~= 'table' then
+            invalid('VECTOR filter requires field and values')
+        end
+        for name in pairs(filter) do
+            if name ~= 'field' and name ~= 'values' then
+                invalid('Unknown VECTOR filter option: ' .. tostring(name))
+            end
+        end
+        filter_values = vector_search_array(filter_values, 65536)
+        if filter_values == nil then
+            invalid('VECTOR filter requires an array of unsigned values')
+        end
+    end
+    return internal.vector_search(index.space_id, index.id, {query}, limit,
+                                  timeout, ef_search, filter_field,
+                                  filter_values, with_distance or false)
 end
 
 base_index_mt.select_ffi = function(index, key, opts)

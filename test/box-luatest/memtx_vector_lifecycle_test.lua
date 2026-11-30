@@ -33,6 +33,29 @@ g.after_each(function(cg)
     end)
 end)
 
+g.test_snapshot_then_wal_updates = function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local s = box.space.vector_lifecycle
+        s:insert{1, embedding.new({1, 0})}
+        s:insert{2, embedding.new({0, 1})}
+        box.snapshot()
+        s:replace{2, embedding.new({0.9, 0.1})}
+        s:delete{1}
+        s:insert{3, embedding.new({1, 0})}
+    end)
+    cg.server:restart()
+    cg.server:exec(function()
+        local s = box.space.vector_lifecycle
+        local rows, _, distances = s.index.vec:search({1, 0}, {
+            limit = 3, with_distance = true,
+        })
+        t.assert_equals(#rows, 2)
+        t.assert_equals({rows[1][1], distances[1]}, {3, 0})
+        t.assert_equals(rows[2][1], 2)
+    end)
+end
+
 g.test_failed_truncate_preserves_index = function(cg)
     t.tarantool.skip_if_not_debug()
     cg.server:exec(function()

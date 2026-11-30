@@ -3965,7 +3965,11 @@ box_select(uint32_t space_id, uint32_t index_id,
 
 	if (index->def->type == VECTOR) {
 		port_c_create(port);
-		int rc = memtx_vector_index_select(index, key, limit, port);
+		struct memtx_vector_search_opts opts = {};
+		opts.limit = limit;
+		opts.timeout = 1;
+		int rc = memtx_vector_index_select(index, key, &opts, port,
+						   NULL);
 		txn_end_ro_stmt(txn, &svp);
 		if (rc != 0)
 			port_destroy(port);
@@ -4036,6 +4040,60 @@ box_select_ffi(uint32_t space_id, uint32_t index_id, const char *key,
 	return box_select(space_id, index_id, iterator, offset, limit, key,
 			  key_end, packed_pos, packed_pos_end, update_pos,
 			  port);
+}
+
+int
+box_vector_search(uint32_t space_id, uint32_t index_id,
+		  struct memtx_vector_search_opts *opts,
+		  const char *field_name, size_t name_len,
+		  struct port *port, double *distances)
+{
+	rmean_collect(rmean_box, IPROTO_SELECT, 1);
+	struct space *space = space_cache_find(space_id);
+	if (space == NULL || access_check_space(space, PRIV_R) != 0)
+		return -1;
+	struct index *index = index_find(space, index_id);
+	if (index == NULL)
+		return -1;
+	if (index->def->type != VECTOR) {
+		diag_set(ClientError, ER_UNSUPPORTED,
+			 tt_sprintf("%s index", index_type_strs[index->def->type]),
+			 "search()");
+		return -1;
+	}
+	if (field_name != NULL) {
+		uint32_t fieldno;
+		uint32_t hash = field_name_hash(field_name, name_len);
+		if (tuple_fieldno_by_name(space->format->dict, field_name,
+					  name_len, hash, &fieldno) != 0 ||
+		    space->def->fields[fieldno].type != FIELD_TYPE_UNSIGNED) {
+			diag_set(IllegalParams, "VECTOR filter field must "
+				 "be an unsigned field");
+			return -1;
+		}
+		opts->filter_fieldno = fieldno + 1;
+	}
+	const char *key = opts->key;
+	if (key == NULL || key >= opts->key_end ||
+	    mp_typeof(*key) != MP_ARRAY) {
+		diag_set(IllegalParams, "VECTOR search key must be an array");
+		return -1;
+	}
+	uint32_t part_count = mp_decode_array(&key);
+	if (iterator_validate(index->def, ITER_NEIGHBOR, key,
+			      part_count) != 0)
+		return -1;
+	box_run_on_select(space, index, ITER_NEIGHBOR, opts->key);
+	struct txn *txn;
+	struct txn_ro_savepoint svp;
+	if (txn_begin_ro_stmt(space, &txn, &svp) != 0)
+		return -1;
+	port_c_create(port);
+	int rc = memtx_vector_index_select(index, key, opts, port, distances);
+	txn_end_ro_stmt(txn, &svp);
+	if (rc != 0)
+		port_destroy(port);
+	return rc;
 }
 
 API_EXPORT int

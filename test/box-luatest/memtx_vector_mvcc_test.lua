@@ -400,6 +400,7 @@ g.test_linearizable_async_space = function(cg)
         box.begin({txn_isolation = 'linearizable'})
         t.assert_error_covers(err, vec.select, vec, {{1, 0}},
                               {iterator = 'neighbor', limit = 1})
+        t.assert_error_covers(err, vec.search, vec, {1, 0}, {limit = 1})
         t.assert_error_covers(err, vec.count, vec)
         t.assert_error_covers(err, s.replace, s, {1, e({0, 1})})
         t.assert_equals(vec:len(), s.index.pk:len())

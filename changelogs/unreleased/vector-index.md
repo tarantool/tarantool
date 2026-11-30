@@ -6,4 +6,5 @@
   populated space requires a `TREE` primary index. To change the index
   definition, drop and recreate the index.
 * Lua `index:select()` and IPROTO `SELECT` support the `NEIGHBOR` iterator
-  with an explicit limit from 0 to 1024.
+  with an explicit limit from 0 to 1024. The local Lua method `index:search()`
+  supports filters and can return the distance to each match.

@@ -201,6 +201,7 @@ local function check_vector_limit(limit, level)
     end
     return limit
 end
+box.internal.check_vector_limit = check_vector_limit
 
 local function check_vector_select_limit(opts, level)
     local limit
