@@ -307,6 +307,7 @@ txn_stmt_new(struct txn *txn, uint16_t type)
 	stmt->new_tuple = NULL;
 	stmt->min_key = NULL;
 	stmt->max_key = NULL;
+	stmt->index_id = 0;
 	stmt->add_story = NULL;
 	stmt->del_stories = NULL;
 	stmt->engine_savepoint = NULL;

@@ -307,9 +307,17 @@ struct txn_stmt {
 	struct space *space;
 	struct tuple *old_tuple;
 	struct tuple *new_tuple;
-	/** The first Arrow inserted key (MP_ARRAY, allocated on txn). */
+	/**
+	 * The first key processed by the statement (MP_ARRAY, allocated on
+	 * txn): the first inserted key of an Arrow insertion or the first
+	 * deleted key of a range delete.
+	 */
 	const char *min_key;
-	/** The last Arrow inserted key (MP_ARRAY, allocated on txn). */
+	/**
+	 * The last key processed by the statement (MP_ARRAY, allocated on txn):
+	 * the last inserted key of an Arrow insertion or the last deleted key
+	 * of a range delete. NULL if no key was processed.
+	 */
 	const char *max_key;
 	/**
 	 * If new_tuple != NULL and this transaction was not prepared,
@@ -345,6 +353,12 @@ struct txn_stmt {
 	* Request type - IPROTO type code
 	*/
 	uint16_t type;
+	/**
+	 * The id of the index a range delete addresses. Filled by the engine
+	 * only when the range delete operation has deleted a row; otherwise it
+	 * stays zero, the primary index id.
+	 */
+	uint32_t index_id;
 	/** Commit/rollback triggers associated with this statement. */
 	struct rlist on_commit;
 	struct rlist on_rollback;

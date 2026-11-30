@@ -729,8 +729,11 @@ memtx_space_execute_delete_range(struct space *space, struct txn *txn,
 	if (it == NULL)
 		return -1;
 	struct region *region = tx_region_acquire(txn);
+	struct txn_stmt *stmt = txn_current_stmt(txn);
 	struct memtx_stmt_rollback_info *undo =
 		memtx_stmt_rollback_info_new(region);
+	struct tuple *first_deleted = NULL;
+	struct tuple *last_deleted = NULL;
 	while (true) {
 		struct tuple *old_index_tuple;
 		if (iterator_next_internal(it, &old_index_tuple) != 0)
@@ -751,16 +754,28 @@ memtx_space_execute_delete_range(struct space *space, struct txn *txn,
 					 &deleted) != 0)
 			goto end;
 		assert(deleted == old_index_tuple);
+		if (first_deleted == NULL)
+			first_deleted = old_index_tuple;
+		last_deleted = old_index_tuple;
 		memtx_stmt_rollback_info_add_old_tuple(undo, old_index_tuple,
 						       region);
 	}
 	iterator_delete(it);
+	if (first_deleted != NULL) {
+		uint32_t key_size;
+		stmt->min_key = tuple_extract_key_to_region(
+			first_deleted, pk->def->key_def, MULTIKEY_NONE,
+			&key_size, region);
+		stmt->max_key = tuple_extract_key_to_region(
+			last_deleted, pk->def->key_def, MULTIKEY_NONE,
+			&key_size, region);
+		stmt->index_id = request->index_id;
+	}
 	rc = 0;
 
 end:
 	/* Set the rollback info. */
 	tx_region_release(txn, TX_ALLOC_SYSTEM);
-	struct txn_stmt *stmt = txn_current_stmt(txn);
 	if (undo->old_tuples != NULL)
 		stmt->engine_savepoint = undo;
 	return rc;
