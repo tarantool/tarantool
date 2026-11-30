@@ -65,6 +65,14 @@ macro(curl_build)
     if(BUNDLED_LIBCURL_USE_ARES)
         set(ENABLE_ARES "ON")
         list(APPEND LIBCURL_FIND_ROOT_PATH ${ARES_INSTALL_DIR})
+
+        # nix's patched cmake breaks the `-DCMAKE_FIND_ROOT_PATH=<...>` way to
+        # pass the library. `-D<libname>_INCLUDE_DIR=<...>` plus
+        # `-D<libname>_LIBRARY=<...>` works. See gh-13862 for details.
+        list(APPEND LIBCURL_CMAKE_FLAGS
+            "-DCARES_INCLUDE_DIR=${ARES_INSTALL_DIR}/include")
+        list(APPEND LIBCURL_CMAKE_FLAGS
+            "-DCARES_LIBRARY=${ARES_INSTALL_DIR}/lib/libcares.a")
     else()
         set(ENABLE_ARES "OFF")
         # libcurl build system enables threaded resolver when c-ares is
@@ -78,6 +86,12 @@ macro(curl_build)
     if(BUNDLED_LIBCURL_USE_NGHTTP2)
         set(USE_NGHTTP2 "ON")
         list(APPEND LIBCURL_FIND_ROOT_PATH ${NGHTTP2_INSTALL_DIR})
+
+        # Same as for c-ares above.
+        list(APPEND LIBCURL_CMAKE_FLAGS
+            "-DNGHTTP2_INCLUDE_DIR=${NGHTTP2_INSTALL_DIR}/include")
+        list(APPEND LIBCURL_CMAKE_FLAGS
+            "-DNGHTTP2_LIBRARY=${NGHTTP2_INSTALL_DIR}/lib/libnghttp2.a")
     else()
         set(USE_NGHTTP2 "OFF")
     endif()
