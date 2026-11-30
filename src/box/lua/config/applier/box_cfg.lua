@@ -591,9 +591,8 @@ local function set_supervised_failover_mode(configdata, box_cfg)
         return
     end
 
-    local replicaset_name = configdata._replicaset_name
-    local path = {'failover', 'replicasets', replicaset_name, 'synchro_mode'}
-    local synchro_mode = configdata:get(path, {use_default = true})
+    local synchro_mode = instance_config:is_supervised_sync(
+        configdata._iconfig_def, configdata._replicaset_name)
     if not synchro_mode then
         return
     end

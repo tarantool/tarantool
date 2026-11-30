@@ -636,14 +636,8 @@ local function validate_failover(found, peers, failover, leader)
             local is_anon = instance_config:get(peer.iconfig_def,
                 'replication.anon')
 
-            -- This option is allowed only in the global scope,
-            -- so it can't vary across peers of the same
-            -- replicaset, but it is taken on each loop iteration
-            -- for simplicity.
-            local mode_path = {'failover', 'replicasets', found.replicaset_name,
-                'synchro_mode'}
-            local synchro_mode = instance_config:get(peer.iconfig_def,
-                mode_path)
+            local synchro_mode = instance_config:is_supervised_sync(
+                peer.iconfig_def, found.replicaset_name)
 
             -- The election_mode value is deduced automatically,
             -- but if a user set the same value explicitly, it is
