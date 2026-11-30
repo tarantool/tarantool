@@ -218,11 +218,21 @@ local function check_vector_select_limit(opts, level)
     return limit
 end
 
-local function check_select_opts(opts, key_is_nil, level)
+local function check_select_opts(opts, key_is_nil, level, is_vector_read_view)
     local offset = 0
     local limit = 4294967295
     local iterator = check_iterator_type(opts, key_is_nil,
                                          level and level + 1)
+    if is_vector_read_view then
+        if iterator % 1 ~= 0 or iterator < box.index.EQ or
+           iterator > box.index.PP then
+            box.error(box.error.ITERATOR_TYPE, tostring(iterator), level + 1)
+        end
+        if iterator == box.index.NEIGHBOR then
+            limit = check_vector_select_limit(opts, level + 1)
+            return iterator, 0, limit, nil, false
+        end
+    end
     local after = nil
     local fetch_pos = false
     if opts ~= nil and type(opts) == "table" then

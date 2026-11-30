@@ -166,6 +166,171 @@ g.test_c_iterator_and_count_contract = function(cg)
     end)
 end
 
+g.test_read_view_neighbor_validates_options = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_read_contract
+        local e = require('experimental.embedding').new
+        s:replace{2, e({1, 0})}
+        s:insert{0, e({1, 0})}
+        local rv = box.read_view.open()
+        rv:with(function()
+            local idx = rv.space.vector_read_contract.index.vec
+            for _, limit in ipairs({0.5, -4294967295, 4294967297}) do
+                t.assert_error_covers({type = 'IllegalParams'},
+                                      idx.select, idx, {{1, 0}},
+                                      {iterator = 'NEIGHBOR', limit = limit})
+            end
+            for _, limit in ipairs({1025, 4294967295}) do
+                t.assert_error_covers({code = box.error.UNSUPPORTED},
+                                      idx.select, idx, {{1, 0}},
+                                      {iterator = 'NEIGHBOR', limit = limit})
+            end
+            for _, iterator in ipairs({11.5, 4294967307, -4294967285}) do
+                t.assert_error_covers({code = box.error.ITERATOR_TYPE},
+                                      idx.select, idx, {{1, 0}},
+                                      {iterator = iterator, limit = 1.75})
+            end
+            for _, opts in ipairs({
+                {iterator = 'NEIGHBOR'},
+                {iterator = 'NEIGHBOR', limit = 1, offset = 0.5},
+                {iterator = 'NEIGHBOR', limit = 1, fetch_pos = true},
+                {iterator = 'NEIGHBOR', limit = 1,
+                 filter = {field = 'id', values = {0}}},
+                {iterator = 'ALL', after = s:get{1}},
+            }) do
+                t.assert_error_covers({code = box.error.UNSUPPORTED},
+                                      idx.select, idx, {{1, 0}}, opts)
+            end
+            t.assert_error_covers({code = box.error.UNSUPPORTED},
+                                  idx.tuple_pos, idx, s:get{1})
+            local opts = {iterator = 'NEIGHBOR', limit = 1}
+            local ok, err = pcall(idx.select, idx, {{function() end, 0}}, opts)
+            t.assert_not(ok)
+            t.assert_str_contains(tostring(err), 'Lua type')
+            t.assert_str_contains(tostring(err), "'function'")
+            local rows = idx:select({{1, 0}}, {
+                iterator = box.index.NEIGHBOR, limit = 1,
+            })
+            t.assert_equals(rows, {{0, e({1, 0})}})
+            t.assert_equals(select('#', idx:select({{1, 0}}, opts)),
+                            idx._ffi and 2 or 1)
+            local reads = 0
+            local changing = setmetatable({iterator = 'NEIGHBOR'}, {
+                __index = function(_, k)
+                    if k == 'limit' then
+                        require('fiber').yield()
+                        reads = reads + 1
+                        return reads
+                    end
+                end,
+            })
+            t.assert_equals(idx:select({{1, 0}}, changing), rows)
+            t.assert_equals(reads, 1)
+            local all = idx:select({{1, 0}}, {iterator = 'NEIGHBOR', limit = 4})
+            t.assert_equals(all, {{0, e({1, 0})}, {1, e({1, 0})},
+                                  {2, e({1, 0})}})
+        end)
+        local idx = rv.space.vector_read_contract.index.vec
+        local key = setmetatable({}, {__serialize = function()
+            rv:close()
+            return {1, 0}
+        end})
+        t.assert_error_covers({code = box.error.READ_VIEW_CLOSED},
+                              idx.select, idx, {key},
+                              {iterator = 'NEIGHBOR', limit = 1})
+    end)
+end
+
+g.test_read_view_duplicate_nodes_do_not_consume_limit = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_read_contract
+        local e = require('experimental.embedding').new
+        s:insert{3, e({2, 1})}
+        s:replace{1, e({3, 1})}
+        s:delete{3}
+        s:replace{1, e({1, 0})}
+        local rv = box.read_view.open()
+        local rows = rv:with(function()
+            return rv.space.vector_read_contract.index.vec:select({{1, 0}}, {
+                iterator = 'NEIGHBOR', limit = 2,
+            })
+        end)
+        rv:close()
+        t.assert_equals(rows, {{1, e({1, 0})}, {2, e({0, 1})}})
+    end)
+end
+
+g.test_read_view_duplicate_nodes_do_not_consume_search_width = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_read_contract
+        local e = require('experimental.embedding').new
+        s:truncate()
+        s.index.vec:drop()
+        s:create_index('vec', {type = 'vector', dimension = 2, distance = 'l2',
+                               parts = {{2, 'embedding'}},
+                               opts = {m = 4, ef_construction = 4,
+                                       ef_search = 1}})
+        s:insert{1, e({0, 0})}
+        s:insert{2, e({100, 0})}
+        box.begin()
+        for _ = 1, 2 do
+            s:replace{1, e({1, 0})}
+            s:replace{1, e({0, 0})}
+        end
+        box.commit()
+        local expected = {{1, e({0, 0})}, {2, e({100, 0})}}
+        t.assert_equals(s.index.vec:search({0, 0}, {limit = 2}), expected)
+        local rv = box.read_view.open()
+        local rows = rv:with(function()
+            return rv.space.vector_read_contract.index.vec:select({{0, 0}}, {
+                iterator = 'NEIGHBOR', limit = 2,
+            })
+        end)
+        rv:close()
+        t.assert_equals(rows, expected)
+    end)
+end
+
+g.test_read_view_embedding_cursor = function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local s = box.space.vector_read_contract
+        s:truncate()
+        s.index.vec:drop()
+        s:create_index('vec', {type = 'vector', dimension = 2,
+                              distance = 'l2', unique = false,
+                              parts = {{2, 'embedding'}}})
+        for i = 1, 70 do s:insert{i, embedding.new({i, 0})} end
+        local rv = box.read_view.open()
+        s:delete{1}
+        s:replace{2, embedding.new({100, 0})}
+        s.index.vec:rebuild()
+        s:drop()
+        rv:with(function()
+            local idx = rv.space.vector_read_contract.index.vec
+            t.assert_error_covers({code = box.error.UNSUPPORTED},
+                function()
+                    idx:pairs({embedding.new({0, 0})}, {iterator = 'NEIGHBOR'})
+                end)
+            local rows = idx:select({embedding.new({0, 0})},
+                                    {iterator = 'NEIGHBOR', limit = 70})
+            t.assert_equals(#rows, 70)
+            for i, row in ipairs(rows) do
+                t.assert_equals(row[1], i)
+                t.assert_equals(embedding.totable(row[2]), {i, 0})
+            end
+            t.assert_equals(idx:count(), 70)
+            local count = 0
+            for _, row in idx:pairs() do
+                count = count + 1
+                t.assert_equals(row, rows[count])
+            end
+            t.assert_equals(count, #rows)
+        end)
+        rv:close()
+    end)
+end
+
 g.test_select_all_with_offset = function(cg)
     cg.server:exec(function()
         local idx = box.space.vector_read_contract.index.vec

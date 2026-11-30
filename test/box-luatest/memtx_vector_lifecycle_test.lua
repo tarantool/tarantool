@@ -107,6 +107,26 @@ g.test_statistics = function(cg)
     end)
 end
 
+g.test_read_view_preserves_statistics = function(cg)
+    cg.server:exec(function()
+        local e = require('experimental.embedding').new
+        local s = box.space.vector_lifecycle
+        s:insert{1, e({1, 0})}
+        s:insert{2, e({0, 1})}
+        local stat = s.index.vec:stat()
+        local rv = box.read_view.open()
+        rv:with(function()
+            local rows = rv.space.vector_lifecycle.index.vec:select(
+                {{1, 0}}, {iterator = 'neighbor', limit = 2})
+            t.assert_equals(rows, {{1, e({1, 0})}, {2, e({0, 1})}})
+        end)
+        rv:close()
+        local after = s.index.vec:stat()
+        t.assert_equals(after.search, stat.search)
+        t.assert_equals(after.hnsw, stat.hnsw)
+    end)
+end
+
 g.test_retired_slots_are_reused = function(cg)
     cg.server:exec(function()
         local embedding = require('experimental.embedding')

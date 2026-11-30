@@ -118,6 +118,9 @@ g.test_cosine_query_validation = function(cg)
             end
         end
         check(idx)
+        local rv = box.read_view.open()
+        rv:with(function() check(rv.space.cosine_query.index.vec) end)
+        rv:close()
         s:drop()
     end)
 end

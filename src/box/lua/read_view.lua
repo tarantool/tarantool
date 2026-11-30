@@ -704,13 +704,17 @@ function read_view_index_methods_luac:select(key, opts)
     key = keify(key)
     local key_is_nil = #key == 0
     local iterator, offset, limit, after, fetch_pos =
-        check_select_opts(opts, key_is_nil, 2)
-    return internal.index_select(self._cspace, self.id, iterator,
-                                 offset, limit, key, after, fetch_pos)
+        check_select_opts(opts, key_is_nil, 2, self._is_vector)
+    return internal.index_select(self, self.id, iterator, offset, limit, key,
+                                 after, fetch_pos, self._ffi)
 end
 
 function read_view_index_methods_ffi:select(key, opts)
     check_index_arg(self, 'select', 2)
+    if self._is_vector then
+        -- Key and option metamethods may yield while preparing the search.
+        return read_view_index_methods_luac.select(self, key, opts)
+    end
     check_index_read_view_is_open(self)
     local region_svp = builtin.box_region_used()
     local ibuf = cord_ibuf_take()

@@ -18,6 +18,8 @@ struct memtx_engine;
 struct port;
 struct rlist;
 struct tuple;
+struct index_read_view;
+struct index_read_view_iterator;
 
 /** Options for a live VECTOR index search. */
 struct memtx_vector_search_opts {
@@ -68,6 +70,18 @@ int
 memtx_vector_index_select(struct index *index, const char *key,
 			  const struct memtx_vector_search_opts *opts,
 			  struct port *port, double *distances);
+
+/** Materialize a bounded NEIGHBOR result from a read-view HNSW snapshot. */
+int
+memtx_vector_read_view_select(struct index_read_view *view,
+			      const char *key, uint32_t part_count,
+			      uint32_t limit,
+			      struct index_read_view_iterator *it);
+
+/** Use the frozen primary index for tuple lookups, creating it if needed. */
+int
+memtx_vector_read_view_set_primary(struct index_read_view *view,
+				   struct index *primary);
 
 #if defined(__cplusplus)
 } /* extern "C" */
