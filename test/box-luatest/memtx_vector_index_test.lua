@@ -103,6 +103,7 @@ g.test_search_observes_fiber_slice = function(cg)
         local s = box.space.t
         local vector = embedding.new({1, 0, 0})
         s:insert{1, vector}
+        local timeouts = s.index.v:stat().search.timeouts
         fiber.set_slice(0)
         local ok, err = pcall(function()
             return s.index.v:vector_search(vector, {limit = 1})
@@ -110,6 +111,7 @@ g.test_search_observes_fiber_slice = function(cg)
         fiber.set_slice(1)
         t.assert_equals(ok, false)
         t.assert_str_contains(tostring(err), 'fiber slice is exceeded')
+        t.assert_equals(s.index.v:stat().search.timeouts, timeouts)
         local found = s.index.v:vector_search(vector, {limit = 1})
         t.assert_equals({#found, found[1][1]}, {1, 1})
     end)

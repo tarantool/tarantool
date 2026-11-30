@@ -48,6 +48,7 @@ g.test_distance_and_catalog_options = function(cg)
         s:insert{2, embedding.new({1, 1})}
         local vector = embedding.new({1, 0})
         t.assert_equals(s.index.vec:vector_search(vector, {limit = 1})[1][1], 2)
+        t.assert_equals(cosine:stat().config.distance, 'cosine')
         t.assert_equals(cosine:vector_search(vector, {limit = 1})[1][1], 1)
     end)
 end
@@ -191,6 +192,7 @@ g.test_catalog_recovery = function(cg)
         local s = box.space.vector_ddl
         local opts = box.space._index:get{s.id, 1}[5]
         t.assert_equals(opts.distance, 'inner_product')
+        t.assert_equals(s.index.vec:stat().config.distance, opts.distance)
         t.assert_equals(opts.connectivity, 12)
         t.assert_equals(opts.ef_construction, 48)
         t.assert_equals(opts.ef_search, 24)
@@ -324,6 +326,7 @@ g.test_alter_hnsw_options = function(cg)
             type = 'experimental.vector',
             connectivity = 8, ef_construction = 32,
         })
+        local generation = idx:stat().hnsw.generation
         s:insert{1, require('experimental.embedding').new({1, 0})}
         idx:rename('other')
         t.assert_is(idx, s.index.other)
@@ -331,6 +334,8 @@ g.test_alter_hnsw_options = function(cg)
         idx:alter(alter_opts)
         t.assert_equals(alter_opts.type, nil)
         idx:alter(alter_opts)
+        t.assert_equals(idx:stat().config.ef_search, 24)
+        t.assert_equals(idx:stat().hnsw.generation, generation)
         local catalog = box.space._index
         local key = {s.id, idx.id}
         local opts = catalog:get(key).opts
@@ -343,7 +348,12 @@ g.test_alter_hnsw_options = function(cg)
                               {connectivity = 33})
         s:delete{1}
         idx:alter{connectivity = 12}
+        local stat = idx:stat().hnsw
+        t.assert_equals(stat.connectivity, 12)
+        t.assert_not_equals(stat.generation, generation)
         catalog:update(key, {{'=', '[5].ef_construction', 48}})
+        t.assert_equals(idx:stat().hnsw.ef_construction, 48)
+        t.assert_not_equals(idx:stat().hnsw.generation, stat.generation)
     end)
 end
 
@@ -354,6 +364,7 @@ g.test_failed_alter_preserves_graph = function(cg)
                                            distance = 'euclid'})
         local row = s:insert{1, require('experimental.embedding').new({0, 0})}
         local def = box.space._index:get{s.id, idx.id}
+        local generation = idx:stat().hnsw.generation
         local err = {name = 'UNSUPPORTED_INDEX_FEATURE',
                      feature = 'building on a nonempty space'}
         t.assert_error_covers(err, s.create_index, s, 'other',
@@ -365,6 +376,7 @@ g.test_failed_alter_preserves_graph = function(cg)
         }) do
             t.assert_error_covers(err, idx.alter, idx, opts)
             t.assert_equals(box.space._index:get{s.id, idx.id}, def)
+            t.assert_equals(idx:stat().hnsw.generation, generation)
             t.assert_equals(idx:vector_search(row[2], {limit = 1}), {row})
         end
     end)

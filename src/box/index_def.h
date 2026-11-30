@@ -76,6 +76,8 @@ enum vector_index_distance_type {
 	vector_index_distance_type_MAX,
 };
 
+extern const char *const vector_distance_names[];
+
 /** Index options */
 struct index_opts {
 	/**
