@@ -2203,8 +2203,11 @@ end
 
 base_index_mt.vector_search = function(index, vector, opts)
     check_index_arg(index, 'vector_search', 2)
-    local key, limit = check_vector_search_args(index, vector, opts)
-    return internal.vector_search(index.space_id, index.id, key, limit)
+    local key, limit, timeout, ef_search, filter_field, filter_values,
+          with_distance = check_vector_search_args(index, vector, opts)
+    return internal.vector_search(index.space_id, index.id, key, limit,
+                                  timeout, ef_search, filter_field,
+                                  filter_values, with_distance)
 end
 
 base_index_mt.select_ffi = function(index, key, opts)

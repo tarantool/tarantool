@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #if defined(__cplusplus)
@@ -20,8 +21,18 @@ struct port;
 struct memtx_vector_search_opts {
 	/** Search key encoded as a MsgPack array. */
 	const char *key;
+	/** Optional MsgPack array of unsigned filter values. */
+	const char *filter;
+	/** Name of the unsigned field to filter on, or NULL. */
+	const char *filter_field;
+	/** Length of the field name in bytes. */
+	size_t filter_field_len;
 	/** Maximum number of tuples to return. */
 	uint32_t limit;
+	/** Search width override, or zero to use the index default. */
+	uint32_t ef_search;
+	/** Requested time budget in seconds. */
+	double timeout;
 };
 
 /** Server resource policy, independent of any particular embedding model. */
@@ -31,11 +42,11 @@ enum { MEMTX_VECTOR_MAX_DIMENSION = 4096 };
 struct index *
 memtx_vector_index_new(struct memtx_engine *memtx, struct index_def *def);
 
-/** Append visible neighbors. */
+/** Append visible neighbors and optionally their distances. */
 int
 memtx_vector_search(uint32_t space_id, uint32_t index_id,
 		    const struct memtx_vector_search_opts *opts,
-		    struct port *port);
+		    struct port *port, double *distances);
 
 #if defined(__cplusplus)
 } /* extern "C" */

@@ -32,6 +32,7 @@
 #include "space_cache.h"
 #include "trivia/util.h"
 #include "tuple.h"
+#include "tuple_dictionary.h"
 #include "txn.h"
 
 struct vector_node;
@@ -120,6 +121,12 @@ struct vector_search {
 	struct ann_search_control control;
 	/** Original request deadline for reporting timeout errors. */
 	uint64_t deadline;
+	/** Optional one-based unsigned field number. */
+	uint32_t fieldno;
+	/** Sorted membership set, owned by the fiber region. */
+	const uint64_t *values;
+	/** Number of membership values. */
+	uint32_t value_count;
 	/** Query coordinates in native byte order. */
 	float *query;
 	/** Ordered results, or NULL if the search can be skipped. */
@@ -138,7 +145,7 @@ struct vector_index_filter_ctx {
 	struct space *space;
 	/** Transaction whose visible version is selected. */
 	struct txn *txn;
-	/** Search budget and query data. */
+	/** Search budget and optional field filter. */
 	struct vector_search search;
 	/** First budget failure detected inside a predicate. */
 	enum ann_status status;
@@ -159,14 +166,47 @@ vector_visible_tuple(struct vector_index_filter_ctx *filter,
 				      &filter->index->base, node->head);
 }
 
-/** Check tuple visibility before admitting a result. */
+/** Check membership of an unsigned tuple field in the sorted filter. */
+static bool
+vector_filter_matches(const struct vector_search *search, const char *field)
+{
+	if (field == NULL || mp_typeof(*field) != MP_UINT)
+		return false;
+	uint64_t value = mp_decode_uint(&field);
+	uint32_t lo = 0, hi = search->value_count;
+	while (lo < hi) {
+		uint32_t mid = lo + (hi - lo) / 2;
+		if (search->values[mid] < value)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo < search->value_count && search->values[lo] == value;
+}
+
+/** Apply visibility and the optional unsigned-field predicate. */
 static bool
 vector_index_filter(uint64_t label, const struct ann_vector *vector, void *ctx)
 {
 	(void)label;
 	struct vector_index_filter_ctx *filter =
 		(struct vector_index_filter_ctx *)ctx;
-	return vector_visible_tuple(filter, vector) != NULL;
+	struct tuple *tuple = vector_visible_tuple(filter, vector);
+	uint32_t fieldno = filter->search.fieldno;
+	bool accepted = tuple != NULL;
+	if (accepted && fieldno != 0) {
+		const char *field = tuple_field(tuple, fieldno - 1);
+		accepted = vector_filter_matches(&filter->search, field);
+	}
+	return accepted;
+}
+
+static int
+vector_u64_compare(const void *left, const void *right)
+{
+	uint64_t a = *(const uint64_t *)left;
+	uint64_t b = *(const uint64_t *)right;
+	return (a > b) - (a < b);
 }
 
 /** Report a backend failure through the Tarantool diagnostic area. */
@@ -322,9 +362,11 @@ memtx_vector_search_poll(struct vector_search *search)
 	return memtx_vector_search_diag(status, search);
 }
 
-/** Validate the query key before running on-select triggers. */
+/** Resolve the filter in the searched space and validate the query key. */
 static const char *
-memtx_vector_search_key(struct index_def *def,
+memtx_vector_search_key(struct vector_search *search, struct index_def *def,
+			struct tuple_format *format,
+			const struct field_def *fields,
 			const struct memtx_vector_search_opts *opts)
 {
 	if (def->type != VECTOR) {
@@ -332,6 +374,20 @@ memtx_vector_search_key(struct index_def *def,
 			 tt_sprintf("%s index", index_type_strs[def->type]),
 			 "vector_search()");
 		return NULL;
+	}
+	if (opts->filter_field != NULL) {
+		const char *name = opts->filter_field;
+		uint32_t len = opts->filter_field_len;
+		uint32_t hash = field_name_hash(name, len);
+		uint32_t fieldno;
+		if (tuple_fieldno_by_name(format->dict, name, len, hash,
+					  &fieldno) != 0 ||
+		    fields[fieldno].type != FIELD_TYPE_UNSIGNED) {
+			diag_set(IllegalParams, "VECTOR filter field must "
+				 "be an unsigned field");
+			return NULL;
+		}
+		search->fieldno = fieldno + 1;
 	}
 	const char *key = opts->key;
 	uint32_t part_count = mp_decode_array(&key);
@@ -351,10 +407,25 @@ memtx_vector_search_check_opts(const struct memtx_vector_search_opts *request)
 			 "limits above 1024");
 		return -1;
 	}
+	if (!std::isfinite(request->timeout) || request->timeout <= 0 ||
+	    request->timeout > 30) {
+		diag_set(IllegalParams, "VECTOR timeout must be in (0, 30]");
+		return -1;
+	}
+	if (request->ef_search > 8192) {
+		diag_set(IllegalParams, "VECTOR ef_search must be in "
+			 "[1, 8192]");
+		return -1;
+	}
+	if ((request->filter == NULL) != (request->filter_field == NULL)) {
+		diag_set(IllegalParams, "VECTOR filter requires field and "
+			 "values");
+		return -1;
+	}
 	return 0;
 }
 
-/** Decode the query before allocating the result buffer. */
+/** Decode the query and filter before allocating the result buffer. */
 static int
 memtx_vector_search_prepare(struct vector_search *search,
 			    const struct index_def *def, const char *key,
@@ -363,8 +434,43 @@ memtx_vector_search_prepare(struct vector_search *search,
 {
 	struct region *region = &fiber()->gc;
 	size_t size;
-	search->deadline = started + 1000000000;
+	search->deadline = started + (uint64_t)(request->timeout * 1e9);
 	search->control = memtx_vector_search_control(search->deadline);
+	if (request->filter != NULL) {
+		const char *data = request->filter;
+		search->value_count = mp_decode_array(&data);
+		if (search->value_count > 65536) {
+			diag_set(IllegalParams, "VECTOR filter accepts at most "
+				 "65536 values");
+			return -1;
+		}
+		uint64_t *values = NULL;
+		if (search->value_count != 0) {
+			values = region_alloc_array(region, uint64_t,
+						    search->value_count,
+						    &size);
+			if (values == NULL) {
+				diag_set(OutOfMemory, size,
+					 "region_alloc_array", "filter values");
+				return -1;
+			}
+		}
+		for (uint32_t i = 0; i < search->value_count; ++i) {
+			if ((i & 1023) == 0 &&
+			    memtx_vector_search_poll(search) != 0)
+				return -1;
+			if (mp_typeof(*data) != MP_UINT) {
+				diag_set(IllegalParams, "VECTOR filter values "
+					 "must be unsigned integers");
+				return -1;
+			}
+			values[i] = mp_decode_uint(&data);
+		}
+		if (search->value_count > 1)
+			qsort(values, search->value_count, sizeof(*values),
+			      vector_u64_compare);
+		search->values = values;
+	}
 	uint32_t dimension = def->opts.dimension;
 	const char *bytes = vector_embedding_data(key, dimension);
 	if (bytes == NULL) {
@@ -381,7 +487,8 @@ memtx_vector_search_prepare(struct vector_search *search,
 		search->query[i] = embedding_f32le_load(bytes, i);
 	if (memtx_vector_search_poll(search) != 0)
 		return -1;
-	if (request->limit == 0)
+	if (request->limit == 0 ||
+	    (request->filter != NULL && search->value_count == 0))
 		return memtx_vector_validate_query(def, search->query);
 	search->candidates = region_alloc_array(region, struct ann_candidate,
 						request->limit, &size);
@@ -389,7 +496,8 @@ memtx_vector_search_prepare(struct vector_search *search,
 		diag_set(OutOfMemory, size, "region_alloc_array", "candidates");
 		return -1;
 	}
-	search->algorithm.expansion = def->opts.vector_ef_search;
+	search->algorithm.expansion = request->ef_search != 0 ?
+		request->ef_search : def->opts.vector_ef_search;
 	search->algorithm.compare_equal = memtx_vector_compare_candidates;
 	search->algorithm.compare_ctx = def->pk_def;
 	search->opts.candidate_limit = request->limit;
@@ -399,11 +507,20 @@ memtx_vector_search_prepare(struct vector_search *search,
 	return 0;
 }
 
-/** Materialize visible tuples. */
+/** ANN ranks candidates by squared Euclidean distance. */
+static inline double
+vector_result_distance(const struct index_def *def, double distance)
+{
+	if (def->opts.vector_distance == VECTOR_INDEX_DISTANCE_EUCLID)
+		return std::sqrt(distance);
+	return distance;
+}
+
+/** Materialize visible tuples and optionally their distances. */
 static int
 memtx_vector_index_search(struct vector_index_filter_ctx *ctx, const char *key,
 			  const struct memtx_vector_search_opts *request,
-			  struct port *port)
+			  struct port *port, double *distances)
 {
 	struct memtx_vector_index *index = ctx->index;
 	struct index *base = &index->base;
@@ -443,6 +560,9 @@ memtx_vector_index_search(struct vector_index_filter_ctx *ctx, const char *key,
 			return -1;
 		}
 		port_c_add_tuple(port, tuple);
+		if (distances != NULL)
+			distances[i] = vector_result_distance(
+				base->def, search->candidates[i].distance);
 	}
 	/* The last candidate may have a long MVCC chain. */
 	return memtx_vector_search_poll(search);
@@ -451,7 +571,7 @@ memtx_vector_index_search(struct vector_index_filter_ctx *ctx, const char *key,
 int
 memtx_vector_search(uint32_t space_id, uint32_t index_id,
 		    const struct memtx_vector_search_opts *opts,
-		    struct port *port)
+		    struct port *port, double *distances)
 {
 	rmean_collect(rmean_box, IPROTO_SELECT, 1);
 	struct space *space = space_cache_find(space_id);
@@ -461,7 +581,9 @@ memtx_vector_search(uint32_t space_id, uint32_t index_id,
 	if (index == NULL)
 		return -1;
 	struct vector_index_filter_ctx ctx = {};
-	const char *key = memtx_vector_search_key(index->def, opts);
+	const char *key = memtx_vector_search_key(&ctx.search, index->def,
+						  space->format,
+						  space->def->fields, opts);
 	if (key == NULL)
 		return -1;
 	box_run_on_select(space, index, ITER_NEIGHBOR, opts->key);
@@ -475,7 +597,8 @@ memtx_vector_search(uint32_t space_id, uint32_t index_id,
 	index_ref(index);
 	struct port result;
 	port_c_create(&result);
-	int rc = memtx_vector_index_search(&ctx, key, opts, &result);
+	int rc = memtx_vector_index_search(&ctx, key, opts, &result,
+					   distances);
 	if (rc == 0) {
 		const struct port_c_entry *entry = port_get_c_entries(&result);
 		while (entry != NULL) {

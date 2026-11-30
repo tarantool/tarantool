@@ -195,7 +195,10 @@ g.test_catalog_recovery = function(cg)
         t.assert_equals(opts.ef_construction, 48)
         t.assert_equals(opts.ef_search, 24)
         local vector = require('experimental.embedding').new({1, 0})
-        t.assert_equals(s.index.vec:vector_search(vector, {limit = 1})[1][1], 2)
+        local rows, _, distances = s.index.vec:vector_search(vector, {
+            limit = 1, with_distance = true,
+        })
+        t.assert_equals({rows[1][1], distances[1]}, {2, -9})
     end)
 end
 
@@ -362,7 +365,7 @@ g.test_failed_alter_preserves_graph = function(cg)
         }) do
             t.assert_error_covers(err, idx.alter, idx, opts)
             t.assert_equals(box.space._index:get{s.id, idx.id}, def)
-            t.assert_equals(s:get{1}, row)
+            t.assert_equals(idx:vector_search(row[2], {limit = 1}), {row})
         end
     end)
 end
