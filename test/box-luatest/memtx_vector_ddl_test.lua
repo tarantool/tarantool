@@ -47,6 +47,11 @@ g.test_distance_and_catalog_options = function(cg)
                                            {iterator = 'neighbor',
                                             limit = 1})[1][1],
                         2)
+        options.distance = 'cosine'
+        local cosine = s:create_index('cosine', options)
+        t.assert_equals(cosine:select({{1, 0}}, {
+            iterator = 'neighbor', limit = 1,
+        })[1][1], 1)
     end)
 end
 
@@ -135,10 +140,18 @@ g.test_alter_index_type = function(cg)
     cg.server:exec(function()
         local s = box.space.vector_ddl
         local idx = s:create_index('secondary', {unique = false})
+        local row = s:insert{1, require('experimental.embedding').new({1, 0})}
         t.assert_error_covers({
             type = 'IllegalParams',
             message = "Use 'experimental.vector' to create a VECTOR index",
         }, idx.alter, idx, {type = 'VeCtOr', parts = {{2, 'embedding'}}})
+        idx:alter{type = 'Experimental.Vector', parts = {{2, 'embedding'}},
+                  distance = 'l2', algorithm = 'hnsw', opts = {m = 8}}
+        t.assert_equals(box.space._index:get{s.id, idx.id}.type, 'vector')
+        local opts = {iterator = 'neighbor', limit = 1}
+        t.assert_equals(idx:select({{1, 0}}, opts), {row})
+        idx:alter{type = 'tree', parts = {{1, 'unsigned'}}}
+        t.assert_equals(idx:select{1}, {row})
     end)
 end
 
@@ -147,13 +160,13 @@ g.test_catalog_recovery = function(cg)
         local embedding = require('experimental.embedding')
         local s = box.space.vector_ddl
         s:create_index('vec', {type = 'experimental.vector', dimension = 2,
-                               distance = 'ip', algorithm = 'hnsw',
-                               opts = {m = 12, ef_construction = 48,
-                                       ef_search = 24},
+                               distance = 'l2', algorithm = 'hnsw',
+                               opts = {m = 12, ef_construction = 48},
                                unique = false, parts = {{2, 'embedding'}}})
         s:insert{1, embedding.new({1, 0})}
         s:insert{2, embedding.new({10, 0})}
         box.snapshot()
+        s.index.vec:alter{distance = 'ip', opts = {ef_search = 24}}
     end)
     cg.server:restart()
     cg.server:exec(function()
