@@ -86,6 +86,29 @@ g.after_each(function(cg)
     end)
 end)
 
+g.test_later_secondary_failure = function(cg)
+    cg.server:exec(function()
+        local e = require('experimental.embedding').new
+        local s = box.space.vector_atomic
+        s:insert{1, e({1, 0}), 'a'}
+        s:insert{2, e({0, 1}), 'b'}
+        local before = s.index.vec:stat()
+        t.assert_error_covers({code = box.error.TUPLE_FOUND},
+                              s.replace, s, {1, e({0.5, 0.5}), 'b'})
+        local after = s.index.vec:stat()
+        -- The rejected insertion leaves a reusable slot in the graph.
+        t.assert_equals(after.slots.nodes, before.slots.nodes + 1)
+        t.assert_equals(after.slots.embeddings, before.slots.embeddings)
+        t.assert_equals(after.slots.reusable, before.slots.reusable + 1)
+        t.assert_equals(s:get{1}:totable(), {1, e({1, 0}), 'a'})
+        local found = s.index.vec:select({{1, 0}},
+                                         {iterator = 'neighbor', limit = 3})
+        t.assert_equals(found, {s:get{1}, s:get{2}})
+        s:replace{1, e({0.9, 0.1}), 'c'}
+        t.assert_equals(s:get{1}:totable(), {1, e({0.9, 0.1}), 'c'})
+    end)
+end
+
 g.test_transaction_and_savepoint_rollback = function(cg)
     cg.server:exec(function()
         local e = require('experimental.embedding').new

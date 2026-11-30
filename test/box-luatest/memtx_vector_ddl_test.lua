@@ -49,6 +49,7 @@ g.test_distance_and_catalog_options = function(cg)
                         2)
         options.distance = 'cosine'
         local cosine = s:create_index('cosine', options)
+        t.assert_equals(cosine:stat().config.distance, 'cosine')
         t.assert_equals(cosine:select({{1, 0}}, {
             iterator = 'neighbor', limit = 1,
         })[1][1], 1)
@@ -173,6 +174,7 @@ g.test_catalog_recovery = function(cg)
         local s = box.space.vector_ddl
         local opts = box.space._index:get{s.id, 1}[5]
         t.assert_equals(opts.distance, 'ip')
+        t.assert_equals(s.index.vec:stat().config.distance, opts.distance)
         t.assert_equals(opts.opts.m, 12)
         t.assert_equals(opts.opts.ef_construction, 48)
         t.assert_equals(opts.opts.ef_search, 24)
@@ -292,10 +294,13 @@ g.test_alter_hnsw_options = function(cg)
         local idx = s:create_index('vec', {
             type = 'experimental.vector', opts = {M = 8, ef_construction = 32},
         })
+        local generation = idx:stat().hnsw.generation
         idx:rename('other')
         t.assert_is(idx, s.index.other)
         idx:alter{opts = {ef_search = 24}}
         idx:alter{opts = {}}
+        t.assert_equals(idx:stat().config.ef_search, 24)
+        t.assert_equals(idx:stat().hnsw.generation, generation)
         local catalog = box.space._index
         local key = {s.id, idx.id}
         t.assert_equals(catalog:get(key).opts.opts,
@@ -307,7 +312,30 @@ g.test_alter_hnsw_options = function(cg)
         t.assert_error_covers({name = 'MODIFY_INDEX'}, idx.alter, idx,
                               {opts = {m = 33}})
         idx:alter{opts = {m = 12}}
+        local stat = idx:stat().hnsw
+        t.assert_equals(stat.m, 12)
+        t.assert_not_equals(stat.generation, generation)
         catalog:update(key, {{'=', '[5].opts.ef_construction', 48}})
+        t.assert_equals(idx:stat().hnsw.ef_construction, 48)
+        t.assert_not_equals(idx:stat().hnsw.generation, stat.generation)
+    end)
+end
+
+g.test_failed_alter_preserves_graph = function(cg)
+    cg.server:exec(function()
+        local s = box.space.vector_ddl
+        local idx = s:create_index('vec', {type = 'experimental.vector',
+                                           distance = 'l2'})
+        local row = s:insert{1, require('experimental.embedding').new({0, 0})}
+        local def = box.space._index:get{s.id, idx.id}
+        local generation = idx:stat().hnsw.generation
+        for _, opts in ipairs({{dimension = 3}, {distance = 'cosine'}}) do
+            t.assert_error_covers({type = 'IllegalParams'},
+                                  idx.alter, idx, opts)
+            t.assert_equals(box.space._index:get{s.id, idx.id}, def)
+            t.assert_equals(idx:stat().hnsw.generation, generation)
+            t.assert_equals(idx:search({0, 0}, {limit = 1}), {row})
+        end
     end)
 end
 

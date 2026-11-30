@@ -1942,6 +1942,8 @@ local errinj_blacklist = {
 
     -- This test does not create VECTOR indexes.
     ERRINJ_VECTOR_ALLOC = true,
+    ERRINJ_VECTOR_REBUILD_DELAY = true,
+    ERRINJ_VECTOR_REBUILD_GC_DELAY = true,
     ERRINJ_VECTOR_WORK_LIMIT = true,
 
     -- These injections were added after the initial audit and are not

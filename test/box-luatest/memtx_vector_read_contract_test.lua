@@ -48,6 +48,41 @@ g.after_each(function(cg)
     end)
 end)
 
+g.test_pairs_rejected_and_primary_scan_available = function(cg)
+    cg.server:exec(function()
+        local embedding = require('experimental.embedding')
+        local s = box.space.vector_read_contract
+        local idx = s.index.vec
+        local requests = idx:stat().search.requests
+        local row = s:get{1}
+        local pos = idx:tuple_pos(row)
+        t.assert_type(pos, 'string')
+        for _, after in ipairs({row, pos}) do
+            t.assert_error_covers({
+                code = box.error.UNSUPPORTED,
+                message = 'VECTOR index does not support pagination',
+            }, idx.select, idx, {{1, 0}},
+               {iterator = 'NEIGHBOR', limit = 1, after = after})
+        end
+        local unsupported = {code = box.error.UNSUPPORTED_INDEX_FEATURE}
+        t.assert_error_covers(unsupported, idx.pairs, idx)
+        t.assert_error_covers(unsupported, idx.pairs, idx, {},
+                              {iterator = 'ALL'})
+        t.assert_error_covers({code = box.error.UNSUPPORTED},
+                              idx.pairs, idx, {{1, 0}},
+                              {iterator = 'NEIGHBOR'})
+        local expected = {{1, embedding.new({1, 0})},
+                          {2, embedding.new({0, 1})}}
+        t.assert_equals(s:pairs():totable(), expected)
+        t.assert_equals(s.index.pk:pairs():totable(), expected)
+        t.assert_equals(idx:stat().search.requests, requests)
+        t.assert_equals(idx:select({{1, 0}},
+            {iterator = 'NEIGHBOR', limit = 1}), {{1, embedding.new({1, 0})}})
+        t.assert_equals(idx:search({0, 1}, {limit = 1}),
+                        {{2, embedding.new({0, 1})}})
+    end)
+end
+
 g.test_count_and_len_are_unsupported = function(cg)
     cg.server:exec(function()
         local s = box.space.vector_read_contract

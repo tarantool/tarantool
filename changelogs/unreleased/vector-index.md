@@ -10,3 +10,7 @@
 * Lua `index:select()` and IPROTO `SELECT` support the `NEIGHBOR` iterator
   with an explicit limit from 0 to 1024. The local Lua method `index:search()`
   supports filters and can return the distance to each match.
+* Graph storage and rebuilds count toward the memtx memory quota. The index
+  can reuse graph slots after the corresponding tuple versions are collected.
+  Use `index:compact()` to request a background graph rebuild.
+  `index:stat()` reports memory and slot usage, search work, and rebuilds.

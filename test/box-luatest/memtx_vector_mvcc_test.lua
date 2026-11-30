@@ -447,6 +447,207 @@ g.test_neighbor_conflicts_at_prepare = function(cg)
     end)
 end
 
+g.test_search_returns_only_visible_version = function(cg)
+    cg.server:exec(function()
+        local e = require('experimental.embedding').new
+        local s = box.space.vector_mvcc
+        s:insert{1, e({1, 0})}
+        box.begin()
+        s:replace{1, e({0, 1})}
+        t.assert_equals(s.index.vec:stat().slots.embeddings, 2)
+        t.assert_equals(s.index.vec:search({1, 0}, {limit = 2}),
+                        {{1, e({0, 1})}})
+        box.rollback()
+    end)
+end
+
+g.test_rebuild_preserves_reader_version = function(cg)
+    cg.server:exec(function()
+        local helper = require('test.box-luatest.memtx_vector_helper')
+        local e = require('experimental.embedding').new
+        local fiber = require('fiber')
+        local s = box.space.vector_mvcc
+        s:insert{1, e({1, 0})}
+        box.begin()
+        t.assert_equals(s.index.vec:select({{1, 0}}, {
+            iterator = 'neighbor', limit = 1,
+        })[1][2], e({1, 0}))
+        local writer = fiber.new(function()
+            s:replace{1, e({0, 1})}
+            helper.compact_and_wait(s.index.vec)
+        end)
+        writer:set_joinable(true)
+        t.assert(writer:join())
+        t.assert_equals(s.index.vec:select({{1, 0}}, {
+            iterator = 'neighbor', limit = 1,
+        })[1][2], e({1, 0}))
+        box.rollback()
+        box.internal.memtx_tx_gc(100)
+        t.assert_equals(s.index.vec:select({{0, 1}}, {
+            iterator = 'neighbor', limit = 1,
+        })[1][2], e({0, 1}))
+    end)
+end
+
+g.test_rebuild_releases_retired_capacity = function(cg)
+    cg.server:exec(function()
+        local helper = require('test.box-luatest.memtx_vector_helper')
+        local e = require('experimental.embedding').new
+        local s = box.space.vector_mvcc
+        for i = 1, 64 do
+            s:replace{1, e({i, 0})}
+            box.internal.memtx_tx_gc(100)
+        end
+        local before = s.index.vec:stat()
+        local result = s.index.vec:select({{64, 0}}, {
+            iterator = 'neighbor', limit = 1,
+        })
+        t.assert_equals(result[1][1], 1)
+        helper.compact_and_wait(s.index.vec)
+        local after = s.index.vec:stat()
+        t.assert_equals(after.versions.live, 1)
+        t.assert(after.slots.capacity <= before.slots.capacity)
+        t.assert_lt(after.memory.total, before.memory.total)
+        t.assert_equals(s.index.vec:select({{64, 0}}, {
+            iterator = 'neighbor', limit = 1,
+        })[1][1], 1)
+    end)
+end
+
+g.test_deleted_version_gc_and_reinsert = function(cg)
+    cg.server:exec(function()
+        local helper = require('test.box-luatest.memtx_vector_helper')
+        local e = require('experimental.embedding').new
+        local s = box.space.vector_mvcc
+        s:insert{1, e({1, 0})}
+        s:delete{1}
+        box.internal.memtx_tx_gc(100)
+        local stat = s.index.vec:stat()
+        t.assert_equals(stat.slots.reusable, 1)
+        t.assert_equals(s.index.vec:select({{1, 0}},
+                                           {iterator = 'neighbor',
+                                            limit = 1}), {})
+        s:insert{1, e({0, 1})}
+        t.assert_equals(s.index.vec:stat().slots.reusable, 0)
+        t.assert_equals(s.index.vec:select({{0, 1}},
+                                           {iterator = 'neighbor',
+                                            limit = 1})[1][2],
+                        e({0, 1}))
+        helper.compact_and_wait(s.index.vec)
+        t.assert_equals(s.index.vec:stat().slots.reusable, 0)
+        t.assert_equals(s.index.vec:stat().versions.live, 1)
+    end)
+end
+
+g.test_gc_during_cooperative_rebuild = function(cg)
+    t.tarantool.skip_if_not_debug()
+    cg.server:exec(function()
+        local helper = require('test.box-luatest.memtx_vector_helper')
+        local e = require('experimental.embedding').new
+        local fiber = require('fiber')
+        local s = box.space.vector_mvcc
+        local idx = s.index.vec
+        s:insert{1, e({1, 0})}
+        local ready, release = fiber.channel(1), fiber.channel(1)
+        local reader = fiber.new(function()
+            box.begin()
+            idx:search({1, 0}, {limit = 1})
+            ready:put(true)
+            release:get()
+            box.rollback()
+        end)
+        reader:set_joinable(true)
+        t.assert(ready:get())
+        s:replace{1, e({0, 1})}
+        t.assert_gt(idx:stat().versions.retained, 0)
+        box.error.injection.set('ERRINJ_VECTOR_REBUILD_DELAY', true)
+        local rebuilds = helper.start_delayed_compaction(idx)
+        release:put(true)
+        t.assert(reader:join())
+        box.internal.memtx_tx_gc(1000)
+        t.assert_equals(idx:stat().versions.retained, 0)
+        box.error.injection.set('ERRINJ_VECTOR_REBUILD_DELAY', false)
+        helper.wait_for_compaction(idx, rebuilds)
+        t.assert_equals(idx:stat().memory.transient, 0)
+        t.assert_equals(idx:search({0, 1}, {limit = 1})[1][2], e({0, 1}))
+        helper.compact_and_wait(idx)
+        t.assert_equals(idx:stat().slots.reusable, 0)
+    end)
+end
+
+g.test_shared_embedding_keeps_payload_visibility = function(cg)
+    cg.server:exec(function()
+        local helper = require('test.box-luatest.memtx_vector_helper')
+        local e = require('experimental.embedding').new
+        local fiber = require('fiber')
+        local s = box.space.vector_mvcc
+        local idx = s.index.vec
+        s:format({{name = 'id', type = 'unsigned'},
+                  {name = 'vec', type = 'embedding'},
+                  {name = 'payload', type = 'unsigned'}})
+        s:insert{1, e({1, 0}), 10}
+        local ready, release = fiber.channel(1), fiber.channel(1)
+        local reader = fiber.new(function()
+            box.begin()
+            t.assert_equals(idx:search({1, 0}, {limit = 1})[1][3], 10)
+            ready:put(true)
+            release:get()
+            local opts = {iterator = 'neighbor', limit = 1}
+            t.assert_equals(idx:select({{1, 0}}, opts)[1][3], 10)
+            t.assert_equals(idx:search({1, 0}, {
+                limit = 1, filter = {field = 'payload', values = {10}},
+            })[1][3], 10)
+            t.assert_equals(idx:search({1, 0}, {
+                limit = 1, filter = {field = 'payload', values = {20}},
+            }), {})
+            box.rollback()
+        end)
+        reader:set_joinable(true)
+        t.assert(ready:get())
+        for i = 1, 100 do s:update(1, {{'=', 3, i + 10}}) end
+        t.assert_equals(idx:stat().slots.embeddings, 1)
+        t.assert_equals(idx:stat().memory.vectors, 8)
+        t.assert_equals(idx:stat().memory.borrowed_vectors, 0)
+        t.assert_equals(idx:search({1, 0}, {limit = 1})[1][3], 110)
+        helper.compact_and_wait(idx)
+        release:put(true)
+        t.assert(reader:join())
+        box.internal.memtx_tx_gc(1000)
+        t.assert_equals(idx:stat().versions.retained, 0)
+        t.assert_equals(idx:stat().slots.reusable, 0)
+    end)
+end
+
+g.test_uncommitted_versions_survive_generation_switch = function(cg)
+    cg.server:exec(function()
+        local helper = require('test.box-luatest.memtx_vector_helper')
+        local e = require('experimental.embedding').new
+        local fiber = require('fiber')
+        local s = box.space.vector_mvcc
+        local idx = s.index.vec
+        s:insert{1, e({1, 0}), 'before'}
+        local ready, release = fiber.channel(1), fiber.channel(1)
+        local writer = fiber.new(function()
+            box.begin()
+            s:update(1, {{'=', 3, 'uncommitted'}})
+            ready:put(true)
+            release:get()
+            t.assert_equals(idx:search({1, 0}, {limit = 1})[1][3],
+                            'uncommitted')
+            box.rollback()
+        end)
+        writer:set_joinable(true)
+        t.assert(ready:get())
+        helper.compact_and_wait(idx)
+        t.assert_equals(idx:search({1, 0}, {limit = 1})[1][3], 'before')
+        release:put(true)
+        t.assert(writer:join())
+        box.internal.memtx_tx_gc(1000)
+        t.assert_equals(idx:search({1, 0}, {limit = 1})[1][3], 'before')
+        t.assert_equals(idx:stat().slots.embeddings, 1)
+    end)
+end
+
 g.test_repeated_coordinates_with_reader_rollback = function(cg)
     cg.server:exec(function()
         local proxy = require('test.box.lua.txn_proxy')
@@ -471,10 +672,14 @@ g.test_repeated_coordinates_with_reader_rollback = function(cg)
         t.assert_equals(reader(read), {1, 'first A'})
         s:replace{1, a, 'updated first A'}
         check(idx, a, 'updated first A')
+        t.assert_equals(idx:stat().slots.nodes, 1)
         s:replace{1, b, 'B'}
         check(idx, b, 'B')
+        t.assert_equals(idx:stat().slots.nodes, 2)
         s:replace{1, a, 'second A'}
         check(idx, a, 'second A')
+        t.assert_equals(idx:stat().slots.nodes, 3)
+        t.assert_equals(idx:stat().slots.embeddings, 3)
         box.begin()
         s:replace{1, b, 'uncommitted B'}
         check(idx, b, 'uncommitted B')
@@ -490,8 +695,10 @@ g.test_repeated_coordinates_with_reader_rollback = function(cg)
         t.assert_equals(reader:commit(), '')
         reader:close()
         box.internal.memtx_tx_gc(1000)
+        t.assert_equals(idx:stat().slots.embeddings, 2)
         s:delete{1}
         s:delete{2}
         box.internal.memtx_tx_gc(1000)
+        t.assert_equals(idx:stat().slots.embeddings, 0)
     end)
 end

@@ -196,6 +196,7 @@ end
 
 g.test_hash_primary = function(cg)
     cg.server:exec(function()
+        local helper = require('test.box-luatest.memtx_vector_helper')
         local s = box.space.test
         s:truncate()
         s.index.pk:drop()
@@ -207,6 +208,7 @@ g.test_hash_primary = function(cg)
         s:truncate()
         _G.build()
         s:insert(row)
+        helper.compact_and_wait(s.index.vec)
         _G.check_graph()
     end)
 end
@@ -243,10 +245,12 @@ g.test_alter_with_concurrent_dml = function(cg)
         if mvcc then
             t.assert_not(ok)
             t.assert_equals(err.code, box.error.TRANSACTION_CONFLICT)
+            t.assert_equals(idx:stat().config.distance, 'l2')
             idx:alter{distance = 'ip'}
         else
             t.assert(ok, err)
         end
+        t.assert_equals(idx:stat().config.distance, 'ip')
         _G.check_graph()
     end, {cg.params.mvcc})
 end
@@ -276,6 +280,9 @@ g.test_concurrent_dml = function(cg)
             _G.build()
         else
             t.assert(ok, err)
+            local stat = s.index.vec:stat()
+            t.assert_equals(stat.versions.retained, 0)
+            t.assert_equals(stat.slots.embeddings, s:count())
         end
         _G.check_graph()
         t.assert_equals(s.index.vec:select({{200, 0}}, {
@@ -372,6 +379,9 @@ g.test_writer_pending_at_publication = function(cg)
                     t.assert_equals(s.index.vec:select({row[2]}, {
                         iterator = 'neighbor', limit = 1,
                     }), {row})
+                    local stat = s.index.vec:stat()
+                    t.assert_equals(stat.versions.retained, 0)
+                    t.assert_equals(stat.slots.embeddings, s:count())
                     _G.check_graph()
                     s.index.vec:drop()
                 end
