@@ -43,6 +43,16 @@ embedding_f32le_store(void *data, uint32_t index, float value)
 }
 
 int
+embedding_f32le_store_double(void *data, uint32_t index, double value)
+{
+	float coordinate;
+	if (embedding_f32_from_double(value, &coordinate) != 0)
+		return -1;
+	embedding_f32le_store(data, index, coordinate);
+	return 0;
+}
+
+int
 mp_validate_embedding(const char *data, uint32_t len)
 {
 	if (data == NULL || len == 0 || len % 4 != 0 ||
