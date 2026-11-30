@@ -1,3 +1,4 @@
+local fio = require('fio')
 local json = require('json')
 local it = require('test.interactive_tarantool')
 local t = require('luatest')
@@ -368,25 +369,35 @@ g.test_sync_privileges = function()
 end
 
 g.test_set_password = function()
-
-    local auth_types = {
-        'chap-sha1',
-        -- TODO: The pap-sha256 authentication method requires
-        -- an encrypted connection, so it is left untested for
-        -- now.
-        --
-        -- 'pap-sha256',
+    local cert_dir = fio.pathjoin(fio.abspath(os.getenv('SOURCEDIR') or '.'),
+                                  'test/ssl_cert')
+    -- The pap-sha256 authentication method requires an encrypted
+    -- connection, so the server listens on an SSL socket for it.
+    local listen_params = {
+        ['chap-sha1'] = '{}',
+        ['pap-sha256'] = ("{transport = 'ssl', ssl_cert_file = %q, " ..
+                          "ssl_key_file = %q}")
+                         :format(fio.pathjoin(cert_dir, 'server.crt'),
+                                 fio.pathjoin(cert_dir, 'server.key')),
+    }
+    local connect_params = {
+        ['chap-sha1'] = '{}',
+        ['pap-sha256'] = "{transport = 'ssl'}",
     }
 
-    for _, auth_type in ipairs(auth_types) do
+    for _, auth_type in ipairs({'chap-sha1', 'pap-sha256'}) do
         local child = it.new()
 
         local dir = treegen.prepare_directory({}, {})
         local socket = "unix/:./test_socket.iproto"
 
-        child:roundtrip(("box.cfg{work_dir = %q, listen = %q, auth_type = %q}")
-                        :format(dir, socket, auth_type))
+        child:roundtrip(("box.cfg{work_dir = %q, " ..
+                         "listen = {uri = %q, params = %s}, auth_type = %q}")
+                        :format(dir, socket, listen_params[auth_type],
+                                auth_type))
         child:roundtrip("nb = require('net.box')")
+        child:roundtrip(("uri = {uri = %q, params = %s}")
+                        :format(socket, connect_params[auth_type]))
 
         local name = "myuser"
         child:roundtrip(("myuser = %q"):format(name))
@@ -397,24 +408,31 @@ g.test_set_password = function()
 
         child:roundtrip("set_password(myuser, 'password1')")
 
-        child:roundtrip(("nb.connect(%q, {user = myuser, " ..
-                         "password = 'password1'}).state"):format(socket),
+        child:roundtrip("nb.connect(uri, {user = myuser, " ..
+                        "password = 'password1'}).state",
                         "active")
 
         child:roundtrip("set_password(myuser, 'password2')")
 
-        child:roundtrip(("nb.connect(%q, {user = myuser, " ..
-                         "password = 'password1'}).state"):format(socket),
+        child:roundtrip("nb.connect(uri, {user = myuser, " ..
+                        "password = 'password1'}).state",
                         "error")
 
-        child:roundtrip(("nb.connect(%q, {user = myuser, " ..
-                         "password = 'password2'}).state"):format(socket),
+        child:roundtrip("nb.connect(uri, {user = myuser, " ..
+                        "password = 'password2'}).state",
                         "active")
+
+        -- Setting the same password keeps the stored auth data.
+        child:roundtrip("auth = function() return require('json').encode(" ..
+                        "box.space._user.index.name:get({myuser})[5]) end")
+        child:roundtrip("auth_before = auth()")
+        child:roundtrip("set_password(myuser, 'password2')")
+        child:roundtrip("auth() == auth_before", true)
 
         child:roundtrip("set_password(myuser, nil)")
 
-        child:roundtrip(("nb.connect(%q, {user = myuser, " ..
-                         "password = 'password2'}).state"):format(socket),
+        child:roundtrip("nb.connect(uri, {user = myuser, " ..
+                        "password = 'password2'}).state",
                         "error")
         child:close()
     end
