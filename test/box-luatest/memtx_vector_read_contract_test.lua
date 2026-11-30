@@ -57,7 +57,35 @@ g.test_count_and_len_are_unsupported = function(cg)
         t.assert_error_covers(unsupported, idx.count, idx, {},
                               {iterator = 'ALL'})
         t.assert_error_covers(unsupported, idx.len, idx)
+        t.assert_error_covers({code = box.error.UNSUPPORTED},
+                              idx.count, idx, {{1, 0}}, {iterator = 'NEIGHBOR'})
         t.assert_equals(s:count(), 2)
+    end)
+end
+
+g.test_c_iterator_and_count_contract = function(cg)
+    cg.server:exec(function()
+        local ffi = require('ffi')
+        local msgpack = require('msgpack')
+        local s = box.space.vector_read_contract
+        local idx = s.index.vec
+        for _, request in ipairs({
+            {box.index.ALL, {}}, {box.index.NEIGHBOR, {{1, 0}}},
+        }) do
+            local key = msgpack.encode(request[2])
+            local begin = ffi.cast('const char *', key)
+            local it = ffi.C.box_index_iterator_with_offset(
+                s.id, idx.id, request[1], begin, begin + #key, nil, nil, 0)
+            t.assert(it == nil)
+            local code = request[1] == box.index.ALL and
+                         box.error.UNSUPPORTED_INDEX_FEATURE or
+                         box.error.UNSUPPORTED
+            t.assert_equals(box.error.last().code, code)
+            local count = ffi.C.box_index_count(s.id, idx.id, request[1],
+                                                begin, begin + #key)
+            t.assert_equals(tonumber(count), -1)
+            t.assert_equals(box.error.last().code, code)
+        end
     end)
 end
 
@@ -66,6 +94,6 @@ g.test_select_all_with_offset = function(cg)
         local idx = box.space.vector_read_contract.index.vec
         t.assert_error_covers({name = 'UNSUPPORTED_INDEX_FEATURE'},
                               idx.select, idx, {}, {iterator = 'ALL',
-                                                    offset = 1})
+                                                    offset = 1, limit = 1})
     end)
 end

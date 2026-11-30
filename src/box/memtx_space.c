@@ -1787,6 +1787,7 @@ memtx_space_new(struct memtx_engine *memtx,
 	tuple_format_unref(format);
 
 	memset(&memtx_space->tuple_stat, 0, sizeof(memtx_space->tuple_stat));
+	rlist_create(&memtx_space->readers);
 	memtx_space->rowid = 0;
 	memtx_space->replace = memtx_space_replace_no_keys;
 	return (struct space *)memtx_space;

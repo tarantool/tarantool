@@ -92,6 +92,7 @@ g.test_transaction_and_savepoint_rollback = function(cg)
         local s = box.space.vector_atomic
         local expected = {1, e({1, 0}), 'a'}
         s:insert(expected)
+        s:insert{2, e({1, 1}), 'c'}
         for _, use_savepoint in ipairs({false, true}) do
             box.begin()
             local savepoint = use_savepoint and box.savepoint()
@@ -103,6 +104,9 @@ g.test_transaction_and_savepoint_rollback = function(cg)
                 box.rollback()
             end
             t.assert_equals(s:get{1}:totable(), expected)
+            local found = s.index.vec:select({{1, 0}},
+                                             {iterator = 'neighbor', limit = 1})
+            t.assert_equals(found, {expected})
         end
     end)
 end
@@ -121,8 +125,41 @@ g.test_invalid_replace_and_followup = function(cg)
             message = 'Cosine distance requires a finite, nonzero vector',
         }, s.replace, s, {1, e({0, 0}), 'b'})
         t.assert_equals(s:get{1}:totable(), {1, e({1, 0}), 'a'})
+        t.assert_equals(s.index.vec:select({{1, 0}},
+                                           {iterator = 'neighbor',
+                                            limit = 1})[1][1], 1)
         s:replace{1, e({0, 1}), 'b'}
         t.assert_equals(s:get{1}:totable(), {1, e({0, 1}), 'b'})
+    end)
+end
+
+g.test_primary_key_and_nonvector_update = function(cg)
+    cg.server:exec(function()
+        local e = require('experimental.embedding').new
+        local s = box.space.vector_atomic
+        s:insert{1, e({1, 0}), 'a'}
+        s:update({1}, {{'=', 3, 'b'}})
+        t.assert_equals(s.index.vec:select({{1, 0}},
+                                           {iterator = 'neighbor',
+                                            limit = 1})[1]:totable(),
+                        {1, e({1, 0}), 'b'})
+        t.assert_equals(pcall(function()
+            s:update({1}, {{'=', 1, 2}})
+        end), false)
+        t.assert_equals(s:get{1}:totable(), {1, e({1, 0}), 'b'})
+        box.begin()
+        s:delete{1}
+        s:insert{2, e({1, 0}), 'b'}
+        box.commit()
+        t.assert_equals(s:get{1}, nil)
+        t.assert_equals(s.index.vec:select({{1, 0}},
+                                           {iterator = 'neighbor',
+                                            limit = 1})[1]:totable(),
+                        {2, e({1, 0}), 'b'})
+        s:replace{2, e({0, 1}), 'c'}
+        t.assert_equals(s.index.vec:select({{0, 1}},
+                                           {iterator = 'neighbor',
+                                            limit = 1})[1][1], 2)
     end)
 end
 
@@ -138,8 +175,43 @@ g.test_wal_failure_restores_vector = function(cg)
         t.assert_not(ok)
         t.assert_equals(err.code, box.error.WAL_IO)
         t.assert_equals(s:get{1}:totable(), {1, e({1, 0}), 'a'})
+        t.assert_equals(s.index.vec:select({{1, 0}},
+                                           {iterator = 'neighbor',
+                                            limit = 1})[1][1], 1)
         s:replace{1, e({0, 1}), 'b'}
         t.assert_equals(s:get{1}:totable(), {1, e({0, 1}), 'b'})
+    end)
+end
+
+g.test_repeated_replacement_and_delete_rollback = function(cg)
+    cg.server:exec(function()
+        local e = require('experimental.embedding').new
+        local s = box.space.vector_atomic
+        s:insert{1, e({1, 0}), 'a'}
+        for i = 1, 48 do
+            local vector = {1 / (i + 1), 1}
+            s:replace{1, e(vector), 'a'}
+            local found = s.index.vec:select({vector},
+                                             {iterator = 'neighbor', limit = 1})
+            t.assert_equals({#found, found[1][1]}, {1, 1})
+        end
+        box.begin()
+        s:delete{1}
+        box.rollback()
+        t.assert_equals(s:get{1}[1], 1)
+        t.assert_equals(s.index.vec:select({{0, 1}},
+                                           {iterator = 'neighbor',
+                                            limit = 1})[1][1],
+                        1)
+        s:delete{1}
+        t.assert_equals(#s.index.vec:select({{0, 1}},
+                                            {iterator = 'neighbor',
+                                            limit = 1}), 0)
+        s:insert{1, e({1, 0}), 'a'}
+        t.assert_equals(s.index.vec:select({{1, 0}},
+                                           {iterator = 'neighbor',
+                                            limit = 1})[1][1],
+                        1)
     end)
 end
 
@@ -164,6 +236,9 @@ g.test_vector_allocation_failures = function(cg)
             errinj.set('ERRINJ_VECTOR_ALLOC', -1)
             t.assert_equals(remaining, fail_at)
             t.assert_equals(s:get{1}:totable(), {1, e({1, 0}), 'a'})
+            local found = s.index.vec:select({{1, 0}},
+                                             {iterator = 'neighbor', limit = 1})
+            t.assert_equals(found[1][1], 1)
             if ok then
                 t.assert_gt(countdown, 0)
                 succeeded = true
