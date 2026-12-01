@@ -584,22 +584,23 @@ txn_clear_flags(struct txn *txn, unsigned int flags)
 }
 
 /**
- * Returns the code of the error that caused abort of the given transaction.
+ * Set the error that caused the given transaction to abort.
  */
-static inline enum box_error_code
-txn_flags_to_error_code(struct txn *txn)
+static inline void
+txn_set_abort_error(struct txn *txn)
 {
+	enum box_error_code code = ER_UNKNOWN;
 	if (txn_has_flag(txn, TXN_IS_ABORTED_RO_NODE))
-		return ER_READONLY;
-	if (txn_has_flag(txn, TXN_IS_CONFLICTED))
-		return ER_TRANSACTION_CONFLICT;
+		code = ER_READONLY;
+	else if (txn_has_flag(txn, TXN_IS_CONFLICTED))
+		code = ER_TRANSACTION_CONFLICT;
 	else if (txn_has_flag(txn, TXN_IS_ABORTED_BY_YIELD))
-		return ER_TRANSACTION_YIELD;
+		code = ER_TRANSACTION_YIELD;
 	else if (txn_has_flag(txn, TXN_IS_ABORTED_BY_TIMEOUT))
-		return ER_TRANSACTION_TIMEOUT;
+		code = ER_TRANSACTION_TIMEOUT;
 	else if (txn_has_flag(txn, TXN_IS_ROLLED_BACK))
-		return ER_TXN_ROLLBACK;
-	return ER_UNKNOWN;
+		code = ER_TXN_ROLLBACK;
+	diag_set(ClientError, code);
 }
 
 /**
@@ -611,7 +612,7 @@ txn_check_can_continue(struct txn *txn)
 {
 	enum txn_status status = txn->status;
 	if (status == TXN_ABORTED) {
-		diag_set(ClientError, txn_flags_to_error_code(txn));
+		txn_set_abort_error(txn);
 		return -1;
 	} else if (status == TXN_COMMITTED) {
 		diag_set(ClientError, ER_TXN_COMMIT);
