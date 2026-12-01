@@ -336,3 +336,228 @@ return mod
 
     fio.rmtree(dir)
 end
+
+g.test_class_field_docs_stay_with_their_function = function()
+    local dir = fio.tempdir()
+    local source = fio.pathjoin(dir, 'module.lua')
+    local output = fio.pathjoin(dir, 'module-stub.lua')
+    local fh = assert(io.open(source, 'w'))
+    fh:write([[
+---@class mod
+---@field first fun(): number
+---
+---    Description of first.
+---@field second fun(): number
+---
+---    Description of second.
+
+---@type mod
+local mod = {}
+
+return mod
+]])
+    fh:close()
+
+    local ph = assert(popen.new({
+        arg[-1], TOOL,
+        '--out', output,
+        '--return', 'mod',
+        source,
+    }, {
+        stdout = popen.opts.PIPE,
+        stderr = popen.opts.DEVNULL,
+    }))
+    local out = read_all(ph)
+    local st = ph:wait()
+    ph:close()
+    t.assert_equals(st.exit_code, 0, out)
+
+    local stub = assert(io.open(output, 'r'))
+    local text = stub:read('*a')
+    stub:close()
+    t.assert_str_contains(text,
+        '---    Description of first.\n' ..
+        '---@return number\nfunction mod.first() end')
+    t.assert_str_contains(text,
+        '---    Description of second.\n' ..
+        '---@return number\nfunction mod.second() end')
+
+    fio.rmtree(dir)
+end
+
+g.test_class_block_is_separated_from_first_function = function()
+    local dir = fio.tempdir()
+    local source = fio.pathjoin(dir, 'module.lua')
+    local output = fio.pathjoin(dir, 'module-stub.lua')
+    local fh = assert(io.open(source, 'w'))
+    fh:write([[
+---@class mod
+---@field first fun(): number Get the first value.
+---
+---    Description of first.
+---@field second fun(): number Get the second value.
+---
+---    Description of second.
+
+---@type mod
+local mod = {}
+
+return mod
+]])
+    fh:close()
+
+    local ph = assert(popen.new({
+        arg[-1], TOOL,
+        '--out', output,
+        '--return', 'mod',
+        source,
+    }, {
+        stdout = popen.opts.PIPE,
+        stderr = popen.opts.DEVNULL,
+    }))
+    local out = read_all(ph)
+    local st = ph:wait()
+    ph:close()
+    t.assert_equals(st.exit_code, 0, out)
+
+    local stub = assert(io.open(output, 'r'))
+    local text = stub:read('*a')
+    stub:close()
+    -- The copied class block ends with the last field documentation, and
+    -- the first generated function must be separated from it by a blank
+    -- line, otherwise its description is glued to the class block.
+    t.assert_str_contains(text,
+        '---    Description of second.\n\n' ..
+        '---Get the first value.')
+
+    fio.rmtree(dir)
+end
+
+g.test_class_field_nested_and_multiline_signatures = function()
+    local dir = fio.tempdir()
+    local source = fio.pathjoin(dir, 'module.lua')
+    local output = fio.pathjoin(dir, 'module-stub.lua')
+    local fh = assert(io.open(source, 'w'))
+    fh:write([[
+---@class mod
+---@field call fun(cb: fun(): number): number
+---@field bench fun<T>(
+---    func: fun(...: any): T,
+---    ...: any
+---): { number, T } Measure CPU time.
+
+---@type mod
+local mod = {}
+
+return mod
+]])
+    fh:close()
+
+    local ph = assert(popen.new({
+        arg[-1], TOOL,
+        '--out', output,
+        '--return', 'mod',
+        source,
+    }, {
+        stdout = popen.opts.PIPE,
+        stderr = popen.opts.DEVNULL,
+    }))
+    local out = read_all(ph)
+    local st = ph:wait()
+    ph:close()
+    t.assert_equals(st.exit_code, 0, out)
+
+    local stub = assert(io.open(output, 'r'))
+    local text = stub:read('*a')
+    stub:close()
+    t.assert_str_contains(text,
+        '---@param cb fun(): number\n' ..
+        '---@return number\nfunction mod.call(cb) end')
+    t.assert_str_contains(text,
+        '---Measure CPU time.\n' ..
+        '---@param func fun(...: any): T\n' ..
+        '---@param ... any\n' ..
+        '---@return { number, T }\n' ..
+        'function mod.bench(func, ...) end')
+
+    fio.rmtree(dir)
+end
+
+g.test_class_field_inline_description_is_not_a_return_name = function()
+    local dir = fio.tempdir()
+    local source = fio.pathjoin(dir, 'module.lua')
+    local output = fio.pathjoin(dir, 'module-stub.lua')
+    local fh = assert(io.open(source, 'w'))
+    fh:write([[
+---@class mod
+---@field first fun(): number Description of first.
+---@field second fun(): ffi.cdata* Description of second.
+
+---@type mod
+local mod = {}
+
+return mod
+]])
+    fh:close()
+
+    local ph = assert(popen.new({
+        arg[-1], TOOL,
+        '--out', output,
+        '--return', 'mod',
+        source,
+    }, {
+        stdout = popen.opts.PIPE,
+        stderr = popen.opts.DEVNULL,
+    }))
+    local out = read_all(ph)
+    local st = ph:wait()
+    ph:close()
+    t.assert_equals(st.exit_code, 0, out)
+
+    local stub = assert(io.open(output, 'r'))
+    local text = stub:read('*a')
+    stub:close()
+    t.assert_str_contains(text,
+        '---Description of first.\n' ..
+        '---@return number\nfunction mod.first() end')
+    t.assert_str_contains(text,
+        '---Description of second.\n' ..
+        '---@return ffi.cdata*\nfunction mod.second() end')
+    t.assert(not text:find('---@return number Description', 1, true),
+        ('inline description is treated as a return name:\n%s'):format(text))
+
+    fio.rmtree(dir)
+end
+
+g.test_enum_without_return_name = function()
+    local dir = fio.tempdir()
+    local source = fio.pathjoin(dir, 'module.lua')
+    local output = fio.pathjoin(dir, 'module-stub.lua')
+    local fh = assert(io.open(source, 'w'))
+    fh:write([[
+---@enum Status
+local status = {OK = 0}
+]])
+    fh:close()
+
+    local ph = assert(popen.new({
+        arg[-1], TOOL,
+        '--out', output,
+        source,
+    }, {
+        stdout = popen.opts.PIPE,
+        stderr = popen.opts.DEVNULL,
+    }))
+    local out = read_all(ph)
+    local st = ph:wait()
+    ph:close()
+    t.assert_equals(st.exit_code, 0, out)
+
+    local stub = assert(io.open(output, 'r'))
+    local text = stub:read('*a')
+    stub:close()
+    t.assert_str_contains(text, '---@enum Status')
+    t.assert_str_contains(text, 'local status = {}')
+
+    fio.rmtree(dir)
+end
