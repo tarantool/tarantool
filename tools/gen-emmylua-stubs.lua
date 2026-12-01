@@ -452,6 +452,25 @@ local function generate(out_file, files, return_name)
 
                         table.insert(body, '')
                     end
+                elseif code_only then
+                    -- Keep a cast that retypes a declared value, for
+                    -- example the module value, so the stub preserves
+                    -- the type that makes the value callable.
+                    local cast_name = nil
+                    for k = i, j - 1 do
+                        cast_name = lines[k]:match(
+                            '^%-%-%-@cast%s+([%a_][%w_]*)%s+')
+                        if cast_name ~= nil then
+                            break
+                        end
+                    end
+                    if cast_name ~= nil and
+                            (declared[cast_name] or roots[cast_name]) then
+                        for k = i, j - 1 do
+                            table.insert(body, lines[k])
+                        end
+                        table.insert(body, '')
+                    end
                 elseif not has_dir and return_name ~= nil and
                         statement ~= nil and
                         statement:match('^local%s+' .. return_name ..
