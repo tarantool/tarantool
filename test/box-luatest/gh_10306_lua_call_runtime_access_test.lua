@@ -135,20 +135,71 @@ g.test_grant_builtins_lua_call = function()
     end)
 end
 
+g.test_lua_call_runtime_priv_source = function()
+    local cluster = cluster:new(config)
+    cluster:start()
+    define_access_error_msg_function(cluster['i-001'])
+    cluster['i-001']:exec(function()
+        local netbox = require('net.box')
+        local config = require('config')
+        local uri = config:instance_uri().uri
+        local con = netbox.connect(uri, {user='alice', password='ALICE'})
+
+        rawset(_G, 'foo', function() return true end)
+        rawset(_G, 'bar', function() return true end)
+        rawset(_G, 'baz', function() return true end)
+
+        -- `foo` is granted by config (default), `bar` by database, `baz` by
+        -- both.
+        box.internal.lua_call_runtime_priv_grant('alice', 'foo')
+        box.internal.lua_call_runtime_priv_grant('alice', 'bar', 'database')
+        box.internal.lua_call_runtime_priv_grant('alice', 'baz', 'config')
+        box.internal.lua_call_runtime_priv_grant('alice', 'baz', 'database')
+        t.assert(con:call('foo'))
+        t.assert(con:call('bar'))
+        t.assert(con:call('baz'))
+
+        -- Reset of one source keeps privileges granted by the other one.
+        box.internal.lua_call_runtime_priv_reset('database')
+        t.assert(con:call('foo'))
+        t.assert_error_msg_equals(_G.access_error_msg('alice', 'bar'),
+                                  function() con:call('bar') end)
+        t.assert(con:call('baz'))
+
+        box.internal.lua_call_runtime_priv_grant('alice', 'bar', 'database')
+        box.internal.lua_call_runtime_priv_reset()
+        t.assert_error_msg_equals(_G.access_error_msg('alice', 'foo'),
+                                  function() con:call('foo') end)
+        t.assert(con:call('bar'))
+        t.assert_error_msg_equals(_G.access_error_msg('alice', 'baz'),
+                                  function() con:call('baz') end)
+
+        box.internal.lua_call_runtime_priv_reset('database')
+        t.assert_error_msg_equals(_G.access_error_msg('alice', 'bar'),
+                                  function() con:call('bar') end)
+    end)
+end
+
 g.test_lua_call_runtime_priv_invalid_usage = function()
     local cluster = cluster:new(config)
     cluster:start()
     define_access_error_msg_function(cluster['i-001'])
     cluster['i-001']:exec(function()
+        local grant = box.internal.lua_call_runtime_priv_grant
+        local reset = box.internal.lua_call_runtime_priv_reset
         local msg
-        msg = 'Usage: box.internal.lua_call_runtime_priv_grant(user, func)'
-        t.assert_error_msg_equals(msg, box.internal.lua_call_runtime_priv_grant)
-        t.assert_error_msg_equals(msg, box.internal.lua_call_runtime_priv_grant,
-                                  'alice')
-        t.assert_error_msg_equals(msg, box.internal.lua_call_runtime_priv_grant,
-                                  5, 'foo')
-        msg = 'Usage: box.internal.lua_call_runtime_priv_reset()'
-        t.assert_error_msg_equals(msg, box.internal.lua_call_runtime_priv_reset,
-                                  'alice')
+        msg = 'Usage: box.internal.lua_call_runtime_priv_grant(' ..
+              'user, func[, source])'
+        t.assert_error_msg_equals(msg, grant)
+        t.assert_error_msg_equals(msg, grant, 'alice')
+        t.assert_error_msg_equals(msg, grant, 5, 'foo')
+        t.assert_error_msg_equals(msg, grant, 'alice', 'foo', 'config', 1)
+        msg = 'Usage: box.internal.lua_call_runtime_priv_reset([source])'
+        t.assert_error_msg_equals(msg, reset, 'config', 'database')
+        msg = 'Invalid runtime privilege source'
+        t.assert_error_msg_equals(msg, grant, 'alice', 'foo', 'bad')
+        t.assert_error_msg_equals(msg, grant, 'alice', 'foo', 5)
+        t.assert_error_msg_equals(msg, reset, 'bad')
+        t.assert_error_msg_equals(msg, reset, 5)
     end)
 end

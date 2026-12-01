@@ -62,7 +62,7 @@ app_thread_f(va_list ap)
 	}
 	fiber_pool_shutdown(&fiber_pool);
 	app_thread_lua_free();
-	box_lua_call_runtime_priv_reset();
+	box_lua_call_runtime_priv_free();
 	tuple_free();
 	event_free();
 	cord_buf_free();

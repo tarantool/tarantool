@@ -52,6 +52,16 @@ struct rlist box_on_call = RLIST_HEAD_INITIALIZER(box_on_call);
 
 static const struct port_vtab port_msgpack_vtab;
 
+const char *lua_call_runtime_priv_source_strs[] = {
+	[LUA_CALL_RUNTIME_PRIV_SOURCE_CONFIG] = "config",
+	[LUA_CALL_RUNTIME_PRIV_SOURCE_DATABASE] = "database",
+	[lua_call_runtime_priv_source_MAX] = NULL,
+};
+
+/**
+ * Lua call runtime privileges: (user name, function name) =>
+ * struct lua_call_runtime_priv. Empty function name means universe access.
+ */
 static __thread struct mh_strnstrnptr_t *user_rt_access = NULL;
 
 void
@@ -288,32 +298,46 @@ box_process_eval(struct call_request *request, struct port *port)
 	return rc;
 }
 
-static struct mh_strnstrnptr_key_t*
-mh_strnstrnptr_key_alloc(const char *s1, uint32_t s1_len,
-			 const char *s2, uint32_t s2_len)
+/**
+ * Lua call runtime privilege. It is the value of user_rt_access hash table
+ * nodes and owns the memory of the node strings.
+ */
+struct lua_call_runtime_priv {
+	/**
+	 * Bit mask of sources the privilege is granted by.
+	 * See enum lua_call_runtime_priv_source for available sources.
+	 */
+	uint32_t source_mask;
+	/** User name. */
+	const char *uname;
+	/** Function name. NULL for universe access. */
+	const char *fname;
+};
+
+static struct lua_call_runtime_priv *
+lua_call_runtime_priv_new(const char *uname, uint32_t uname_len,
+			  const char *fname, uint32_t fname_len)
 {
-	struct mh_strnstrnptr_key_t *node;
+	struct lua_call_runtime_priv *priv;
 	struct grp_alloc all = grp_alloc_initializer();
-	grp_alloc_reserve_data(&all, sizeof(*node) + s1_len + s2_len);
+	grp_alloc_reserve_data(&all, sizeof(*priv) + uname_len + fname_len);
 	grp_alloc_use(&all, xmalloc(grp_alloc_size(&all)));
-	void *p = grp_alloc_create_data(&all, sizeof(*node));
-	node = (struct mh_strnstrnptr_key_t *)p;
-	node->s1 = grp_alloc_create_data(&all, s1_len);
-	memcpy((void *)node->s1, s1, s1_len);
-	node->s1_len = s1_len;
-	if (s2_len != 0) {
-		node->s2 = grp_alloc_create_data(&all, s2_len);
-		memcpy((void *)node->s2, s2, s2_len);
+	priv = grp_alloc_create_data(&all, sizeof(*priv));
+	priv->source_mask = 0;
+	priv->uname = grp_alloc_create_data(&all, uname_len);
+	memcpy((void *)priv->uname, uname, uname_len);
+	if (fname_len != 0) {
+		priv->fname = grp_alloc_create_data(&all, fname_len);
+		memcpy((void *)priv->fname, fname, fname_len);
 	} else {
-		node->s2 = NULL;
+		priv->fname = NULL;
 	}
-	node->s2_len = s2_len;
 	assert(grp_alloc_size(&all) == 0);
-	return node;
+	return priv;
 }
 
 void
-box_lua_call_runtime_priv_reset(void)
+box_lua_call_runtime_priv_free(void)
 {
 	if (user_rt_access == NULL)
 		return;
@@ -327,28 +351,50 @@ box_lua_call_runtime_priv_reset(void)
 }
 
 void
+box_lua_call_runtime_priv_reset(enum lua_call_runtime_priv_source source)
+{
+	if (user_rt_access == NULL)
+		return;
+
+	mh_int_t i;
+	mh_foreach(user_rt_access, i) {
+		struct lua_call_runtime_priv *priv =
+			mh_strnstrnptr_node(user_rt_access, i)->val;
+		priv->source_mask &= ~(1U << source);
+		if (priv->source_mask == 0) {
+			mh_strnstrnptr_del(user_rt_access, i, NULL);
+			free(priv);
+		}
+	}
+}
+
+void
 box_lua_call_runtime_priv_grant(const char *uname, uint32_t uname_len,
-				const char *fname, uint32_t fname_len)
+				const char *fname, uint32_t fname_len,
+				enum lua_call_runtime_priv_source source)
 {
 	if (user_rt_access == NULL)
 		user_rt_access = mh_strnstrnptr_new();
 
-	/* If the grant exists, do nothing. */
 	uint32_t hash = mh_strnstrnptr_hash(uname, uname_len, fname, fname_len);
 	struct mh_strnstrnptr_key_t access_key =
 		{ uname, uname_len, fname, fname_len, hash };
 	if (fname_len == 0)
 		access_key.s2 = NULL;
+	struct lua_call_runtime_priv *priv;
 	mh_int_t pos = mh_strnstrnptr_find(user_rt_access, &access_key, NULL);
-	if (pos != mh_end(user_rt_access))
-		return;
-
-	/* Grant access to lua_call function. */
-	struct mh_strnstrnptr_key_t *node =
-		mh_strnstrnptr_key_alloc(uname, uname_len, fname, fname_len);
-	const struct mh_strnstrnptr_node_t access_node =
-		{ node->s1, uname_len, node->s2, fname_len, hash, node };
-	mh_strnstrnptr_put(user_rt_access, &access_node, NULL, NULL);
+	if (pos != mh_end(user_rt_access)) {
+		priv = mh_strnstrnptr_node(user_rt_access, pos)->val;
+	} else {
+		priv = lua_call_runtime_priv_new(uname, uname_len,
+						 fname, fname_len);
+		const struct mh_strnstrnptr_node_t access_node = {
+			priv->uname, uname_len, priv->fname, fname_len, hash,
+			priv,
+		};
+		mh_strnstrnptr_put(user_rt_access, &access_node, NULL, NULL);
+	}
+	priv->source_mask |= 1U << source;
 }
 
 bool

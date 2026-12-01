@@ -1299,28 +1299,56 @@ lbox_runtime_user(struct lua_State *L)
 	return 1;
 }
 
+/**
+ * Gets a Lua call runtime privilege source from the Lua stack at the given
+ * index. If the argument is absent, the source is config. Raises an error
+ * if the argument is invalid.
+ */
+static enum lua_call_runtime_priv_source
+luaT_check_lua_call_runtime_priv_source(struct lua_State *L, int idx)
+{
+	if (lua_isnoneornil(L, idx))
+		return LUA_CALL_RUNTIME_PRIV_SOURCE_CONFIG;
+	enum lua_call_runtime_priv_source source =
+		lua_call_runtime_priv_source_MAX;
+	if (lua_type(L, idx) == LUA_TSTRING)
+		source = STR2ENUM(lua_call_runtime_priv_source,
+				  lua_tostring(L, idx));
+	if (source == lua_call_runtime_priv_source_MAX) {
+		diag_set(IllegalParams, "Invalid runtime privilege source");
+		luaT_error(L);
+	}
+	return source;
+}
+
 static int
 lbox_box_lua_call_runtime_priv_reset(struct lua_State *L)
 {
-	if (lua_gettop(L) != 0) {
+	if (lua_gettop(L) > 1) {
 		diag_set(IllegalParams,
-			 "Usage: box.internal.lua_call_runtime_priv_reset()");
+			 "Usage: box.internal.lua_call_runtime_priv_reset("
+			 "[source])");
 		return luaT_error(L);
 	}
+	enum lua_call_runtime_priv_source source =
+		luaT_check_lua_call_runtime_priv_source(L, 1);
 
-	box_lua_call_runtime_priv_reset();
+	box_lua_call_runtime_priv_reset(source);
 	return 0;
 }
 
 static int
 lbox_box_lua_call_runtime_priv_grant(struct lua_State *L)
 {
-	if (lua_gettop(L) != 2 || lua_type(L, 1) != LUA_TSTRING ||
-	    lua_type(L, 2) != LUA_TSTRING) {
+	if (lua_gettop(L) < 2 || lua_gettop(L) > 3 ||
+	    lua_type(L, 1) != LUA_TSTRING || lua_type(L, 2) != LUA_TSTRING) {
 		diag_set(IllegalParams,
-			 "Usage: box.internal.lua_call_runtime_priv_grant(user, func)");
+			 "Usage: box.internal.lua_call_runtime_priv_grant("
+			 "user, func[, source])");
 		return luaT_error(L);
 	}
+	enum lua_call_runtime_priv_source source =
+		luaT_check_lua_call_runtime_priv_source(L, 3);
 
 	size_t grantee_name_len;
 	const char *grantee_name = luaL_checklstring(L, 1, &grantee_name_len);
@@ -1330,7 +1358,8 @@ lbox_box_lua_call_runtime_priv_grant(struct lua_State *L)
 
 	box_lua_call_runtime_priv_grant(grantee_name,
 					(uint32_t)grantee_name_len,
-					func_name, (uint32_t)func_name_len);
+					func_name, (uint32_t)func_name_len,
+					source);
 	return 0;
 }
 
