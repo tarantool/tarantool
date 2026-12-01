@@ -90,7 +90,8 @@ xrow_update_bar_locate(struct xrow_update_op *op,
 		case JSON_TOKEN_NUM:
 			field->bar.parent = pos;
 			*index = token.num;
-			rc = tuple_field_go_to_index(&pos, token.num);
+			rc = tuple_field_go_to_index(&pos, token.num,
+						     field_key);
 			break;
 		case JSON_TOKEN_STR:
 			field->bar.parent = pos;
@@ -157,7 +158,8 @@ xrow_update_bar_locate_opt(struct xrow_update_op *op,
 		case JSON_TOKEN_NUM:
 			field->bar.parent = pos;
 			*key_len_or_index = token.num;
-			rc = tuple_field_go_to_index(&pos, token.num);
+			rc = tuple_field_go_to_index(&pos, token.num,
+						     /*field_key=*/NULL);
 			break;
 		case JSON_TOKEN_STR:
 			field->bar.parent = pos;

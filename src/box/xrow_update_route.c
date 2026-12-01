@@ -223,7 +223,8 @@ xrow_update_route_branch(struct xrow_update_field *field,
 		const char *next_pos = parent;
 		switch(new_token.type) {
 		case JSON_TOKEN_NUM:
-			rc = tuple_field_go_to_index(&next_pos, new_token.num);
+			rc = tuple_field_go_to_index(&next_pos, new_token.num,
+						     /*field_key=*/NULL);
 			break;
 		case JSON_TOKEN_STR:
 			rc = tuple_field_go_to_key(&next_pos, new_token.str,
