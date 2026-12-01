@@ -914,12 +914,15 @@ tuple_go_to_path(const char **data, const char *path, uint32_t path_len,
  * Propagate @a field to MessagePack(field)[index].
  * @param[in][out] field Field to propagate.
  * @param index 0-based index to propagate to.
+ * @param[out] field_key Pointer to the encoded key if a map entry is found.
+ *             Otherwise undefined. NULL to ignore this output parameter.
  *
  * @retval  0 Success, the index was found.
  * @retval -1 Not found.
  */
 int
-tuple_field_go_to_index(const char **field, uint64_t index);
+tuple_field_go_to_index(const char **field, uint64_t index,
+			const char **field_key);
 
 /**
  * Propagate @a field to MessagePack(field)[key].

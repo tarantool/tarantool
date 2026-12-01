@@ -2433,3 +2433,9 @@ g.test_int32_min_field_no = function()
         message = 'Field -2147483648 was not found in the tuple',
     }, tuple.update, tuple, {{'#', -2147483648, 49}})
 end
+
+g.test_delete_numeric_map_key = function()
+    local tuple = box.tuple.new({{[0] = 0, [1] = 0}})
+    local result = tuple:update({{'#', '[1][1]', 1}})
+    t.assert_equals(result:totable(), {{[0] = 0}})
+end
