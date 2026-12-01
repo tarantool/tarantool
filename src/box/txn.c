@@ -615,6 +615,7 @@ txn_begin_stmt(struct txn *txn, struct space *space, uint16_t type)
 	txn->sub_stmt_begin[txn->in_sub_stmt] = stailq_last(&txn->stmts);
 	txn->in_sub_stmt++;
 	stailq_add_tail_entry(&txn->stmts, stmt, next);
+	txn_set_flags(txn, TXN_HAS_STARTED_STMT);
 
 	if (space == NULL)
 		return 0;
