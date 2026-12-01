@@ -5219,6 +5219,14 @@ box_populate_schema_space(void)
 	if (box_check_cluster_name(cluster_name) != 0)
 		diag_raise();
 
+	/* Initial snapshot data must not wait for a limbo owner. */
+	struct txn *txn = txn_begin();
+	if (txn == NULL)
+		diag_raise();
+	txn_set_flags(txn, TXN_FORCE_ASYNC);
+	auto txn_guard = make_scoped_guard([=] {
+		txn_abort(txn);
+	});
 	if (tt_uuid_is_nil(&replicaset_uuid))
 		tt_uuid_create(&replicaset_uuid);
 	if (boxk(IPROTO_INSERT, BOX_SCHEMA_ID, "[%s%s]", "replicaset_uuid",
@@ -5228,6 +5236,9 @@ box_populate_schema_space(void)
 	box_set_replicaset_name_record(replicaset_name);
 	if (bootstrap_strategy == BOOTSTRAP_STRATEGY_SUPERVISED)
 		box_set_bootstrap_leader_record();
+	txn_guard.is_active = false;
+	if (txn_commit(txn) != 0)
+		diag_raise();
 }
 
 static void
@@ -5441,9 +5452,20 @@ bootstrap_master(void)
 	if (box_set_replication_synchro_queue_max_size() != 0)
 		diag_raise();
 
+	/* Initial snapshot data must not wait for a limbo owner. */
+	struct txn *txn = txn_begin();
+	if (txn == NULL)
+		diag_raise();
+	txn_set_flags(txn, TXN_FORCE_ASYNC);
+	auto txn_guard = make_scoped_guard([=] {
+		txn_abort(txn);
+	});
 	uint32_t replica_id = 1;
 	box_insert_replica_record(replica_id, &INSTANCE_UUID,
 				  cfg_instance_name);
+	txn_guard.is_active = false;
+	if (txn_commit(txn) != 0)
+		diag_raise();
 	assert(replica_by_uuid(&INSTANCE_UUID)->id == 1);
 	assert(strcmp(cfg_instance_name, INSTANCE_NAME) == 0);
 	box_populate_schema_space();
