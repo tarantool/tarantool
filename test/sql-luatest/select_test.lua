@@ -68,6 +68,21 @@ g.test_13358_aggregate_function_after_count = function(cg)
     end)
 end
 
+--
+-- Make sure that `HAVING` without `GROUP BY` with a subquery in the result set
+-- do not led to crash.
+--
+g.test_13358_having_without_group_by_with_subquery_in_result_set = function(cg)
+    cg.server:exec(function()
+        box.execute([[CREATE TABLE t (a INT PRIMARY KEY, b INT);]])
+        box.execute([[INSERT INTO t VALUES (1, 1), (2, 2);]])
+        local sql = [[SELECT (SELECT 1), COUNT(*) FROM t HAVING SUM(b) > 3;]]
+        local res = box.execute(sql)
+        t.assert_equals(res.rows, {})
+        box.execute([[DROP TABLE t;]])
+    end)
+end
+
 g = t.group("dup")
 
 g.before_all(function(cg)
