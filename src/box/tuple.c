@@ -474,7 +474,8 @@ runtime_memory_free(void *ptr, size_t size)
 /* {{{ tuple_field_* getters */
 
 int
-tuple_field_go_to_index(const char **field, uint64_t index)
+tuple_field_go_to_index(const char **field, uint64_t index,
+			const char **field_key)
 {
 	enum mp_type type = mp_typeof(**field);
 	if (type == MP_ARRAY) {
@@ -488,6 +489,8 @@ tuple_field_go_to_index(const char **field, uint64_t index)
 		index += TUPLE_INDEX_BASE;
 		uint64_t count = mp_decode_map(field);
 		for (; count > 0; --count) {
+			if (field_key != NULL)
+				*field_key = *field;
 			type = mp_typeof(**field);
 			if (type == MP_UINT) {
 				uint64_t value = mp_decode_uint(field);
@@ -552,7 +555,8 @@ tuple_go_to_path(const char **data, const char *path, uint32_t path_len,
 			token.num = multikey_idx;
 			FALLTHROUGH;
 		case JSON_TOKEN_NUM:
-			rc = tuple_field_go_to_index(data, token.num);
+			rc = tuple_field_go_to_index(data, token.num,
+						     /*field_key=*/NULL);
 			break;
 		case JSON_TOKEN_STR:
 			rc = tuple_field_go_to_key(data, token.str, token.len,
