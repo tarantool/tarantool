@@ -2793,6 +2793,9 @@ box_register_on_master_and_sync(void)
 	 */
 	box_restart_replication();
 	box_register_on_master();
+	assert(instance_id != REPLICA_ID_NIL);
+	if (box_raft()->self == 0)
+		raft_cfg_instance_id(box_raft(), instance_id);
 	replicaset_follow();
 	replicaset_sync();
 }
