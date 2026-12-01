@@ -6906,7 +6906,7 @@ box_free(void)
 	tuple_free();
 	coll_id_cache_destroy();
 	port_free();
-	box_lua_call_runtime_priv_reset();
+	box_lua_call_runtime_priv_free();
 	/* schema_module_free(); */
 	/* session_free(); */
 }

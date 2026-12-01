@@ -86,22 +86,43 @@ box_process_eval(struct call_request *request, struct port *port);
 int
 access_check_lua_call(const char *name, uint32_t name_len);
 
-/**
- * Reset the user runtime privileges.
- */
-void
-box_lua_call_runtime_priv_reset(void);
+/** Source of a Lua call runtime privilege. */
+enum lua_call_runtime_priv_source {
+	/** Declarative configuration. */
+	LUA_CALL_RUNTIME_PRIV_SOURCE_CONFIG,
+	/** Database (_priv system space). */
+	LUA_CALL_RUNTIME_PRIV_SOURCE_DATABASE,
+	lua_call_runtime_priv_source_MAX,
+};
+
+/** Names of Lua call runtime privilege sources. */
+extern const char *lua_call_runtime_priv_source_strs[];
 
 /**
- * Grant a access to lua_call function for a user.
+ * Drop all the user runtime privileges regardless of their source.
+ */
+void
+box_lua_call_runtime_priv_free(void);
+
+/**
+ * Revoke the user runtime privileges granted by the given source.
+ * A privilege stays granted if it was granted by other sources too.
+ */
+void
+box_lua_call_runtime_priv_reset(enum lua_call_runtime_priv_source source);
+
+/**
+ * Grant a access to lua_call function for a user from the given source.
  * @param uname Name of the user.
  * @param uname_len Length of the user name.
  * @param fname Name of the function.
  * @param fname_len Length of the function name.
+ * @param source Source of the privilege.
  */
 void
 box_lua_call_runtime_priv_grant(const char *uname, uint32_t uname_len,
-				const char *fname, uint32_t fname_len);
+				const char *fname, uint32_t fname_len,
+				enum lua_call_runtime_priv_source source);
 
 /**
  * Return true if a user has access to a lua_call function.
