@@ -41,6 +41,26 @@ function M.copy_file(src, dst)
     M.write_file(dst, M.read_file(src))
 end
 
+-- Generate an EmmyLua stub from a Lua source file.
+function M.generate_stub(source, output, return_name)
+    local tool = fio.pathjoin(M.source_root(),
+                              'tools/gen-emmylua-stubs.lua')
+    local ph = assert(popen.new({
+        arg[-1], tool,
+        '--out', output,
+        '--return', return_name,
+        source,
+    }, {
+        stdout = popen.opts.PIPE,
+        stderr = popen.opts.DEVNULL,
+    }))
+    local st = ph:wait()
+    ph:close()
+    if st.exit_code ~= 0 then
+        error(('gen-emmylua-stubs failed for %s'):format(source))
+    end
+end
+
 -- Return the byte offset of a --[[@lsp:<name>]] marker.
 function M.marker_offset(text, name)
     local needle = '--[[@lsp:' .. name .. ']]'

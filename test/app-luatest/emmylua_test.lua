@@ -159,6 +159,26 @@ local modules = {
         },
     },
     {
+        name = 'clock',
+        source = 'src/lua/clock.lua',
+        fixtures = 'test/app-luatest/emmylua/clock',
+        type_name = 'clock',
+        fields = {
+            realtime = 'Get the wall clock time in seconds',
+            time = 'Equivalent to `clock.realtime()`',
+            realtime64 = 'Get the wall clock time in nanoseconds',
+            time64 = 'Equivalent to `clock.realtime64()`',
+            monotonic = 'Get the monotonic time in seconds',
+            monotonic64 = 'Get the monotonic time in nanoseconds',
+            proc = 'Get the processor time in seconds',
+            proc64 = 'Get the processor time in nanoseconds',
+            thread = 'Get the calling thread CPU time in seconds',
+            thread64 = 'Get the calling thread CPU time in nanoseconds',
+            bench = 'Measure the time a function takes',
+        },
+        objects = {},
+    },
+    {
         name = 'xlog',
         source = 'src/box/lua/xlog.lua',
         fixtures = 'test/app-luatest/emmylua/xlog',
@@ -1208,6 +1228,68 @@ local function run_module_test(spec)
                 error(stub_err)
             end
         end
+    end, debug.traceback)
+
+    if client ~= nil then
+        pcall(function()
+            client:close()
+        end)
+    end
+    pcall(fio.rmtree, workspace)
+    if not ok then
+        error(err)
+    end
+end
+
+-- The generated clock stub is what IDEs actually consume, so check that
+-- the clock.bench() example stays with bench() and does not swallow the
+-- description of the next function.
+g.test_clock_stub = function()
+    local binary = os.getenv('EMMYLUA_LS')
+    t.skip_if(binary == nil or binary == '',
+        'EMMYLUA_LS is not set')
+
+    local workspace = fio.tempdir()
+    local resources = fio.pathjoin(workspace, 'resources')
+    local client = nil
+    local ok, err = xpcall(function()
+        emmylua.generate_stub(
+            fio.pathjoin(root, 'src/lua/clock.lua'),
+            fio.pathjoin(workspace, 'clock.lua'), 'clock')
+        emmylua.copy_file(
+            fio.pathjoin(root, 'test/app-luatest/emmylua/.emmyrc.json'),
+            fio.pathjoin(workspace, '.emmyrc.json'))
+        emmylua.write_file(fio.pathjoin(workspace, 'hover.lua'), [==[
+local clock = require('clock')
+clock.bench--[[@lsp:bench]]
+clock.realtime--[[@lsp:realtime]]
+]==])
+        client = emmylua.new_client({
+            binary = binary,
+            workspace = workspace,
+            resources = resources,
+        })
+        client:initialize()
+
+        local path, text = open_fixture(client, workspace, 'hover.lua')
+        local uri = emmylua.file_uri(path)
+        local function hover(marker)
+            return client:request_until('textDocument/hover', {
+                textDocument = {uri = uri},
+                position = emmylua.marker_position(text, marker, -1),
+            }, function(result)
+                local value = hover_text(result)
+                return value ~= '' and value ~= 'any'
+            end, 30)
+        end
+        t.assert_str_contains(
+            normalize(hover_text(hover('bench'))),
+            'clock.bench(f, 10)', false,
+            'clock.bench example is missing')
+        t.assert_str_contains(
+            normalize(hover_text(hover('realtime'))),
+            'Get the wall clock time in seconds', false,
+            'clock.realtime description is missing')
     end, debug.traceback)
 
     if client ~= nil then
