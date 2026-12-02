@@ -4,6 +4,7 @@ local ffi = require('ffi')
 local net = require('net.box')
 local socket = require('socket')
 local tarantool = require('tarantool')
+local trigger = require('trigger')
 local utils = require('internal.utils')
 local uuid = require('uuid')
 
@@ -151,6 +152,11 @@ end
 -- * target := all | any | N: determines whether the callback is invoked for
 --   all threads of the group, just one thread picked randomly, or the thread
 --   with the given id N, 1 <= N <= thread group size.
+-- * nowait := true | false: whether to wait for the callback execution
+--   to complete. Default is false (wait). If set to true (do not wait),
+--   the callback execution result is lost and the function returns an empty
+--   table immediately. This option is internal and can't be used with the
+--   public API functions.
 --
 -- On success returns an array of future results, one for each target thread.
 -- If any of the returned futures fails with an error, re-throws the last
@@ -174,7 +180,12 @@ function thread_group_methods:_dispatch(cb, args, opts)
     end
     local futures = {}
     for thread_id = first_thread_id, last_thread_id do
-        table.insert(futures, cb(args, thread_id))
+        local future = cb(args, thread_id)
+        if opts.nowait then
+            future:discard()
+        else
+            table.insert(futures, future)
+        end
     end
     local last_err
     local results = {}
@@ -224,9 +235,14 @@ end
 --
 -- Reloads privileges in all threads of this group.
 --
-function thread_group_methods:reload_priv(priv)
+-- Note, this function only triggers reload and doesn't wait for it to complete
+-- so it's safe to use it in a context where yields are forbidden, for example,
+-- in a trigger invoked on commit.
+--
+function thread_group_methods:reload_priv(priv, source)
     assert(threads_conn ~= nil)
-    return self:_dispatch(thread_reload_priv_cb, {priv}, {target = 'all'})
+    self:_dispatch(thread_reload_priv_cb, {priv, source},
+                   {target = 'all', nowait = true})
 end
 
 --
@@ -353,13 +369,23 @@ end
 --
 -- Reloads privileges in the current thread.
 --
-function box.internal.threads.reload_priv(priv)
-    box.internal.lua_call_runtime_priv_reset()
+function box.internal.threads.reload_priv(priv, source)
+    box.internal.lua_call_runtime_priv_reset(source)
     for user_name, funcs in pairs(priv) do
         for func_name, _ in pairs(funcs) do
-            box.internal.lua_call_runtime_priv_grant(user_name, func_name)
+            box.internal.lua_call_runtime_priv_grant(user_name, func_name,
+                                                     source)
         end
     end
+end
+
+--
+-- Propagates Lua call privileges stored in the database to all application
+-- threads. Called on commit to the _priv system space.
+--
+local function sync_persistent_priv()
+    local priv = box.internal.lua_call_persistent_priv_list()
+    box.internal.threads.cfg_priv(priv, 'database')
 end
 
 --
@@ -378,16 +404,19 @@ function box.internal.threads.cfg(cfg)
             group:init(cfg)
         end
     end
+    sync_persistent_priv()
+    trigger.set('box.on_commit.space._priv', 'box.internal.threads',
+                sync_persistent_priv)
 end
 
 --
 -- Configures runtime privileges in application threads. Note that the main
 -- thread is excluded (it's supposed to be configured before box.cfg).
 --
-function box.internal.threads.cfg_priv(priv)
+function box.internal.threads.cfg_priv(priv, source)
     for group_name, group in pairs(thread_groups) do
         if group_name ~= 'tx' and group_name ~= 'all' then
-            group:reload_priv(priv)
+            group:reload_priv(priv, source)
         end
     end
 end

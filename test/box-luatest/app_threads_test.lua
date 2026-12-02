@@ -136,7 +136,6 @@ end)
 g.test_call_eval_access = function(cg)
     cg.server:exec(function()
         box.schema.user.create('client', {password = 'secret'})
-        box.schema.user.grant('client', 'super')
     end)
     cg.server:exec(function()
         box.internal.lua_call_runtime_priv_grant('client', 'test_func_1')
@@ -789,19 +788,19 @@ end
 g.test_trigger = function(cg)
     cg.server:exec(function()
         local trigger = require('trigger')
-        t.assert_equals(trigger.info(), {})
+        t.assert_equals(trigger.info('test.event'), {})
         local data = {}
         local function f1(val) data.t1 = val end
         local function f2(val) data.t2 = val end
         trigger.set('test.event', 't1', f1)
         trigger.set('test.event', 't2', f2)
-        t.assert_equals(trigger.info(), {
+        t.assert_equals(trigger.info('test.event'), {
             ['test.event'] = {{'t2', f2}, {'t1', f1}},
         })
         trigger.call('test.event', 1)
         t.assert_equals(data, {t1 = 1, t2 = 1})
         trigger.del('test.event', 't2')
-        t.assert_equals(trigger.info(), {
+        t.assert_equals(trigger.info('test.event'), {
             ['test.event'] = {{'t1', f1}},
         })
         trigger.call('test.event', 2)
@@ -809,7 +808,7 @@ g.test_trigger = function(cg)
         trigger.del('test.event', 't1')
         trigger.call('test.event', 3)
         t.assert_equals(data, {t1 = 2, t2 = 1})
-        t.assert_equals(trigger.info(), {})
+        t.assert_equals(trigger.info('test.event'), {})
     end)
 end
 

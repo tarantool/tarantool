@@ -148,7 +148,7 @@ end
 local function post_apply(config_module)
     local configdata = config_module._configdata
     local priv = extract_priv(configdata)
-    box.internal.threads.cfg_priv(priv)
+    box.internal.threads.cfg_priv(priv, 'config')
 end
 
 return {
