@@ -1,0 +1,21 @@
+name: Setup check-jsonschema
+
+description: Install check-jsonschema to validate JSON documents
+
+inputs:
+  version:
+    description: Version of check-jsonschema to install
+    required: false
+    default: "0.40.0"
+
+runs:
+  using: composite
+  steps:
+    # pipx is preinstalled on GitHub-hosted runners. It is used instead of
+    # the system pip to avoid conflicting with the distribution packages.
+    - run: pipx install 'check-jsonschema==${{ inputs.version }}'
+      shell: bash
+    # pipx installs the app to ~/.local/bin, which is not necessarily in the
+    # PATH of the following steps.
+    - run: echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+      shell: bash

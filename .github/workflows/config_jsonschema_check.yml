@@ -81,8 +81,7 @@ jobs:
         run: make -f .test.mk build
 
       # jq and pipx are preinstalled on GitHub-hosted runners.
-      - name: Install check-jsonschema
-        run: pipx install check-jsonschema
+      - uses: ./.github/actions/setup-check-jsonschema
       - name: Generate config schema
         run: |
           ./src/tarantool -l json -l config -e "print(json.encode(config:jsonschema()))" > config-schema.json
