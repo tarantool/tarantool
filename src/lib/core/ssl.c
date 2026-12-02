@@ -419,6 +419,8 @@ ssl_iostream_read(struct iostream *io, void *buf, size_t count)
 	SSL *ssl = io->data;
 	errno = 0;
 	size_t n_read;
+	/* SSL_get_error() needs an empty error queue. */
+	ERR_clear_error();
 	int ret = SSL_read_ex(ssl, buf, count, &n_read);
 	if (ret == 1)
 		return n_read;
@@ -456,6 +458,8 @@ ssl_iostream_write(struct iostream *io, const void *buf, size_t count)
 {
 	SSL *ssl = io->data;
 	size_t n_written;
+	/* SSL_get_error() needs an empty error queue. */
+	ERR_clear_error();
 	int ret = SSL_write_ex(ssl, buf, count, &n_written);
 	if (ret == 1)
 		return n_written;
