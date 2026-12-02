@@ -143,6 +143,7 @@ local modules = {
     {
         name = 'xlog',
         source = 'src/box/lua/xlog.lua',
+        deps = {'third_party/luafun/fun.lua'},
         fixtures = 'test/app-luatest/emmylua/xlog',
         type_name = 'xlog',
         fields = {
@@ -157,6 +158,13 @@ local modules = {
                     filetype = 'The file type',
                     instance_uuid = 'The instance UUID',
                     prev_vclock = 'The previous vclock',
+                },
+            },
+            {
+                fixture = 'iterator.lua',
+                type_name = 'xlog.iterator',
+                fields = {
+                    gen = 'The underlying generator function',
                 },
             },
             {

@@ -14,6 +14,7 @@
     "param-type-mismatch": "Many false positives caused by incomplete type information for the C API and dynamic Lua code.",
     "preferred-local-alias": "Sometimes suggests a wrong replacement, for example it turns assert(a == b) into assert(a == a).",
     "redefined-local": "More than two thousand warnings, mostly intentional shadowing in legacy tests.",
+    "redundant-return-value": "LuaFun methods return the iterator triple (iterator, param, state), so chained calls like fun.iter(x):map(f):tomap() look like a redundant return value use.",
     "undefined-field": "Fields assigned dynamically or through metatables are not known to the analyzer, which reports them as undefined.",
     "unnecessary-if": "Conditions are often considered constant because of incomplete type information; most hits are in legacy SQL tests.",
     "unresolved-require": "require() paths follow Tarantool's module layout and test-run helpers that the analyzer cannot resolve.",
@@ -21,6 +22,7 @@
   },
   "workspace": {
     "library": [
+      "third_party/luafun/",
       "third_party/checks/",
       "third_party/metrics/"
     ],
@@ -59,6 +61,7 @@
       "param-type-mismatch",
       "preferred-local-alias",
       "redefined-local",
+      "redundant-return-value",
       "undefined-field",
       "unnecessary-assert",
       "unnecessary-if",
