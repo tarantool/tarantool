@@ -24,6 +24,12 @@ local xlog = {}
 ---    replica id to lsn.
 ---@field prev_vclock table<integer, integer> The previous vclock.
 
+---An iterator over the entries of a snapshot or write-ahead-log file.
+---
+---The iterator yields the log sequence number of an entry and the entry
+---itself.
+---@class xlog.iterator: fun.Iterator
+
 local internal = require('xlog.lib')
 local fun = require('fun')
 
@@ -56,7 +62,7 @@ local fun = require('fun')
 ---Possible errors: the file does not contain properly formatted snapshot
 ---or write-ahead-log information.
 ---@param filename string The name of a snapshot or write-ahead-log file.
----@return fun(...): (integer, xlog.entry) iterator which can be used in a
+---@return xlog.iterator, any, any iterator which can be used in a
 ---    for/end loop.
 function xlog.pairs(filename)
     return fun.wrap(internal.pairs(filename))
