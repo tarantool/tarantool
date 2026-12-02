@@ -444,6 +444,13 @@ ssl_iostream_read(struct iostream *io, void *buf, size_t count)
 			 */
 			return 0;
 		}
+		if (sio_wouldblock(errno)) {
+			/*
+			 * SSL_ERROR_SYSCALL may come with non fatal
+			 * would-block errno.
+			 */
+			return IOSTREAM_WANT_READ;
+		}
 		diag_set(SocketError, sio_socketname(io->fd),
 			 "SSL_read(%zd)", count);
 		return IOSTREAM_ERROR;
@@ -484,6 +491,13 @@ ssl_iostream_write(struct iostream *io, const void *buf, size_t count)
 			 * as EPIPE.
 			 */
 			errno = EPIPE;
+		}
+		if (sio_wouldblock(errno)) {
+			/*
+			 * SSL_ERROR_SYSCALL may come with non fatal
+			 * would-block errno.
+			 */
+			return IOSTREAM_WANT_WRITE;
 		}
 		diag_set(SocketError, sio_socketname(io->fd),
 			 "SSL_write(%zd)", count);
