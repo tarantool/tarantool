@@ -30,7 +30,9 @@
  * THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
+#include <stdbool.h>
 #include <stdint.h>
+
 #include "user_def.h"
 #include "small/region.h"
 #include "diag.h"
@@ -172,6 +174,20 @@ access_lua_call_find(const char *name, uint32_t name_len);
  */
 bool
 role_is_granted(struct user *role, uint8_t auth_token);
+
+typedef bool
+(*priv_lua_call_foreach_f)(const char *uname, uint32_t uname_len,
+			   const char *fname, uint32_t fname_len, void *arg);
+
+/**
+ * Invoke the given callback for each privilege granting access to execute
+ * a Lua function. This includes grants on SC_UNIVERSE, SC_FUNC, SC_LUA_CALL
+ * objects. The function name is empty for universal or entity access.
+ * If the callback returns true, iteration continues. Otherwise, iteration
+ * breaks, and the function returns false.
+ */
+bool
+priv_lua_call_foreach(priv_lua_call_foreach_f cb, void *arg);
 
 #if defined(__cplusplus)
 } /* extern "C" */
