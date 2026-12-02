@@ -327,6 +327,16 @@ bit_copy_range_reverse(uint8_t *restrict dst, size_t dst_i,
 		       const uint8_t *restrict src, size_t src_i, size_t count);
 
 /**
+ * @brief Merge \a count bits from memory chunk \a src into \a dst using
+ *  bitwise OR. Other bits in \a dst are left unchanged.
+ * @param dst - the memory chunk to merge bits into.
+ * @param src - the memory chunk to merge bits from.
+ * @param count - the amount of bits to merge.
+ */
+void
+bit_or(void *dst, const void *src, size_t count);
+
+/**
  * Whether two bitmasks of `count` bits overlap - have at least one position
  * where bit is set in both masks.
  */

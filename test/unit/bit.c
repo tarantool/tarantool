@@ -345,6 +345,44 @@ test_bit_copy_range(bool reverse, bool src_val)
 }
 
 static void
+test_bit_or(void)
+{
+	header();
+
+	for (size_t i = 0; i < lengthof(vals); i++) {
+		for (size_t j = 0; j < lengthof(vals); j++) {
+			uint64_t dst = vals[i];
+			uint64_t src = vals[j];
+			bit_or(&dst, &src, sizeof(dst) * CHAR_BIT);
+			fail_unless(dst == (vals[i] | vals[j]));
+			fail_unless(src == vals[j]);
+		}
+	}
+
+	const size_t data_size = 64; /* In bytes. */
+	const size_t data_count = data_size * CHAR_BIT; /* In bits. */
+
+	uint8_t src[data_size + 2];
+	memset(src, 0xff, sizeof(src));
+	for (size_t count = 0; count <= data_count; count++) {
+		uint8_t dst[data_size + 2];
+		uint8_t ref[data_size + 2];
+
+		memset(dst, 0xA5, sizeof(dst));
+		memset(ref, 0xA5, sizeof(ref));
+		bit_set_range(ref, CHAR_BIT, count, true);
+		bit_or(dst + 1, src + 1, count);
+		fail_if(memcmp(dst, ref, sizeof(dst)) != 0);
+	}
+
+	bit_or(src, src, sizeof(src) * CHAR_BIT);
+	for (size_t i = 0; i < sizeof(src); i++)
+		fail_unless(src[i] == 0xff);
+
+	footer();
+}
+
+static void
 test_bit_overlap(void)
 {
 	header();
@@ -457,6 +495,7 @@ main(void)
 	test_bit_copy_range(/*reverse=*/false, /*src_val=*/false);
 	test_bit_copy_range(/*reverse=*/true, /*src_val=*/true);
 	test_bit_copy_range(/*reverse=*/true, /*src_val=*/false);
+	test_bit_or();
 	test_bit_overlap();
 	test_bit_count();
 }
