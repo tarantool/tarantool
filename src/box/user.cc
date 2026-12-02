@@ -976,3 +976,53 @@ credentials_destroy(struct credentials *cr)
 {
 	rlist_del_entry(cr, in_user);
 }
+
+bool
+priv_lua_call_foreach(priv_lua_call_foreach_f cb, void *arg)
+{
+	mh_int_t i;
+	mh_foreach(user_registry, i) {
+		struct user *user = (struct user *)
+			mh_i32ptr_node(user_registry, i)->val;
+		/* Role privileges are accounted in the users' privsets. */
+		if (user->def->type != SC_USER)
+			continue;
+		const char *uname = user->def->name;
+		uint32_t uname_len = strlen(uname);
+		struct privset_iterator it;
+		privset_ifirst(&user->privs, &it);
+		struct priv_def *priv;
+		while ((priv = privset_inext(&it)) != NULL) {
+			if ((priv->access & PRIV_X) == 0)
+				continue;
+			struct func *func = NULL;
+			const char *fname = "";
+			uint32_t fname_len = 0;
+			switch (priv->object_type) {
+			case SC_UNIVERSE:
+				break;
+			case SC_FUNCTION:
+				if (priv->is_entity_access)
+					break;
+				func = func_by_id(priv->object_id);
+				if (func == NULL || func->def->body != NULL ||
+				    func->def->language != FUNC_LANGUAGE_LUA)
+					continue;
+				fname = func->def->name;
+				fname_len = func->def->name_len;
+				break;
+			case SC_LUA_CALL:
+				if (priv->is_entity_access)
+					break;
+				fname = priv->object_name;
+				fname_len = priv->object_name_len;
+				break;
+			default:
+				continue;
+			}
+			if (!cb(uname, uname_len, fname, fname_len, arg))
+				return false;
+		}
+	}
+	return true;
+}

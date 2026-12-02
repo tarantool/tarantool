@@ -203,3 +203,78 @@ g.test_lua_call_runtime_priv_invalid_usage = function()
         t.assert_error_msg_equals(msg, reset, 5)
     end)
 end
+
+g.test_lua_call_persistent_priv_list = function()
+    local cluster = cluster:new(config)
+    cluster:start()
+    cluster['i-001']:exec(function()
+        local list = box.internal.lua_call_persistent_priv_list
+        local info = 'box.schema.user.info'
+
+        -- Default privileges. Users created by the config are not checked
+        -- in details, only the ones relevant to the test.
+        local default = list()
+        t.assert_equals(default.admin, {[''] = true})
+        t.assert_equals(default.guest, {[info] = true})
+        t.assert_equals(default.alice, {[info] = true})
+        local function expected(privs)
+            local res = table.deepcopy(default)
+            for k, v in pairs(privs) do
+                res[k] = v
+            end
+            return res
+        end
+
+        box.schema.user.create('u1')
+        box.schema.user.create('u2')
+        box.schema.user.create('u3')
+        box.schema.user.create('u4')
+        box.schema.role.create('r1')
+
+        -- Only non-persistent Lua functions are listed.
+        box.schema.func.create('f1')
+        box.schema.func.create('f2', {body = 'function() end'})
+        box.schema.func.create('f3', {language = 'C'})
+        box.schema.user.grant('u1', 'execute', 'function', 'f1')
+        box.schema.user.grant('u1', 'execute', 'function', 'f2')
+        box.schema.user.grant('u1', 'execute', 'function', 'f3')
+
+        -- Only privileges with the execute access are listed.
+        box.schema.user.grant('u1', 'execute', 'lua_call', 'g1')
+        box.schema.user.grant('u1', 'usage', 'lua_call', 'g2')
+
+        -- Privileges granted via a role are listed for the user, but not for
+        -- the role itself. Execute access to the role is not listed.
+        box.schema.role.grant('r1', 'execute', 'lua_call', 'g3')
+        box.schema.user.grant('u1', 'execute', 'role', 'r1')
+
+        -- Universal and entity access are listed with an empty function name.
+        box.schema.user.grant('u2', 'execute', 'universe')
+        box.schema.user.grant('u3', 'execute', 'function')
+        box.schema.user.grant('u4', 'execute', 'lua_call')
+
+        t.assert_equals(list(), expected({
+            u1 = {[info] = true, f1 = true, g1 = true, g3 = true},
+            u2 = {[info] = true, [''] = true},
+            u3 = {[info] = true, [''] = true},
+            u4 = {[info] = true, [''] = true},
+        }))
+
+        -- Revoked privileges are not listed.
+        box.schema.user.revoke('u1', 'execute', 'function', 'f1')
+        box.schema.user.revoke('u1', 'execute', 'role', 'r1')
+        box.schema.user.revoke('u2', 'execute', 'universe')
+        box.schema.user.revoke('u3', 'execute', 'function')
+        box.schema.user.drop('u4')
+        t.assert_equals(list(), expected({
+            u1 = {[info] = true, g1 = true},
+            u2 = {[info] = true},
+            u3 = {[info] = true},
+        }))
+
+        -- Runtime privileges are not listed.
+        box.internal.lua_call_runtime_priv_grant('alice', 'foo')
+        box.internal.lua_call_runtime_priv_grant('alice', 'bar', 'database')
+        t.assert_equals(list().alice, {[info] = true})
+    end)
+end

@@ -35,6 +35,7 @@
 #include "box/func.h"
 #include "box/func_def.h"
 #include "box/schema.h"
+#include "box/user.h"
 #include "fiber.h"
 #include "trigger.h"
 #include "tt_static.h"
@@ -1363,6 +1364,48 @@ lbox_box_lua_call_runtime_priv_grant(struct lua_State *L)
 	return 0;
 }
 
+static bool
+lua_call_persistent_priv_list_cb(const char *uname, uint32_t uname_len,
+				 const char *fname, uint32_t fname_len,
+				 void *arg)
+{
+	struct lua_State *L = arg;
+	lua_pushlstring(L, uname, uname_len);
+	lua_rawget(L, -2);
+	if (lua_isnil(L, -1)) {
+		lua_pop(L, 1);
+		lua_newtable(L);
+		lua_pushlstring(L, uname, uname_len);
+		lua_pushvalue(L, -2);
+		lua_rawset(L, -4);
+	}
+	lua_pushlstring(L, fname, fname_len);
+	lua_pushboolean(L, true);
+	lua_rawset(L, -3);
+	lua_pop(L, 1);
+	return true;
+}
+
+/**
+ * Returns a table of all privileges stored in the database that grant access
+ * to execution of Lua functions. The table has the following structure:
+ *
+ * {
+ *     [user_name] = {
+ *         [func_name] = true,
+ *     },
+ * }
+ *
+ * If the function name is empty, the user has universal or entity access.
+ */
+static int
+lbox_box_lua_call_persistent_priv_list(struct lua_State *L)
+{
+	lua_newtable(L);
+	priv_lua_call_foreach(lua_call_persistent_priv_list_cb, L);
+	return 1;
+}
+
 static void
 call_serializer_update_options(void)
 {
@@ -1393,6 +1436,8 @@ static const struct luaL_Reg boxlib_internal_common[] = {
 	{"runtime_user", lbox_runtime_user},
 	{"lua_call_runtime_priv_grant", lbox_box_lua_call_runtime_priv_grant},
 	{"lua_call_runtime_priv_reset", lbox_box_lua_call_runtime_priv_reset},
+	{"lua_call_persistent_priv_list",
+		lbox_box_lua_call_persistent_priv_list},
 	{NULL, NULL}
 };
 
