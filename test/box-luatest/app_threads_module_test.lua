@@ -698,17 +698,22 @@ g.test_threads_priv = function()
                                    {user = 'alice', password = 'ALICE'})
     local conn_bob = net.connect(cluster.server.net_box_uri,
                                  {user = 'bob', password = 'BOB'})
+    -- Privileges are propagated asynchronously so we might need to retry.
     local function check_ok(conn, func_name)
-        t.assert_equals(conn:call(func_name), func_name)
+        t.helpers.retrying({}, function()
+            t.assert_equals(conn:call(func_name), func_name)
+        end)
     end
     local function check_err(conn, func_name)
-        t.assert_error_covers({
-            type = 'AccessDeniedError',
-            access_type = 'Execute',
-            object_type = 'function',
-            object_name = func_name,
-            user = conn.opts and conn.opts.user or 'guest',
-        }, conn.call, conn, func_name)
+        t.helpers.retrying({}, function()
+            t.assert_error_covers({
+                type = 'AccessDeniedError',
+                access_type = 'Execute',
+                object_type = 'function',
+                object_name = func_name,
+                user = conn.opts and conn.opts.user or 'guest',
+            }, conn.call, conn, func_name)
+        end)
     end
     -- Run the checks a few times so that function call requests land in
     -- different application threads.
@@ -762,6 +767,133 @@ g.test_threads_priv = function()
         check_ok(conn_bob, 'test_func_2')
         check_err(conn_bob, 'test_func_3')
     end
+end
+
+g.test_threads_persistent_priv = function()
+    local config = cbuilder:new(BASE_CONFIG)
+        :set_global_option('credentials.users.alice.password', 'ALICE')
+        :set_global_option('credentials.users.alice.privileges', {
+            {
+                permissions = {'execute'},
+                lua_call = {'test_func_1'},
+            },
+        })
+        :set_global_option('credentials.users.bob.password', 'BOB')
+        :add_instance('server', {})
+        :set_instance_option('server', 'threads.groups', {
+            {name = 'test1', size = 1},
+            {name = 'test2', size = 2},
+        })
+        :config()
+    local cluster = cluster:new(config, SERVER_OPTS)
+    cluster.server:start()
+    local thread_count = 3
+    local function define_funcs()
+        cluster.server:exec(function()
+            local threads = require('threads')
+            threads.eval('all', [[
+                for _, f in ipairs({
+                    'test_func_1', 'test_func_2', 'test_func_3',
+                }) do
+                    rawset(_G, f, function() return f end)
+                end
+            ]])
+        end)
+    end
+    local function connect(user, password)
+        return net.connect(cluster.server.net_box_uri,
+                           {user = user, password = password})
+    end
+    -- Checks that the user has access only to the given functions in all
+    -- application threads.
+    local function check(conn, funcs)
+        t.helpers.retrying({}, function()
+            for thread_id = 1, thread_count do
+                for _, f in ipairs({
+                    'test_func_1', 'test_func_2', 'test_func_3',
+                }) do
+                    local call = function()
+                        return conn:call(f, {}, {_thread_id = thread_id})
+                    end
+                    if funcs[f] then
+                        t.assert_equals(call(), f)
+                    else
+                        t.assert_error_covers({
+                            type = 'AccessDeniedError',
+                            access_type = 'Execute',
+                            object_type = 'function',
+                            object_name = f,
+                            user = conn.opts.user,
+                        }, call)
+                    end
+                end
+            end
+        end)
+    end
+    define_funcs()
+    local conn_alice = connect('alice', 'ALICE')
+    local conn_bob = connect('bob', 'BOB')
+    check(conn_alice, {test_func_1 = true})
+    check(conn_bob, {})
+
+    -- Privileges granted in the database are propagated to all threads.
+    cluster.server:exec(function()
+        box.schema.user.grant('alice', 'execute', 'lua_call', 'test_func_2')
+        box.schema.role.create('test_role')
+        box.schema.role.grant('test_role', 'execute', 'lua_call',
+                              'test_func_3')
+        box.schema.user.grant('bob', 'execute', 'role', 'test_role')
+    end)
+    check(conn_alice, {test_func_1 = true, test_func_2 = true})
+    check(conn_bob, {test_func_3 = true})
+
+    -- Revoked privileges are propagated to all threads.
+    cluster.server:exec(function()
+        box.schema.user.revoke('bob', 'execute', 'role', 'test_role')
+        box.schema.user.grant('bob', 'execute', 'universe')
+    end)
+    check(conn_bob, {test_func_1 = true, test_func_2 = true,
+                     test_func_3 = true})
+    cluster.server:exec(function()
+        box.schema.user.revoke('bob', 'execute', 'universe')
+        box.schema.user.grant('bob', 'execute', 'role', 'test_role')
+    end)
+    check(conn_bob, {test_func_3 = true})
+
+    -- Config reload doesn't affect privileges granted in the database.
+    config = cbuilder:new(config)
+        :set_global_option('credentials.users.alice.privileges', {
+            {
+                permissions = {'execute'},
+                lua_call = {'test_func_3'},
+            },
+        })
+        :config()
+    cluster:reload(config)
+    check(conn_alice, {test_func_2 = true, test_func_3 = true})
+    check(conn_bob, {test_func_3 = true})
+
+    -- Privileges are recovered from the database on restart.
+    conn_alice:close()
+    conn_bob:close()
+    cluster.server:restart()
+    define_funcs()
+    conn_alice = connect('alice', 'ALICE')
+    conn_bob = connect('bob', 'BOB')
+    check(conn_alice, {test_func_2 = true, test_func_3 = true})
+    check(conn_bob, {test_func_3 = true})
+
+    -- Changes in the database don't affect privileges granted by config.
+    cluster.server:exec(function()
+        local threads = require('threads')
+        threads.eval('all', [[
+            box.internal.lua_call_runtime_priv_grant('bob', 'test_func_1')
+        ]])
+        box.schema.user.revoke('bob', 'execute', 'role', 'test_role')
+    end)
+    check(conn_bob, {test_func_1 = true})
+    conn_alice:close()
+    conn_bob:close()
 end
 
 g.before_test('test_box_cfg', function(cg)
