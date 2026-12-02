@@ -67,8 +67,7 @@ struct vy_read_src {
 
 /**
  * Extend internal source array capacity to fit capacity sources.
- * Not necessary to call is but calling it allows to optimize internal memory
- * allocation
+ * Returns 0 on success, -1 on error.
  */
 static NODISCARD int
 vy_read_iterator_reserve(struct vy_read_iterator *itr, uint32_t capacity)
@@ -94,16 +93,13 @@ vy_read_iterator_reserve(struct vy_read_iterator *itr, uint32_t capacity)
 }
 
 /**
- * Add another source to read iterator. Must be called before actual
- * iteration start and must not be called after.
+ * Add another source to the read iterator.
+ * The source array must have enough capacity reserved in advance.
  */
 static struct vy_read_src *
 vy_read_iterator_add_src(struct vy_read_iterator *itr)
 {
-	if (itr->src_count == itr->src_capacity) {
-		if (vy_read_iterator_reserve(itr, itr->src_count + 1) != 0)
-			return NULL;
-	}
+	assert(itr->src_count < itr->src_capacity);
 	struct vy_read_src *src = &itr->src[itr->src_count++];
 	memset(src, 0, sizeof(*src));
 	src->max_lsn = INT64_MAX;
@@ -540,10 +536,10 @@ out:
 	return rc;
 }
 
-static void
+static NODISCARD int
 vy_read_iterator_restore(struct vy_read_iterator *itr);
 
-static void
+static NODISCARD int
 vy_read_iterator_next_range(struct vy_read_iterator *itr);
 
 /**
@@ -561,7 +557,8 @@ vy_read_iterator_advance(struct vy_read_iterator *itr)
 	    itr->mem_list_version != itr->lsm->mem_list_version ||
 	    itr->range_tree_version != itr->lsm->range_tree_version ||
 	    itr->range_version != itr->curr_range->version) {
-		vy_read_iterator_restore(itr);
+		if (vy_read_iterator_restore(itr) != 0)
+			return -1;
 	}
 	itr->is_started = true;
 restart:
@@ -622,7 +619,8 @@ rescan_disk:
 	 */
 	if (itr->mem_list_version != itr->lsm->mem_list_version ||
 	    itr->range_tree_version != itr->lsm->range_tree_version) {
-		vy_read_iterator_restore(itr);
+		if (vy_read_iterator_restore(itr) != 0)
+			return -1;
 		goto restart;
 	}
 	/*
@@ -637,7 +635,8 @@ rescan_disk:
 	 * range's boundaries.
 	 */
 	if (vy_read_iterator_range_is_done(itr, next)) {
-		vy_read_iterator_next_range(itr);
+		if (vy_read_iterator_next_range(itr) != 0)
+			return -1;
 		goto rescan_disk;
 	}
 done:
@@ -828,8 +827,9 @@ vy_read_iterator_open_after(struct vy_read_iterator *itr, struct vy_lsm *lsm,
  * the current range or the whole range tree is changed.
  * Also used for preparing the iterator for the first
  * iteration.
+ * Returns 0 on success, -1 on error.
  */
-static void
+static NODISCARD int
 vy_read_iterator_restore(struct vy_read_iterator *itr)
 {
 	vy_read_iterator_cleanup(itr);
@@ -841,6 +841,15 @@ vy_read_iterator_restore(struct vy_read_iterator *itr)
 						    itr->last.stmt != NULL ?
 						    itr->last : itr->key);
 	itr->range_version = itr->curr_range->version;
+
+	/* The cache and the active in-memory index are always present. */
+	uint32_t capacity = (itr->tx != NULL) + 2 +
+			    itr->curr_range->slice_count;
+	struct vy_mem *mem;
+	rlist_foreach_entry(mem, &itr->lsm->sealed, in_sealed)
+		capacity++;
+	if (vy_read_iterator_reserve(itr, capacity) != 0)
+		return -1;
 
 	bool is_prepared_ok = true;
 	if (itr->tx != NULL) {
@@ -857,12 +866,14 @@ vy_read_iterator_restore(struct vy_read_iterator *itr)
 
 	itr->disk_src = itr->src_count;
 	vy_read_iterator_add_disk(itr);
+	return 0;
 }
 
 /**
  * Iterate to the next range.
+ * Returns 0 on success, -1 on error.
  */
-static void
+static NODISCARD int
 vy_read_iterator_next_range(struct vy_read_iterator *itr)
 {
 	struct vy_range *range = itr->curr_range;
@@ -900,7 +911,10 @@ vy_read_iterator_next_range(struct vy_read_iterator *itr)
 	}
 	itr->src_count = itr->disk_src;
 
+	if (vy_read_iterator_reserve(itr, itr->disk_src + range->slice_count) != 0)
+		return -1;
 	vy_read_iterator_add_disk(itr);
+	return 0;
 }
 
 /**
