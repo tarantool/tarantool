@@ -84,13 +84,13 @@ Published documents:
 | Document | Purpose |
 | --- | --- |
 | [cluster_replication.md](cluster_replication.md) | Cluster spaces and the distribution of their metadata: definition and restrictions of cluster spaces, cluster journal transactions, API and DDL, global spaces, the cluster journal (chancellery, chancellor, writing and applying cluster journal transactions, lagging replicasets, joining and excluding replicasets, upgrade and downgrade), `box.info.cluster`. Defines the notions all the other documents rely on. |
+| [subscribe_confirmed.md](subscribe_confirmed.md) | The `IPROTO_SUBSCRIBE_TYPE` key of `IPROTO_SUBSCRIBE` and its `IPROTO_SUBSCRIBE_TYPE_CONFIRMED` type: the relay sends only confirmed transactions, parsing CONFIRM, ROLLBACK and PROMOTE in the WAL of the source. It is used by the subscription to the cluster journal. |
 
 Documents in progress, which will be published later and added to this
 document:
 
 | Document | Purpose |
 | --- | --- |
-| Subscription to confirmed transactions | The `IPROTO_SUBSCRIBE_TYPE` key of `IPROTO_SUBSCRIBE` and its `IPROTO_SUBSCRIBE_TYPE_CONFIRMED` type: the relay sends only confirmed transactions, parsing CONFIRM, ROLLBACK and PROMOTE in the WAL of the source. It is used by the subscription to the cluster journal. |
 | Sharded spaces | The base document about sharding: ranges and the sharding key, key comparison rules, index restrictions, the initial split, configuration and API of sharded spaces, the `storage` and `router` roles, DDL, ranges bootstrap, shard methods and IPROTO requests, error codes, implementation of the basic IPROTO requests by the router. |
 | Routing map | What a router stores about ranges, a C API to read the routing map from other threads, revisions, hints, range epochs, discovery, the router protocol, Lua API. |
 | Ranges storage | Storage of range metadata, guarantees of discovery and fencing of a range move in synchronous and asynchronous replicasets. |
@@ -107,7 +107,11 @@ document:
 ### Reading order
 
 1. [cluster_replication.md](cluster_replication.md) -- cluster spaces and the
-   distribution of their metadata.
+   distribution of their metadata;
+
+   [subscribe_confirmed.md](subscribe_confirmed.md) -- the subscription to
+   confirmed transactions only, on which the delivery of the cluster journal
+   is based.
 2. The documents in progress, as they are published.
 
 ## Rationale and alternatives

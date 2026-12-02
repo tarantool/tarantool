@@ -1083,10 +1083,10 @@ executes the received transactions again as its own (step 4 of
 [writing](#writing-a-cluster-journal-transaction)) and cannot roll them back on
 a ROLLBACK of the chancellery, so it must receive only confirmed transactions.
 For that the subscription to the cluster journal uses the
-`IPROTO_SUBSCRIBE_TYPE = IPROTO_SUBSCRIBE_TYPE_CONFIRMED` subscription type (it
-will be described in a separate document): the relay delays a synchronous
-transaction until CONFIRM is written to the WAL of the source, and does not
-send rolled back ones. So the source can be any chancellery instance,
+`IPROTO_SUBSCRIBE_TYPE = IPROTO_SUBSCRIBE_TYPE_CONFIRMED` subscription type
+(see [subscribe_confirmed.md](subscribe_confirmed.md)): the relay delays a
+synchronous transaction until CONFIRM is written to the WAL of the source, and
+sends rolled back ones as NOPs. So the source can be any chancellery instance,
 including a replica.
 
 Here and below the replicaset master is its only writable instance
