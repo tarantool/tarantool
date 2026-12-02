@@ -690,6 +690,20 @@ bit_copy_range_reverse(uint8_t *restrict dst, size_t dst_i,
 	}
 }
 
+void
+bit_or(void *dst, const void *src, size_t count)
+{
+	uint8_t *dst_bytes = (uint8_t *)dst;
+	const uint8_t *src_bytes = (const uint8_t *)src;
+
+	size_t size = count / CHAR_BIT;
+	for (size_t i = 0; i < size; i++)
+		dst_bytes[i] |= src_bytes[i];
+	uint8_t mask = (1 << (count % CHAR_BIT)) - 1;
+	if (mask != 0)
+		dst_bytes[size] |= src_bytes[size] & mask;
+}
+
 bool
 bit_overlap(const void *a, const void *b, size_t count)
 {

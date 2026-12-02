@@ -729,6 +729,8 @@ Reverse: true, source value: true
 	*** test_bit_copy_range ***
 Reverse: true, source value: false
 	*** test_bit_copy_range: done ***
+	*** test_bit_or ***
+	*** test_bit_or: done ***
 	*** test_bit_overlap ***
 	*** test_bit_overlap: done ***
 	*** test_bit_count ***

@@ -77,8 +77,5 @@ void
 bloom_merge(const struct bloom *bloom, void *dst_data, const void *src_data)
 {
 	size_t size = bloom->table_size * sizeof(struct bloom_block);
-	uint8_t *dst = (uint8_t *)dst_data;
-	const uint8_t *src = (const uint8_t *)src_data;
-	for (size_t i = 0; i < size; i++)
-		dst[i] |= src[i];
+	bit_or(dst_data, src_data, size * CHAR_BIT);
 }
