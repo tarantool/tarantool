@@ -53,16 +53,37 @@ jobs:
         with:
           fetch-depth: 0
           submodules: recursive
-      # https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html#schema
-      # A machine-readable JSON schema for the CMakePresets.json format.
-      - run: curl -O https://cmake.org/cmake/help/v3.26/_downloads/3e2d73bff478d88a7de0de736ba5e361/schema.json
-      - run: pip3 install jsonschema==4.23.0
-      - name: Check JSON schema of the CMakePresets.json
-        run: jsonschema -i CMakePresets.json schema.json
       - name: Install deps
         uses: ./.github/actions/install-deps-debian
       - name: test
         run: make -f .test.mk luacheck
+
+  cmake_presets_schema:
+    # Run on push to the 'master' and release branches of tarantool/tarantool
+    # or on pull request if the 'notest' label is not set.
+    if: github.repository == 'tarantool/tarantool' &&
+        ( github.event_name != 'pull_request' ||
+          ( github.event_name == 'pull_request' &&
+            !contains(github.event.pull_request.labels.*.name, 'notest') ) )
+
+    runs-on: ubuntu-26.04
+
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-check-jsonschema
+      # A machine-readable JSON schema for the CMakePresets.json
+      # format. The version below must match cmakeMinimumRequired in
+      # CMakePresets.json, see [1].
+      # 1. https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html#versions
+      - name: Check JSON schema of the CMakePresets.json
+        run: |
+          version=v3.26.0
+          check-jsonschema \
+            --schemafile \
+            "https://raw.githubusercontent.com/Kitware/CMake/${version}/Help/manual/presets/schema.json" \
+            CMakePresets.json
 
   emmylua_check:
     # Run on push to the 'master' and release branches of tarantool/tarantool
