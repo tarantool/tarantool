@@ -85,6 +85,7 @@ if(ENABLE_LUA_EXTRAS)
 endif()
 
 lua_stub(buffer FILES lua/buffer.lua RETURN buffer)
+lua_stub(clock FILES lua/clock.lua RETURN clock)
 lua_stub(crypto FILES lua/crypto.lua RETURN crypto)
 lua_stub(decimal FILES lua/decimal_stub.lua RETURN decimal)
 lua_stub(digest FILES lua/digest.lua RETURN m)
