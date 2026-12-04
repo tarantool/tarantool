@@ -1541,6 +1541,15 @@ local function upgrade_to_3_8_0()
 end
 
 --------------------------------------------------------------------------------
+-- Tarantool 3.10.0
+--------------------------------------------------------------------------------
+local function upgrade_to_3_10_0()
+    -- NoOp. We need to bump the schema version to switch between old and new
+    -- MemCS snapshot mechanisms.
+    return
+end
+
+--------------------------------------------------------------------------------
 
 local handlers = {
     {version = mkversion.new(1, 7, 5), func = upgrade_to_1_7_5},
@@ -1567,6 +1576,7 @@ local handlers = {
     {version = mkversion.new(3, 1, 0), func = upgrade_to_3_1_0},
     {version = mkversion.new(3, 3, 0), func = upgrade_to_3_3_0},
     {version = mkversion.new(3, 8, 0), func = upgrade_to_3_8_0},
+    {version = mkversion.new(3, 10, 0), func = upgrade_to_3_10_0},
 }
 
 builtin.box_init_latest_dd_version_id(
@@ -2166,6 +2176,15 @@ local function downgrade_from_3_8_0(issue_handler)
     drop_recovery_point(issue_handler)
 end
 
+--------------------------------------------------------------------------------
+-- Tarantool 3.10.0
+--------------------------------------------------------------------------------
+local function downgrade_from_3_10_0(_issue_handler)
+    -- NoOp. We need the schema version only to switch between old and new
+    -- MemCS snapshot mechanisms.
+    return
+end
+
 -- Versions should be ordered from newer to older.
 --
 -- Every step can be called in 2 modes. In dry_run mode (issue_handler.dry_run
@@ -2183,6 +2202,7 @@ end
 -- if schema version is 2.10.0.
 --
 local downgrade_handlers = {
+    {version = mkversion.new(3, 10, 0), func = downgrade_from_3_10_0},
     {version = mkversion.new(3, 8, 0), func = downgrade_from_3_8_0},
     {version = mkversion.new(3, 3, 0), func = downgrade_from_3_3_0},
     {version = mkversion.new(3, 1, 0), func = downgrade_from_3_1_0},
