@@ -537,9 +537,9 @@ g.test_downgrade_sql_tuple_foreign_keys = function(cg)
     cg.server:exec(function()
         local helper = require('test.box-luatest.downgrade_helper')
 
-        box.execute([[CREATE TABLE t(i INT PRIMARY KEY, a INT, UNIQUE(a, i));]])
-        box.execute([[ALTER TABLE t ADD CONSTRAINT f ]]..
-                    [[FOREIGN KEY (i, a) REFERENCES t(a, i);]])
+        box.execute([[CREATE TABLE T(I INT PRIMARY KEY, A INT, UNIQUE(A, I));]])
+        box.execute([[ALTER TABLE T ADD CONSTRAINT F ]]..
+                    [[FOREIGN KEY (I, A) REFERENCES T(A, I);]])
 
         local function foreign_key_before()
             local space = box.space._space.index.name:get{'T'}
@@ -578,7 +578,7 @@ g.test_downgrade_sql_tuple_foreign_keys = function(cg)
     end)
 end
 
-g.test_downgrade_sql_tuple_foreign_keys = function(cg)
+g.test_downgrade_func_takes_raw_args = function(cg)
     cg.server:exec(function()
         local helper = require('test.box-luatest.downgrade_helper')
 

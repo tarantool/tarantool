@@ -783,27 +783,6 @@ g.test_default_body_decoders = function(_)
     t.assert_equals(type(httpc.decoders['application/msgpack']), 'function')
 end
 
--- Each of the httpc instance contains an independent copy of decoders table.
-g.test_body_decoders = function(_)
-    local mime_type = "application/yaml"
-
-    local httpc1 = client:new()
-    t.assert_equals(type(httpc1.decoders), 'table')
-    t.assert_not_equals(httpc1.decoders[mime_type], nil)
-    httpc1.decoders[mime_type] = nil
-
-    local httpc2 = client:new()
-    t.assert_not_equals(httpc2.decoders[mime_type], nil)
-end
-
-g.test_default_body_decoders = function(_)
-    local httpc = client:new()
-    t.assert_equals(type(httpc.decoders), 'table')
-    t.assert_equals(type(httpc.decoders['application/json']), 'function')
-    t.assert_equals(type(httpc.decoders['application/yaml']), 'function')
-    t.assert_equals(type(httpc.decoders['application/msgpack']), 'function')
-end
-
 g.test_encode_body_method_post_content_type_camelcase = function(cg)
     local url = cg.url
     local content_type = 'Application/JSON'

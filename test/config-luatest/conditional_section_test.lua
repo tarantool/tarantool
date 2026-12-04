@@ -168,7 +168,7 @@ end
 
 -- Verify that it is possible to set an option in a nested scope:
 -- say, for particular instance.
-g.test_basic = function(g)
+g.test_nested_scope = function(g)
     helpers.success_case(g, {
         options = {
             ['conditional'] = {

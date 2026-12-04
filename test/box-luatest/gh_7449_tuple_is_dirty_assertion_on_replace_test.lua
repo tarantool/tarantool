@@ -62,7 +62,7 @@ end
 Checks that replaced story (the one that was in secondary index 'sk2') does not
 suddenly get garbage collected during `replace` handling.
 ]]
-g.test_replaced_story_does_not_get_garbage_collected = function(cg)
+g.test_replaced_story_sk2_does_not_get_garbage_collected = function(cg)
     local stream1 = cg.server.net_box:new_stream()
     local stream2 = cg.server.net_box:new_stream()
 
