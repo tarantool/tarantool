@@ -72,6 +72,11 @@ concept value = std::is_nothrow_default_constructible_v<value_type_> && //
                 std::is_nothrow_move_assignable_v<value_type_> &&       //
                 std::is_nothrow_destructible_v<value_type_>;
 
+template <typename value_type_, typename key_type_, typename node_id_type_, typename distance_type_,
+          typename allocator_type_>
+    requires value<value_type_> && (compat::same_as<node_id_type_, u32_t> || compat::same_as<node_id_type_, u64_t>)
+struct transactional_ram_index;
+
 /** A batched metric's answer to one @c push: whether the candidate entered the
  *  staging of the current scoring round - a capacity answer, never a failure. */
 enum class metric_staging_t : bool {
@@ -601,6 +606,12 @@ struct ram_index {
   private:
     template <typename cursor_index_type_, synchronization_t cursor_synchronization_, typename cursor_allocator_type_>
     friend struct ram_cursor;
+
+    /** A snapshot reuses the private graph walk with its own node storage. */
+    template <typename payload_type_, typename identity_type_, typename id_type_, typename score_type_,
+              typename owner_allocator_type_>
+        requires value<payload_type_> && (compat::same_as<id_type_, u32_t> || compat::same_as<id_type_, u64_t>)
+    friend struct transactional_ram_index;
 
     /** The sharded index walks and scans its shards below one watermark per shard, and measures,
      *  closes and reopens their claims. */
@@ -4073,6 +4084,9 @@ struct ram_index {
         return {degree, status_t::success_k};
     }
 
+    /** Hints the next expansion's record while the current neighbor list is staged. */
+    void prefetch_node_(node_id_t node_id) const noexcept { prefetcher_.prefetch(&nodes_[node_id], sizeof(node_t)); }
+
     /** What a search walks: the IDs below its watermark snapshot, published for every reader. */
     struct snapshot_admission_t {
 
@@ -4146,12 +4160,13 @@ struct ram_index {
      *  unwired for the whole walk, so the re-rolls of unadmitted draws stop once they outnumber the
      *  IDs there.
      */
-    template <typename metric_type_, typename query_type_, typename admission_type_, typename context_type_,
-              typename fold_type_>
-    expected<walk_step_t> sample_landmarks_(query_type_ const& query, metric_type_& metric,
-                                            admission_type_ const& admission, std::size_t wanted,
-                                            std::size_t expansion_factor, context_type_& context, fold_type_&& fold,
-                                            compat::span<node_id_t const>& seeds) const noexcept {
+    template <typename graph_type_, typename metric_type_, typename query_type_, typename admission_type_,
+              typename context_type_, typename routing_type_, typename fold_type_>
+    static expected<walk_step_t> sample_landmarks_(graph_type_& graph, query_type_ const& query, metric_type_& metric,
+                                                   admission_type_ const& admission, std::size_t wanted,
+                                                   std::size_t expansion_factor, context_type_& context,
+                                                   routing_type_& routing, fold_type_&& fold,
+                                                   compat::span<node_id_t const>& seeds) noexcept {
         if (status_t const seen = context.visited.reserve(context.visited.size() + wanted); failed(seen)) {
             ++context.telemetry.saturated_walks;
             return {walk_step_t::exhausted_k, seen};
@@ -4188,7 +4203,7 @@ struct ram_index {
             metric.reset(query);
             std::size_t staged_count = 0;
             while (first + staged_count != drawn_count &&
-                   metric.push(published_value_of(context.staged_ids[first + staged_count])) ==
+                   metric.push(graph.published_value_of(context.staged_ids[first + staged_count])) ==
                        metric_staging_t::staged_k)
                 ++staged_count;
             if (!staged_count) return {walk_step_t::exhausted_k, status_t::success_k};
@@ -4200,7 +4215,7 @@ struct ram_index {
             if (demand == walk_demand_t::sated_k) return {walk_step_t::sated_k, status_t::success_k};
             for (std::size_t lane = 0; lane != staged_count; ++lane) {
                 scored_node_t const scored {context.staged_ids[first + lane], context.staged_distances[lane]};
-                [[maybe_unused]] bool const ranked = context.results.insert(scored_node_t {scored}, expansion_factor);
+                [[maybe_unused]] bool const ranked = routing.insert(scored_node_t {scored}, expansion_factor);
                 if (status_t const queued = context.frontier.insert(scored_node_t {scored}); failed(queued)) {
                     ++context.telemetry.saturated_walks;
                     return {walk_step_t::advanced_k, queued};
@@ -4218,12 +4233,12 @@ struct ram_index {
      *  early. A staging that fills mid-list scores its IDs through the fold into @p scored_count of
      *  the round's distances, so a metric of small staging scores as it goes and the round ranks
      *  once; @c sated_k once the fold ends the walk there. */
-    template <synchronization_t synchronization_, typename metric_type_, typename query_type_, typename admission_type_,
-              typename stopping_type_, typename context_type_, typename fold_type_>
-    walk_step_t expand_frontier_(query_type_ const& query, metric_type_& metric, admission_type_ const& admission,
-                                 std::size_t expansion_factor, std::size_t filling_nodes,
-                                 stopping_type_ const& stopping, context_type_& context, fold_type_&& fold,
-                                 std::size_t& scored_count) noexcept {
+    template <synchronization_t synchronization_, typename graph_type_, typename metric_type_, typename query_type_,
+              typename admission_type_, typename stopping_type_, typename context_type_, typename fold_type_>
+    static walk_step_t expand_frontier_(graph_type_& graph, query_type_ const& query, metric_type_& metric,
+                                        admission_type_ const& admission, std::size_t expansion_factor,
+                                        std::size_t filling_nodes, stopping_type_ const& stopping,
+                                        context_type_& context, fold_type_&& fold, std::size_t& scored_count) noexcept {
         context.staged_ids.clear();
         metric.reset(query);
         scored_count = 0;
@@ -4237,7 +4252,7 @@ struct ram_index {
             }
 
             std::size_t const segment_start = context.staged_ids.size();
-            auto const [degree, status] = copy_neighbors_<synchronization_>(best.node_id, context);
+            auto const [degree, status] = graph.template copy_neighbors_<synchronization_>(best.node_id, context);
             if (failed(status) || failed(context.visited.reserve(context.visited.size() + degree))) {
                 // Drop the raw neighbor list copy: only pushed, filtered IDs may reach the drain.
                 // The entry stays on the frontier - nothing is lost, only postponed.
@@ -4248,8 +4263,7 @@ struct ram_index {
             context.frontier.pop();
             // The next entry's record, not its neighbor list, which a writer may move until a copy
             // locks it.
-            if (!context.frontier.empty())
-                prefetcher_.prefetch(&nodes_[context.frontier.top().node_id], sizeof(node_t));
+            if (!context.frontier.empty()) graph.prefetch_node_(context.frontier.top().node_id);
 
             std::size_t kept = segment_start;
             for (std::size_t position = segment_start; position != segment_start + degree; ++position) {
@@ -4258,7 +4272,7 @@ struct ram_index {
                 // happens-before edge to its record, so a later query picks it up.
                 if (!admission.admits(neighbor_id)) continue;
                 if (context.visited.contains(neighbor_id)) continue;
-                if (metric.push(published_value_of(neighbor_id)) == metric_staging_t::refused_k) {
+                if (metric.push(graph.published_value_of(neighbor_id)) == metric_staging_t::refused_k) {
                     // A full staging scores what it holds at the round's radius and takes the rest
                     // of the list; the round still ranks once, at its end. Only a metric refusing
                     // an empty staging saturates the walk.
@@ -4269,7 +4283,7 @@ struct ram_index {
                     }
                     scored_count = kept;
                     metric.reset(query);
-                    if (metric.push(published_value_of(neighbor_id)) == metric_staging_t::refused_k) {
+                    if (metric.push(graph.published_value_of(neighbor_id)) == metric_staging_t::refused_k) {
                         context.staged_ids.resize_reserved(kept);
                         ++context.telemetry.saturated_walks;
                         return walk_step_t::saturated_k;
@@ -4405,6 +4419,30 @@ struct ram_index {
     void search_around_(query_type_ const& query, metric_type_& metric, admission_type_ const& admission,
                         std::size_t expansion_factor, std::size_t connectivity, stopping_type_ const& stopping,
                         context_type_& context, fold_type_&& fold, compat::span<node_id_t const> seeds = {}) noexcept {
+        search_around_in_<synchronization_>(*this, query, metric, admission, expansion_factor, connectivity, stopping,
+                                            context, fold, seeds);
+    }
+
+    /** The RAM walk over a row source, including an immutable transaction snapshot. */
+    template <synchronization_t synchronization_, typename graph_type_, typename metric_type_, typename query_type_,
+              typename admission_type_, typename stopping_type_, typename context_type_, typename fold_type_>
+    static void search_around_in_(graph_type_& graph, query_type_ const& query, metric_type_& metric,
+                                  admission_type_ const& admission, std::size_t expansion_factor,
+                                  std::size_t connectivity, stopping_type_ const& stopping, context_type_& context,
+                                  fold_type_&& fold, compat::span<node_id_t const> seeds = {}) noexcept {
+        search_around_ranked_in_<synchronization_>(graph, query, metric, admission, expansion_factor, connectivity,
+                                                   stopping, context, context.results, fold, seeds);
+    }
+
+    /** A filtered walk can rank its routing candidates independently of its sorted matches. */
+    template <synchronization_t synchronization_, typename graph_type_, typename metric_type_, typename query_type_,
+              typename admission_type_, typename stopping_type_, typename context_type_, typename routing_type_,
+              typename fold_type_>
+    static void search_around_ranked_in_(graph_type_& graph, query_type_ const& query, metric_type_& metric,
+                                         admission_type_ const& admission, std::size_t expansion_factor,
+                                         std::size_t connectivity, stopping_type_ const& stopping,
+                                         context_type_& context, routing_type_& routing, fold_type_&& fold,
+                                         compat::span<node_id_t const> seeds = {}) noexcept {
         // A round expands the nodes whose neighbors fill a walk's candidates, as `round_capacity`
         // sized.
         std::size_t const filling_nodes = divide_round_up(expansion_factor, connectivity);
@@ -4414,17 +4452,19 @@ struct ram_index {
             // candidates filled. Nothing left to seed from ends the walk.
             if (context.frontier.empty()) {
                 if (stopping.size() >= expansion_factor) return;
-                bool const restarting = !context.results.empty();
-                expected<walk_step_t> const seeded = sample_landmarks_(query, metric, admission, connectivity,
-                                                                       expansion_factor, context, fold, seeds);
+                bool const restarting = !routing.empty();
+                expected<walk_step_t> const seeded = sample_landmarks_(
+                    graph, query, metric, admission, connectivity, expansion_factor, context, routing, fold, seeds);
                 if (failed(seeded.status) || seeded.value != walk_step_t::advanced_k) return;
                 context.telemetry.restarts += restarting;
                 continue;
             }
-            walk_step_t const expanded = expand_frontier_<synchronization_>(
-                query, metric, admission, expansion_factor, filling_nodes, stopping, context, fold, scored_count);
+            walk_step_t const expanded = expand_frontier_<synchronization_>(graph, query, metric, admission,
+                                                                            expansion_factor, filling_nodes, stopping,
+                                                                            context, fold, scored_count);
             if (expanded == walk_step_t::exhausted_k || expanded == walk_step_t::sated_k) return;
-            walk_step_t const ranked = rank_round_(metric, scored_count, expansion_factor, stopping, context, fold);
+            walk_step_t const ranked = rank_round_(metric, scored_count, expansion_factor, stopping, context, routing,
+                                                   fold);
             if (expanded == walk_step_t::saturated_k || ranked != walk_step_t::advanced_k) return;
         }
     }
@@ -4439,9 +4479,9 @@ struct ram_index {
     /** Drains the metric's staging, the round's IDs from @p scored_count to @p staged_count , at
      *  the round's radius, and hands them to the fold, which may end the walk. */
     template <typename metric_type_, typename stopping_type_, typename context_type_, typename fold_type_>
-    walk_demand_t score_staged_(metric_type_& metric, std::size_t scored_count, std::size_t staged_count,
-                                std::size_t expansion_factor, stopping_type_ const& stopping, context_type_& context,
-                                fold_type_&& fold) const noexcept {
+    static walk_demand_t score_staged_(metric_type_& metric, std::size_t scored_count, std::size_t staged_count,
+                                       std::size_t expansion_factor, stopping_type_ const& stopping,
+                                       context_type_& context, fold_type_&& fold) noexcept {
         std::size_t const fresh_count = staged_count - scored_count;
         context.staged_distances.resize_reserved(staged_count);
         compat::span<distance_t> const fresh_distances {context.staged_distances.data() + scored_count, fresh_count};
@@ -4457,20 +4497,21 @@ struct ram_index {
     /** One round's scoring half: scores the staged IDs past the @p scored_count already scored, and
      *  pushes what improved the candidates into the frontier, shedding the frontier past the full
      *  candidates' radius first so the pushes fit. */
-    template <typename metric_type_, typename stopping_type_, typename context_type_, typename fold_type_>
-    walk_step_t rank_round_(metric_type_& metric, std::size_t scored_count, std::size_t expansion_factor,
-                            stopping_type_ const& stopping, context_type_& context, fold_type_&& fold) const noexcept {
+    template <typename metric_type_, typename stopping_type_, typename context_type_, typename routing_type_,
+              typename fold_type_>
+    static walk_step_t rank_round_(metric_type_& metric, std::size_t scored_count, std::size_t expansion_factor,
+                                   stopping_type_ const& stopping, context_type_& context, routing_type_& routing,
+                                   fold_type_&& fold) noexcept {
         std::size_t const staged_count = context.staged_ids.size();
         if (!staged_count) return walk_step_t::advanced_k;
         if (staged_count != scored_count && score_staged_(metric, scored_count, staged_count, expansion_factor,
                                                           stopping, context, fold) == walk_demand_t::sated_k)
             return walk_step_t::sated_k;
-        if (context.results.size() == expansion_factor &&
-            context.frontier.capacity() - context.frontier.size() < staged_count)
-            context.frontier.erase_below(context.results.top());
+        if (routing.size() == expansion_factor && context.frontier.capacity() - context.frontier.size() < staged_count)
+            context.frontier.erase_below(routing.top());
         for (std::size_t lane = 0; lane != staged_count; ++lane) {
             scored_node_t const scored {context.staged_ids[lane], context.staged_distances[lane]};
-            if (!context.results.insert(scored_node_t {scored}, expansion_factor)) continue;
+            if (!routing.insert(scored_node_t {scored}, expansion_factor)) continue;
             if (failed(context.frontier.insert(scored_node_t {scored}))) {
                 ++context.telemetry.saturated_walks;
                 return walk_step_t::saturated_k;
