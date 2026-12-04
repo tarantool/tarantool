@@ -127,7 +127,7 @@ g.test_json = function(cg)
     end)
 end
 
-g.test_multipart = function(cg)
+g.test_multipart_array_path = function(cg)
     cg.server:exec(function()
         local s = box.space.test
         s:create_index('sk', {

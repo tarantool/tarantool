@@ -301,7 +301,7 @@ p = t.group('other_types_default_value_encoding', {
     {type = 'bytes', value = ''},
 })
 
-p.test_numeric_types_default_value_encoding = function(cg)
+p.test_other_types_default_value_encoding = function(cg)
     local protocol = protobuf.protocol({
         protobuf.message('test', {val = {cg.params.type, 1}})
     })

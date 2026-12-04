@@ -94,7 +94,7 @@ g.test_repeatable_upsert_primary_idx = function()
     end)
 end
 
-g.test_repeatable_upsert_primary_idx = function()
+g.test_repeatable_upsert_secondary_idx = function()
    g.server:exec(function()
        local txn_proxy = require('test.box.lua.txn_proxy')
 

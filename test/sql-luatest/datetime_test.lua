@@ -657,7 +657,7 @@ g.test_datetime_15_31 = function()
     end)
 end
 
-g.test_datetime_15_16 = function()
+g.test_datetime_15_32 = function()
     g.server:exec(function()
         local dt = require('datetime')
         local dt1 = dt.new({year = 2001, month = 1, day = 1, hour = 1})

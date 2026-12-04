@@ -473,7 +473,7 @@ g_very_old_term.test_promote_split_brain_without_data = function(cg)
     test_promote_split_brain(cg, false)
 end
 
-g_very_old_term.test_promote_split_brain_without_data = function(cg)
+g_very_old_term.test_promote_split_brain_with_data = function(cg)
     -- Test, that replication won't be recovered after split-brain is
     -- encountered. Data should remain the same, as it was before merging
     -- separated parts.
