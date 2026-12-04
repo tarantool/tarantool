@@ -87,7 +87,7 @@ struct memtx_sort_data_reader {
 	/** The information about the sort data entries. */
 	struct mh_memtx_sort_data_entries_t *entries;
 	/** The currently handled sort data entry, NULL if space is skipped. */
-	struct memtx_sort_data_entry *curr_entry;
+	const struct memtx_sort_data_entry *curr_entry;
 	/** The old to new tuple address map used on recovery of a space. */
 	struct mh_ptrptr_t *old2new;
 	/** The buffer to use on fread. */
@@ -533,7 +533,7 @@ memtx_sort_data_reader_space_init(struct memtx_sort_data_reader *reader,
 	}
 
 	/* Seek to the PK data and save the entry info to access later. */
-	struct memtx_sort_data_entry *entry =
+	const struct memtx_sort_data_entry *entry =
 		mh_memtx_sort_data_entries_node(reader->entries, i);
 	if (fseek(reader->fp, entry->offset, SEEK_SET) != 0) {
 		diag_set(SystemError, "%s: space %u PK seek failed",
@@ -608,7 +608,7 @@ memtx_sort_data_reader_seek(struct memtx_sort_data_reader *reader,
 		return 0;
 	}
 
-	struct memtx_sort_data_entry *entry =
+	const struct memtx_sort_data_entry *entry =
 		mh_memtx_sort_data_entries_node(reader->entries, i);
 	if (fseek(reader->fp, entry->offset, SEEK_SET) != 0) {
 		diag_set(SystemError, "%s: space %u index %u seek failed",
@@ -632,7 +632,7 @@ int
 memtx_sort_data_reader_get(struct memtx_sort_data_reader *reader,
 			   void *buffer, long expected_data_size)
 {
-	struct memtx_sort_data_entry *entry = reader->curr_entry;
+	const struct memtx_sort_data_entry *entry = reader->curr_entry;
 	assert(entry != NULL); /* Only called if sort data exists. */
 	if (entry->psize != expected_data_size) {
 		diag_set(ClientError, ER_INVALID_SORTDATA_FILE,

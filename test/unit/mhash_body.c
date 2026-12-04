@@ -1,6 +1,5 @@
 #define set(x) ({							\
-	k = put(x);							\
-	val(k) = (x) << 1;						\
+	k = put((x), (x) << 1);						\
 })
 
 

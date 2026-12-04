@@ -213,14 +213,20 @@ memtx_tx_story_key_hash(const struct tuple *a)
 		return u ^ (u >> 32);
 }
 
+/** Node in mh_history_t. */
+struct mh_history_node {
+	/** Pointer to the story. */
+	struct memtx_story *story;
+};
+
 #define mh_name _history
 #define mh_key_t struct tuple *
-#define mh_node_t struct memtx_story *
+#define mh_node_t struct mh_history_node
 #define mh_arg_t int
-#define mh_hash(a, arg) (memtx_tx_story_key_hash((*(a))->tuple))
+#define mh_hash(a, arg) (memtx_tx_story_key_hash((a)->story->tuple))
 #define mh_hash_key(a, arg) (memtx_tx_story_key_hash(a))
-#define mh_cmp(a, b, arg) ((*(a))->tuple != (*(b))->tuple)
-#define mh_cmp_key(a, b, arg) ((a) != (*(b))->tuple)
+#define mh_cmp(a, b, arg) ((a)->story->tuple != (b)->story->tuple)
+#define mh_cmp_key(a, b, arg) ((a) != (b)->story->tuple)
 #define MH_SOURCE
 #include "salad/mhash.h"
 
@@ -516,14 +522,20 @@ point_hole_storage_key_equal(const struct point_hole_key *key,
  * it is simply added to the headless list in existing point_hole_item.
  */
 
+/** Node in mh_point_holes_t. */
+struct mh_point_holes_node {
+	/** Pointer to the item. */
+	struct point_hole_item *item;
+};
+
 #define mh_name _point_holes
 #define mh_key_t struct point_hole_key *
-#define mh_node_t struct point_hole_item *
+#define mh_node_t struct mh_point_holes_node
 #define mh_arg_t int
-#define mh_hash(a, arg) ((*(a))->hash)
+#define mh_hash(a, arg) ((a)->item->hash)
 #define mh_hash_key(a, arg) ( point_hole_storage_key_hash(a) )
-#define mh_cmp(a, b, arg) point_hole_storage_equal(*(a), *(b))
-#define mh_cmp_key(a, b, arg) point_hole_storage_key_equal((a), *(b))
+#define mh_cmp(a, b, arg) point_hole_storage_equal((a)->item, (b)->item)
+#define mh_cmp_key(a, b, arg) point_hole_storage_key_equal((a), (b)->item)
 #define MH_SOURCE
 #include "salad/mhash.h"
 
@@ -1411,11 +1423,10 @@ memtx_tx_story_new(struct space *space, struct tuple *tuple)
 	story->tuple = tuple;
 	story->space = space;
 
-	const struct memtx_story **put_story =
-		(const struct memtx_story **) &story;
-	struct memtx_story *replaced = NULL;
-	struct memtx_story **preplaced = &replaced;
-	mh_history_put(txm.history, put_story, &preplaced, 0);
+	struct mh_history_node put_story = {.story = story};
+	struct mh_history_node replaced;
+	struct mh_history_node *preplaced = &replaced;
+	mh_history_put(txm.history, &put_story, &preplaced, 0);
 	assert(preplaced == NULL);
 	tuple_set_flag(tuple, TUPLE_IS_DIRTY);
 	tuple_ref(tuple);
@@ -1516,7 +1527,7 @@ memtx_tx_story_get(struct tuple *tuple)
 	assert(tuple_has_flag(tuple, TUPLE_IS_DIRTY));
 	mh_int_t pos = mh_history_find(txm.history, tuple, 0);
 	assert(pos != mh_end(txm.history));
-	struct memtx_story *story = *mh_history_node(txm.history, pos);
+	struct memtx_story *story = mh_history_node(txm.history, pos)->story;
 	if (story->add_stmt != NULL)
 		assert(story->add_psn == story->add_stmt->txn->psn);
 	if (story->del_stmt != NULL)
@@ -2278,7 +2289,7 @@ memtx_tx_handle_point_hole_write(struct memtx_story_link *link)
 	mh_int_t pos = mh_point_holes_find(ht, &key, 0);
 	if (pos == mh_end(ht))
 		return;
-	struct point_hole_item *item = *mh_point_holes_node(ht, pos);
+	struct point_hole_item *item = mh_point_holes_node(ht, pos)->item;
 	/*
 	 * Remove from the storage before deleting the element because
 	 * it still can be used under the hood.
@@ -4285,19 +4296,18 @@ point_hole_storage_new(struct index *index, const char *key,
 	object->hash = point_hole_storage_combine_index_and_tuple_hash(index,
 								       hash);
 
-	const struct point_hole_item **put =
-		(const struct point_hole_item **) &object;
-	struct point_hole_item *replaced = NULL;
-	struct point_hole_item **preplaced = &replaced;
-	mh_point_holes_put(txm.point_holes, put, &preplaced, 0);
+	struct mh_point_holes_node put = {.item = object};
+	struct mh_point_holes_node replaced;
+	struct mh_point_holes_node *preplaced = &replaced;
+	mh_point_holes_put(txm.point_holes, &put, &preplaced, 0);
 	if (preplaced != NULL) {
 		/*
 		 * The item in hash table was overwitten. It's OK, but
 		 * we need replaced item to the item list.
 		 * */
-		rlist_add(&replaced->ring, &object->ring);
-		assert(replaced->is_head);
-		replaced->is_head = false;
+		rlist_add(&replaced.item->ring, &object->ring);
+		assert(replaced.item->is_head);
+		replaced.item->is_head = false;
 	}
 	rlist_add(&txn->point_holes_list, &object->in_point_holes_list);
 }
@@ -4321,21 +4331,19 @@ point_hole_storage_delete(struct point_hole_item *object)
 		struct point_hole_item *another =
 			rlist_next_entry(object, ring);
 
-		const struct point_hole_item **put =
-			(const struct point_hole_item **) &another;
-		struct point_hole_item *replaced = NULL;
-		struct point_hole_item **preplaced = &replaced;
-		mh_point_holes_put(txm.point_holes, put, &preplaced, 0);
-		assert(replaced == object);
+		struct mh_point_holes_node put = {.item = another};
+		struct mh_point_holes_node replaced;
+		struct mh_point_holes_node *preplaced = &replaced;
+		mh_point_holes_put(txm.point_holes, &put, &preplaced, 0);
+		assert(replaced.item == object);
 		another->is_head = true;
 	} else {
 		/*
 		 * Hash table point to this item, and it's the last in the
 		 * list. We have to remove the item from the hash table.
 		 */
-		const struct point_hole_item **key =
-			(const struct point_hole_item **)&object;
-		mh_int_t pos = mh_point_holes_get(txm.point_holes, key, 0);
+		struct mh_point_holes_node node = {.item = object};
+		mh_int_t pos = mh_point_holes_get(txm.point_holes, &node, 0);
 		assert(pos != mh_end(txm.point_holes));
 		mh_point_holes_del(txm.point_holes, pos, 0);
 	}
@@ -4918,7 +4926,7 @@ memtx_tx_snapshot_clarify_slow(struct memtx_tx_snapshot_cleaner *cleaner,
 	mh_int_t pos = mh_snapshot_cleaner_find(ht, &key, cleaner->index);
 	if (pos == mh_end(ht))
 		return entry;
-	struct memtx_tx_snapshot_cleaner_entry *cleaner_entry =
+	const struct memtx_tx_snapshot_cleaner_entry *cleaner_entry =
 		mh_snapshot_cleaner_node(ht, pos);
 	assert(memtx_tx_snapshot_cleaner_entry_equal(&cleaner_entry->from,
 						     &key, cleaner->index));
@@ -4938,7 +4946,7 @@ memtx_tx_snapshot_cleaner_destroy(struct memtx_tx_snapshot_cleaner *cleaner)
 	    cleaner->index->def->key_def->for_func_index) {
 		mh_int_t i;
 		mh_foreach(cleaner->ht, i) {
-			struct memtx_tx_snapshot_cleaner_entry *entry =
+			const struct memtx_tx_snapshot_cleaner_entry *entry =
 				mh_snapshot_cleaner_node(cleaner->ht, i);
 			tuple_unref((struct tuple *)entry->from.key_data);
 		}
@@ -4970,7 +4978,7 @@ memtx_tx_snapshot_invisible_count_matching_until_slow(
 	struct mh_snapshot_cleaner_t *ht = cleaner->ht;
 	mh_int_t i;
 	mh_foreach(ht, i) {
-		struct memtx_tx_snapshot_cleaner_entry *entry =
+		const struct memtx_tx_snapshot_cleaner_entry *entry =
 			mh_snapshot_cleaner_node(ht, i);
 		if (entry->is_duplicate)
 			continue;
