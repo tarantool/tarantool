@@ -41,6 +41,7 @@ set(BOX_FILES
     lua/error_stub.lua
     lua/index_stub.lua
     lua/info_stub.lua
+    lua/iproto_stub.lua
     lua/read_view.lua
     lua/session.lua
 )
