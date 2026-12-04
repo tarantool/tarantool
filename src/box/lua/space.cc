@@ -616,13 +616,16 @@ lbox_fillspace(struct lua_State *L, struct space *space, int i)
 			assert(! lua_isnil(L, -1));
 		}
 
-		if (index_def->type == HASH || index_def->type == TREE) {
+		if (index_def->type == HASH || index_def->type == TREE)
 			lua_pushboolean(L, index_opts->is_unique);
-			lua_setfield(L, -2, "unique");
-		} else if (index_def->type == RTREE) {
+		else
+			lua_pushnil(L);
+		lua_setfield(L, -2, "unique");
+		if (index_def->type == RTREE || index_def->type == VECTOR)
 			lua_pushnumber(L, index_opts->dimension);
-			lua_setfield(L, -2, "dimension");
-		}
+		else
+			lua_pushnil(L);
+		lua_setfield(L, -2, "dimension");
 		if (space_is_memtx(space) && index_def->type == TREE) {
 			lua_pushboolean(L, index_opts->hint == INDEX_HINT_ON);
 			lua_setfield(L, -2, "hint");

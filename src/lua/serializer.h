@@ -414,6 +414,11 @@ luaL_checkfield(struct lua_State *L, struct luaL_serializer *cfg, int idx,
 		luaT_error(L);
 }
 
+/** Check the top value for text output, converting embeddings to arrays. */
+void
+luaL_checkfield_text(struct lua_State *L, struct luaL_serializer *cfg,
+		     struct luaL_field *field);
+
 /* }}} Fill luaL_field */
 
 /* {{{ Set map / array hint */

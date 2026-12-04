@@ -39,8 +39,10 @@
 #include "box/authentication.h"
 #include "box/box.h"
 #include "box/errcode.h"
+#include "box/index.h"
 #include "box/lua/tuple.h"
 #include "box/memtx_tx.h"
+#include "box/memtx_vector.h"
 #include "box/port.h"
 #include "box/space_cache.h"
 #include "box/tuple.h"
@@ -426,6 +428,98 @@ lbox_prepare_auth(lua_State *L)
 
 /* }}} */
 
+/** Check the range before converting a Lua number to an unsigned integer. */
+static uint32_t
+lbox_vector_check_uint32(lua_State *L, int arg)
+{
+	double value = lua_tonumber(L, arg);
+	if (lua_type(L, arg) != LUA_TNUMBER ||
+	    !(value >= 0 && value <= UINT32_MAX) || (uint32_t)value != value)
+		luaL_argerror(L, arg, "expected an unsigned 32-bit integer");
+	return (uint32_t)value;
+}
+
+/** Rebuild the graph outside a user transaction. */
+static int
+lbox_vector_rebuild(lua_State *L)
+{
+	if (lua_gettop(L) != 2)
+		return luaL_error(L, "Usage: box.internal.vector_rebuild("
+				  "space_id, index_id)");
+	uint32_t space_id = lbox_vector_check_uint32(L, 1);
+	uint32_t index_id = lbox_vector_check_uint32(L, 2);
+	if (box_index_rebuild(space_id, index_id) != 0)
+		return luaT_error(L);
+	return 0;
+}
+
+/** Search a VECTOR index and optionally return each tuple's distance. */
+static int
+lbox_vector_search(lua_State *L)
+{
+	if (lua_gettop(L) != 9 || lua_type(L, 5) != LUA_TNUMBER ||
+	    !(lua_isnil(L, 7) || lua_type(L, 7) == LUA_TSTRING) ||
+	    !lua_isboolean(L, 9)) {
+		return luaL_error(L, "Usage: box.internal.vector_search("
+				  "space_id, index_id, key, limit, timeout, "
+				  "ef_search, filter_field, filter_values, "
+				  "with_distance)");
+	}
+	uint32_t space_id = lbox_vector_check_uint32(L, 1);
+	uint32_t index_id = lbox_vector_check_uint32(L, 2);
+	bool with_distance = lua_toboolean(L, 9);
+	struct memtx_vector_search_opts opts = {};
+	opts.limit = lbox_vector_check_uint32(L, 4);
+	opts.timeout = lua_tonumber(L, 5);
+	opts.ef_search = lbox_vector_check_uint32(L, 6);
+	size_t name_len;
+	const char *field_name = lua_tolstring(L, 7, &name_len);
+	struct region *region = &fiber()->gc;
+	size_t svp = region_used(region);
+	size_t size;
+	struct port port;
+	double *distances = NULL;
+	uint32_t count;
+	opts.key = lbox_encode_tuple_on_gc(L, 3, &size);
+	if (opts.key == NULL)
+		goto fail;
+	opts.key_end = opts.key + size;
+	if (!lua_isnil(L, 8)) {
+		opts.filter = lbox_encode_tuple_on_gc(L, 8, &size);
+		if (opts.filter == NULL)
+			goto fail;
+		opts.filter_end = opts.filter + size;
+	}
+	if (with_distance && opts.limit > 0 && opts.limit <= 1024) {
+		distances = region_alloc_array(region, double, opts.limit,
+					       &size);
+		if (distances == NULL) {
+			diag_set(OutOfMemory, size, "region_alloc_array",
+				 "VECTOR distances");
+			goto fail;
+		}
+	}
+	if (box_vector_search(space_id, index_id, &opts, field_name, name_len,
+			      &port, distances) != 0)
+		goto fail;
+	count = ((struct port_c *)&port)->size;
+	port_dump_lua(&port, L, PORT_DUMP_LUA_MODE_TABLE);
+	port_destroy(&port);
+	if (with_distance) {
+		lua_pushnil(L);
+		lua_createtable(L, count, 0);
+		for (uint32_t i = 0; i < count; ++i) {
+			lua_pushnumber(L, distances[i]);
+			lua_rawseti(L, -2, i + 1);
+		}
+	}
+	region_truncate(region, svp);
+	return with_distance ? 3 : 1;
+fail:
+	region_truncate(region, svp);
+	return luaT_error(L);
+}
+
 /** {{{ Lua/C implementation of index:select(): used only by Vinyl **/
 
 static int
@@ -572,6 +666,8 @@ box_lua_misc_init(struct lua_State *L)
 	static const struct luaL_Reg boxlib_internal[] = {
 		{"prepare_auth", lbox_prepare_auth},
 		{"select", lbox_select},
+		{"vector_search", lbox_vector_search},
+		{"vector_rebuild", lbox_vector_rebuild},
 		{"txn_set_isolation", lbox_txn_set_isolation},
 		{"generate_space_id", lbox_generate_space_id},
 		{"generate_func_id", lbox_generate_func_id},

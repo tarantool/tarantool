@@ -43,6 +43,7 @@
 #include "txn.h"
 #include "memtx_tx.h"
 #include "memtx_tree.h"
+#include "memtx_vector.h"
 #include "iproto_constants.h"
 #include "xrow.h"
 #include "xstream.h"
@@ -825,6 +826,23 @@ memtx_engine_prepare(struct engine *engine, struct txn *txn)
 	return 0;
 }
 
+/** Release retired versions in the indexes which originally held them. */
+static void
+memtx_engine_commit_vector_bindings(struct memtx_stmt_rollback_info *undo)
+{
+	for (auto *ref = undo->vector_indexes; ref != NULL; ref = ref->next) {
+		if (ref->tuple != NULL) {
+			memtx_vector_index_gc_tuple(ref->index, ref->tuple);
+			continue;
+		}
+		struct tuple *tuple;
+		memtx_tuple_list_foreach(undo->old_tuples, tuple, {
+			if (tuple != undo->new_tuple)
+				memtx_vector_index_gc_tuple(ref->index, tuple);
+		});
+	}
+}
+
 static void
 memtx_engine_commit(struct engine *engine, struct txn *txn)
 {
@@ -839,6 +857,7 @@ memtx_engine_commit(struct engine *engine, struct txn *txn)
 		struct memtx_stmt_rollback_info *undo =
 			(typeof(undo))stmt->engine_savepoint;
 		if (undo != NULL) {
+			memtx_engine_commit_vector_bindings(undo);
 			struct space *space = stmt->space;
 			struct tuple *old_tuple;
 			memtx_tuple_list_foreach(undo->old_tuples, old_tuple, {
@@ -855,7 +874,6 @@ memtx_engine_rollback_statement(struct engine *engine, struct txn *txn,
 				struct txn_stmt *stmt)
 {
 	(void)engine;
-	(void)txn;
 	/* Only roll back the changes if they were made. */
 	if (stmt->engine_savepoint == NULL)
 		return;
@@ -891,6 +909,9 @@ memtx_engine_rollback_statement(struct engine *engine, struct txn *txn,
 	if (memtx_tx_manager_use_mvcc_engine)
 		return memtx_tx_history_rollback_stmt(stmt);
 
+	if (txn->psn != 0 && txn->psn < memtx_space->vector_build_psn)
+		memtx_space->vector_build_psn = 0;
+
 	if (memtx_space->replace == memtx_space_replace_all_keys)
 		index_count = space->index_count;
 	else if (memtx_space->replace == memtx_space_replace_primary_key)
@@ -910,6 +931,9 @@ memtx_engine_rollback_statement(struct engine *engine, struct txn *txn,
 				panic("failed to rollback change");
 			}
 		});
+		if (index->def->type == VECTOR && new_tuple != NULL &&
+		    (old_tuples == NULL || old_tuples->tuple != new_tuple))
+			memtx_vector_index_gc_tuple(index, new_tuple);
 	}
 
 	memtx_tuple_list_foreach(old_tuples, old_tuple, {

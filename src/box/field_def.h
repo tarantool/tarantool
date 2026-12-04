@@ -84,6 +84,7 @@ enum field_type {
 	FIELD_TYPE_DECIMAL64,
 	FIELD_TYPE_DECIMAL128,
 	FIELD_TYPE_DECIMAL256,
+	FIELD_TYPE_EMBEDDING,
 	field_type_MAX
 };
 
@@ -226,6 +227,8 @@ field_mp_type_is_compatible(enum field_type type, const char *data,
 		mp_decode_extl(&data, &ext_type);
 		if (ext_type >= 0) {
 			assert(ext_type != MP_COMPRESSION);
+			if ((size_t)ext_type >= CHAR_BIT * sizeof(mask))
+				return type == FIELD_TYPE_ANY;
 			mask = field_ext_type[type];
 			return (mask & (1U << ext_type)) != 0;
 		} else {

@@ -784,7 +784,7 @@ dump_node(struct lua_dumper *d, struct node *nd, int indent)
 		return -1;
 
 	memset(field, 0, sizeof(*field));
-	luaL_checkfield(d->L, d->cfg, lua_gettop(d->L), field);
+	luaL_checkfield_text(d->L, d->cfg, field);
 
 	switch (field->type) {
 	case MP_NIL:

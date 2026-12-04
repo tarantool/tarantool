@@ -1249,6 +1249,14 @@ space_metatable = function(remote)
     return { __index = methods, __metatable = false }
 end
 
+-- Convert the numeric cdata accepted by check_param_table() for the encoder.
+local function normalize_select_number(value)
+    if type(value) == 'cdata' then
+        return tonumber(tonumber64(value))
+    end
+    return value
+end
+
 index_metatable = function(remote)
     local methods = {}
 
@@ -1259,6 +1267,8 @@ index_metatable = function(remote)
                             (type(key) == 'table' and #key == 0))
         local iterator, offset, limit, after, fetch_pos =
             check_select_opts(opts, key_is_nil)
+        offset = normalize_select_number(offset)
+        limit = normalize_select_number(limit)
         if (after ~= nil or fetch_pos)
                 and not remote.peer_protocol_features.pagination then
             return box.error(box.error.UNSUPPORTED, "Remote server",

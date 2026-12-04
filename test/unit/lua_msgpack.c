@@ -2,6 +2,7 @@
 
 #include "core/assoc.h"
 #include "core/cord_buf.h"
+#include "core/exception.h"
 #include "core/fiber.h"
 #include "core/memory.h"
 #include "core/mp_ctx.h"
@@ -68,6 +69,38 @@ test_encode_ext(lua_State *L)
 	mp_ctx_destroy(&ctx);
 	cord_ibuf_drop(ibuf);
 	mh_strnu32_delete(translation);
+
+	footer();
+	check_plan();
+}
+
+static void *
+reserve_nothing(void *ctx, size_t *size)
+{
+	(void)ctx;
+	*size = 0;
+	return NULL;
+}
+
+static void
+test_encode_embedding_oom(lua_State *L)
+{
+	plan(3);
+	header();
+
+	struct mpstream stream;
+	mpstream_init(&stream, NULL, reserve_nothing, NULL,
+		      mpstream_error_mock, NULL);
+	luaT_pushembedding(L, "\0\0\x80\x3f", 4);
+	int rc = luamp_encode_with_ctx(L, luaL_msgpack_default, &stream, -1,
+				       NULL, NULL);
+	is(rc, -1, "encoder propagates the reserve failure");
+	lua_pop(L, 1);
+	struct error *err = diag_last_error(diag_get());
+	ok(err != NULL && err->type == &type_OutOfMemory,
+	   "failed reserve reports an out of memory error");
+	ok(stream.pos == NULL, "encoder leaves the empty stream untouched");
+	diag_clear(diag_get());
 
 	footer();
 	check_plan();
@@ -202,7 +235,7 @@ test_translation_in_indexation(struct lua_State *L)
 int
 main(void)
 {
-	plan(3);
+	plan(4);
 	header();
 
 	struct lua_State *L = luaT_newteststate();
@@ -217,6 +250,7 @@ main(void)
 	lua_pop(L, 1);
 
 	test_encode_ext(L);
+	test_encode_embedding_oom(L);
 	test_translation_in_encoding(L);
 	test_translation_in_indexation(L);
 

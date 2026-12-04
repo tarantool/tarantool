@@ -27,6 +27,31 @@ net_g.after_each(function(cg)
     end)
 end)
 
+net_g.test_select_uint32_options = function(cg)
+    cg.server:exec(function()
+        local s = box.space.s
+        s:create_index('pk')
+        s:insert{1}
+        s:insert{2}
+    end)
+    local ffi = require('ffi')
+    local s = cg.server.net_box.space.s
+    for _, name in ipairs({'offset', 'limit'}) do
+        for _, value in ipairs({-1, 0.5, 2^32, math.huge, 0/0,
+                                4294967296ULL, ffi.new('double', 0.5)}) do
+            t.assert_error_covers({type = 'IllegalParams',
+                                   message = name .. ' must be an unsigned ' ..
+                                             '32-bit integer'},
+                                  s.select, s, nil,
+                                  {[name] = value, is_async = true})
+        end
+    end
+    t.assert_equals(s:select(nil, {limit = 0}), {})
+    t.assert_equals(s:select(nil, {limit = 2^32 - 1, offset = 0}), {{1}, {2}})
+    t.assert_equals(s:select(nil, {offset = 2^32 - 1}), {})
+    t.assert_equals(s:select(nil, {limit = 1ULL, offset = 1ULL}), {{2}})
+end
+
 net_g.test_net_box_simple = function(cg)
     cg.server:exec(function()
         local s = box.space.s

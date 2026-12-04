@@ -3,6 +3,7 @@
 local ffi = require('ffi')
 local msgpack = require('msgpack')
 local msgpackffi = require('msgpackffi')
+local embedding = require('experimental.embedding')
 local fun = require('fun')
 local log = require('log')
 local buffer = require('buffer')
@@ -24,6 +25,8 @@ local check_primary_index = box.internal.check_primary_index
 local check_iterator_type = box.internal.check_iterator_type
 local check_pairs_opts = box.internal.check_pairs_opts
 local check_select_opts = box.internal.check_select_opts
+local check_vector_limit = box.internal.check_vector_limit
+local check_vector_select_opts = box.internal.check_vector_select_opts
 local normalize_txn_isolation_level = box.internal.normalize_txn_isolation_level
 local normalize_constraint = box.internal.tuple_format.normalize_constraint
 local normalize_foreign_key = box.internal.tuple_format.normalize_foreign_key
@@ -1168,8 +1171,7 @@ local function is_multikey_index(parts)
 end
 
 --
--- check_param_table() template for alter index,
--- includes all index options.
+-- check_param_table() template for alter index.
 --
 local alter_index_template = {
     id = 'number',
@@ -1183,11 +1185,12 @@ for k, v in pairs(index_options) do
 end
 
 --
--- check_param_table() template for create_index(), includes
--- all index options and if_not_exists specifier
+-- check_param_table() template for create_index().
 --
 local create_index_template = table.deepcopy(alter_index_template)
 create_index_template.if_not_exists = "boolean"
+create_index_template.algorithm = 'string'
+create_index_template.opts = 'table'
 
 -- Find a function id by given function name
 local function func_id_by_name(func_name, level)
@@ -1269,11 +1272,14 @@ box.schema.index.create = atomic_wrapper(function(space_id, name, options)
     options = update_param_table(options, options_defaults)
     local type_dependent_defaults = {
         rtree = {parts = { 2, 'array' }, unique = false},
+        vector = {parts = { 2, 'embedding' }, unique = false},
         bitset = {parts = { 2, 'unsigned' }, unique = false},
         other = {parts = { 1, 'unsigned' }, unique = true},
     }
-    options_defaults = type_dependent_defaults[options.type]
-            or type_dependent_defaults.other
+    local is_vector = options.type:lower() == 'vector'
+    options_defaults = type_dependent_defaults[is_vector and 'vector' or
+                                              options.type] or
+                       type_dependent_defaults.other
     if not options.parts then
         local fieldno = options_defaults.parts[1]
         if #format >= fieldno then
@@ -1332,6 +1338,8 @@ box.schema.index.create = atomic_wrapper(function(space_id, name, options)
             dimension = options.dimension,
             unique = options.unique,
             distance = options.distance,
+            algorithm = options.algorithm,
+            opts = options.opts,
             page_size = options.page_size,
             range_size = options.range_size,
             run_count_per_level = options.run_count_per_level,
@@ -1342,6 +1350,9 @@ box.schema.index.create = atomic_wrapper(function(space_id, name, options)
             covers = options.covers,
             aggregates = options.aggregates,
     }
+    if is_vector and options.opts ~= nil and next(options.opts) == nil then
+        index_opts.opts = utils.setmap({})
+    end
     local field_type_aliases = {
         num = 'unsigned'; -- Deprecated since 1.7.2
         uint = 'unsigned';
@@ -2169,11 +2180,126 @@ base_index_mt.get_luac = function(index, key)
     return internal.get(index.space_id, index.id, key)
 end
 
+-- Bound the input before MsgPack encoding, including sparse tables.
+-- A serialization metatable must not change the validated array.
+local function vector_search_array(array, limit)
+    local count = 0
+    local last = 0
+    local copy = getmetatable(array) ~= nil and {} or nil
+    for k, v in next, array do
+        if type(k) ~= 'number' or k < 1 or k > limit or k % 1 ~= 0 or
+           (type(v) ~= 'number' and
+            (type(v) ~= 'cdata' or tonumber(v) == nil)) then
+            return nil
+        end
+        count = count + 1
+        last = math.max(last, k)
+        if copy ~= nil then
+            copy[k] = v
+        end
+    end
+    if count == last then
+        return copy or array
+    end
+end
+
+base_index_mt.search = function(index, query, opts)
+    check_index_arg(index, 'search', 2)
+    local function invalid(message)
+        box.error(box.error.ILLEGAL_PARAMS, message, 3)
+    end
+    if index.type ~= 'VECTOR' then
+        box.error(box.error.UNSUPPORTED, index.type .. ' index', 'search()', 2)
+    end
+    if type(query) == 'table' then
+        query = vector_search_array(query, 4096)
+    elseif not embedding.is(query) then
+        query = nil
+    end
+    if query == nil then
+        invalid('VECTOR query must be a dense numeric array or embedding')
+    end
+    if opts == nil then
+        opts = {}
+    end
+    if type(opts) ~= 'table' then
+        invalid('VECTOR search options must be a table')
+    end
+    for name in pairs(opts) do
+        if name ~= 'limit' and
+           name ~= 'with_distance' and name ~= 'timeout' and
+           name ~= 'filter' and name ~= 'opts' then
+            invalid('Unknown VECTOR search option: ' .. tostring(name))
+        end
+    end
+    local limit = check_vector_limit(opts.limit, 2)
+    local with_distance = opts.with_distance
+    if with_distance ~= nil and type(with_distance) ~= 'boolean' then
+        invalid('VECTOR with_distance must be boolean')
+    end
+    local timeout = opts.timeout
+    if timeout == nil then
+        timeout = 1
+    end
+    if type(timeout) ~= 'number' or timeout ~= timeout or
+       timeout <= 0 or timeout > 30 then
+        invalid('VECTOR timeout must be in (0, 30]')
+    end
+    local ef_search = 0
+    local algorithm_opts = opts.opts
+    if algorithm_opts ~= nil then
+        if type(algorithm_opts) ~= 'table' then
+            invalid('VECTOR opts must be a table')
+        end
+        for name in pairs(algorithm_opts) do
+            if name ~= 'ef_search' then
+                invalid('Unknown VECTOR search option: ' .. tostring(name))
+            end
+        end
+        ef_search = algorithm_opts.ef_search
+        if ef_search == nil then
+            invalid('VECTOR opts requires ef_search')
+        end
+        if type(ef_search) ~= 'number' or ef_search % 1 ~= 0 or
+           ef_search < 1 or ef_search > 8192 then
+            invalid('VECTOR ef_search must be in [1, 8192]')
+        end
+    end
+    local filter_field
+    local filter_values
+    local filter = opts.filter
+    if filter ~= nil then
+        if type(filter) == 'table' then
+            filter_field, filter_values = filter.field, filter.values
+        end
+        if type(filter_field) ~= 'string' or type(filter_values) ~= 'table' then
+            invalid('VECTOR filter requires field and values')
+        end
+        for name in pairs(filter) do
+            if name ~= 'field' and name ~= 'values' then
+                invalid('Unknown VECTOR filter option: ' .. tostring(name))
+            end
+        end
+        filter_values = vector_search_array(filter_values, 65536)
+        if filter_values == nil then
+            invalid('VECTOR filter requires an array of unsigned values')
+        end
+    end
+    return internal.vector_search(index.space_id, index.id, {query}, limit,
+                                  timeout, ef_search, filter_field,
+                                  filter_values, with_distance or false)
+end
+
 base_index_mt.select_ffi = function(index, key, opts)
     if builtin.box_read_ffi_is_disabled then
         return base_index_mt.select_luac(index, key, opts)
     end
     check_index_arg(index, 'select', 2)
+    local iterator, offset, limit, after, fetch_pos
+    if index.type == 'VECTOR' then
+        iterator, offset, limit, after, fetch_pos =
+            check_vector_select_opts(opts, 2)
+    end
     -- Encode the key on cord ibuf. Note, since the ibuf may be
     -- reallocated when we encode iterator_pos, we can't use the pointers
     -- returned by tuple_encode(). Instead we remember the key size
@@ -2183,8 +2309,10 @@ base_index_mt.select_ffi = function(index, key, opts)
     local key_size = ibuf:size()
     local key_is_nil = key_size <= 1
     local new_position = nil
-    local iterator, offset, limit, after, fetch_pos =
-        check_select_opts(opts, key_is_nil, 2)
+    if iterator == nil then
+        iterator, offset, limit, after, fetch_pos =
+            check_select_opts(opts, key_is_nil, 2)
+    end
     local region_svp = builtin.box_region_used()
     local nok = not iterator_pos_set(index, after, ibuf, 2)
     local key, key_end = ibuf.rpos, ibuf.rpos + key_size
@@ -2218,10 +2346,17 @@ end
 
 base_index_mt.select_luac = function(index, key, opts)
     check_index_arg(index, 'select', 2)
+    local iterator, offset, limit, after, fetch_pos
+    if index.type == 'VECTOR' then
+        iterator, offset, limit, after, fetch_pos =
+            check_vector_select_opts(opts, 2)
+    end
     local key = keify(key)
     local key_is_nil = #key == 0
-    local iterator, offset, limit, after, fetch_pos =
-        check_select_opts(opts, key_is_nil, 2)
+    if iterator == nil then
+        iterator, offset, limit, after, fetch_pos =
+            check_select_opts(opts, key_is_nil, 2)
+    end
     return internal.select(index.space_id, index.id, iterator,
         offset, limit, key, after, fetch_pos)
 end
@@ -2252,6 +2387,11 @@ end
 
 base_index_mt.compact = function(index)
     return internal.compact(index.space_id, index.id)
+end
+
+base_index_mt.rebuild = function(index)
+    check_index_arg(index, 'rebuild', 2)
+    return internal.vector_rebuild(index.space_id, index.id)
 end
 
 base_index_mt.drop = function(index)

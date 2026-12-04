@@ -527,6 +527,7 @@ box_key_def_validate_tuple(box_key_def_t *key_def, box_tuple_t *tuple);
  * @param tuple_a first tuple
  * @param tuple_b second tuple
  * @param key_def key definition
+ * @pre All key parts have comparable field types.
  * @retval 0  if key_fields(tuple_a) == key_fields(tuple_b)
  * @retval <0 if key_fields(tuple_a) < key_fields(tuple_b)
  * @retval >0 if key_fields(tuple_a) > key_fields(tuple_b)
@@ -539,6 +540,7 @@ box_tuple_compare(box_tuple_t *tuple_a, box_tuple_t *tuple_b,
  * @param tuple_a tuple
  * @param key_b key with MessagePack array header
  * @param key_def key definition
+ * @pre All key parts have comparable field types.
  *
  * @retval 0  if key_fields(tuple) == parts(key)
  * @retval <0 if key_fields(tuple) < parts(key)
@@ -857,7 +859,8 @@ key_def_incomparable_type(const struct key_def *key_def)
 	for (uint32_t i = 0; i < key_def->part_count; ++i) {
 		if (key_def->parts[i].type == FIELD_TYPE_ANY ||
 		    key_def->parts[i].type == FIELD_TYPE_ARRAY ||
-		    key_def->parts[i].type == FIELD_TYPE_MAP) {
+		    key_def->parts[i].type == FIELD_TYPE_MAP ||
+		    key_def->parts[i].type == FIELD_TYPE_EMBEDDING) {
 			/* Tuple comparators don't support these types. */
 			return key_def->parts[i].type;
 		}

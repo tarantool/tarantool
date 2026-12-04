@@ -42,6 +42,8 @@ struct memtx_engine;
 
 struct memtx_space {
 	struct space base;
+	/** Dense ID of the first VECTOR index, or base.index_count. */
+	uint32_t first_vector_index;
 	/**
 	 * Cumulative statistics on the memory usage by tuples in the space,
 	 * grouped by the following arena types:
@@ -56,6 +58,11 @@ struct memtx_space {
 	 * tuples within one unique primary key.
 	 */
 	uint64_t rowid;
+	/**
+	 * First PSN covered by the non-MVCC VECTOR build trigger.
+	 * Zero if inactive or invalidated by an older writer's rollback.
+	 */
+	int64_t vector_build_psn;
 	/**
 	 * A pointer to replace function, set to different values
 	 * at different stages of recovery.

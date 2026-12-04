@@ -490,6 +490,14 @@ luaT_key_def_compare_keys(struct lua_State *L, int idx)
 	struct key_def *key_def = luaT_is_key_def(L, idx);
 	assert(key_def != NULL);
 
+	if (key_def->tuple_compare == NULL) {
+		enum field_type type = key_def_incomparable_type(key_def);
+		assert(type != field_type_MAX);
+		diag_set(IllegalParams, "Unsupported field type: %s",
+			 field_type_strs[type]);
+		return luaT_error(L);
+	}
+
 	struct region *region = &fiber()->gc;
 	size_t region_svp = region_used(region);
 

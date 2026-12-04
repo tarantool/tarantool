@@ -21,7 +21,7 @@ local SIZE_OF_XROW = 179
 -- Size of xrow for tuples with a number field and a 3-number array field
 local SIZE_OF_MULTIKEY_XROW = 182
 -- Size of rollback info.
-local SIZE_OF_UNDO = 16
+local SIZE_OF_UNDO = 24
 -- Tracker can allocate additional memory, be careful!
 local SIZE_OF_READ_TRACKER = 48
 local SIZE_OF_POINT_TRACKER = 80

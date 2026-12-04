@@ -40,10 +40,12 @@
 #include "rmean.h"
 #include "info/info.h"
 #include "memtx_tx.h"
+#include "memtx_vector.h"
 #include "box.h"
 #include "base64.h"
 #include "scoped_guard.h"
 #include "memory.h"
+#include "mp_extension_types.h"
 
 struct rlist box_on_select = RLIST_HEAD_INITIALIZER(box_on_select);
 
@@ -108,6 +110,8 @@ iterator_validate(struct index_def *index_def, enum iterator_type type,
 			(1U << ITER_LT) | (1U << ITER_LE) |
 			(1U << ITER_GT) | (1U << ITER_GE) |
 			(1U << ITER_OVERLAPS) | (1U << ITER_NEIGHBOR),
+		/* VECTOR count() uses ITER_ALL with an empty key. */
+		/* [VECTOR] = */ (1U << ITER_NEIGHBOR) | (1U << ITER_ALL),
 	};
 	if (((1U << type) & supported_types[index_def->type]) == 0) {
 		diag_set(UnsupportedIndexFeature, index_def,
@@ -167,6 +171,36 @@ iterator_validate(struct index_def *index_def, enum iterator_type type,
 					goto error;
 				mp_next(&key);
 			}
+		}
+	} else if (index_def->type == VECTOR) {
+		if (part_count != 1) {
+			diag_set(ClientError, ER_EXACT_MATCH, 1, part_count);
+			return -1;
+		}
+		uint32_t dimension;
+		if (mp_typeof(*key) == MP_ARRAY) {
+			dimension = mp_decode_array(&key);
+		} else {
+			int8_t ext_type = 0;
+			uint32_t bytes = mp_typeof(*key) == MP_EXT ?
+					 mp_decode_extl(&key, &ext_type) : 0;
+			if (ext_type != MP_EMBEDDING) {
+				diag_set(ClientError, ER_KEY_PART_TYPE, 0,
+					 "array or embedding");
+				return -1;
+			}
+			if (bytes % sizeof(float) != 0) {
+				diag_set(IllegalParams, "Invalid embedding "
+					 "size");
+				return -1;
+			}
+			dimension = bytes / sizeof(float);
+		}
+		if (dimension != index_def->opts.dimension) {
+			diag_set(IllegalParams, "VECTOR index expects %u "
+				 "coordinates, got %u",
+				 index_def->opts.dimension, dimension);
+			return -1;
 		}
 	} else {
 		if (part_count > index_def->key_def->part_count) {
@@ -445,6 +479,11 @@ box_index_tuple_position(uint32_t space_id, uint32_t index_id,
 	struct index *index = index_find(space, index_id);
 	if (index == NULL)
 		return -1;
+	if (index->def->type == VECTOR) {
+		diag_set(ClientError, ER_UNSUPPORTED, "VECTOR index",
+			 "tuple positions");
+		return -1;
+	}
 	return box_iterator_position_from_tuple(tuple, tuple_end,
 						index->def->cmp_def,
 						packed_pos, packed_pos_end);
@@ -779,6 +818,27 @@ box_index_stat(uint32_t space_id, uint32_t index_id,
 		return -1;
 	index_stat(index, info);
 	return 0;
+}
+
+int
+box_index_rebuild(uint32_t space_id, uint32_t index_id)
+{
+	struct space *space = space_cache_find(space_id);
+	if (space == NULL || access_check_space(space, PRIV_W) != 0)
+		return -1;
+	struct index *index = index_find(space, index_id);
+	if (index == NULL)
+		return -1;
+	if (index->def->type != VECTOR) {
+		diag_set(ClientError, ER_UNSUPPORTED,
+			 index_type_strs[index->def->type], "rebuild()");
+		return -1;
+	}
+	if (in_txn() != NULL) {
+		diag_set(ClientError, ER_ACTIVE_TRANSACTION);
+		return -1;
+	}
+	return memtx_vector_index_rebuild(index);
 }
 
 int

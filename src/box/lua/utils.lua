@@ -136,17 +136,18 @@ local function check_iterator_type(opts, key_is_nil, level)
     end
 
     local itype
-    if opts_type == "table" and opts.iterator then
-        if type(opts.iterator) == "number" then
-            itype = opts.iterator
-        elseif type(opts.iterator) == "string" then
-            itype = box.index[string.upper(opts.iterator)]
+    local iterator = opts_type == "table" and opts.iterator
+    if iterator then
+        if type(iterator) == "number" then
+            itype = iterator
+        elseif type(iterator) == "string" then
+            itype = box.index[string.upper(iterator)]
             if itype == nil then
-                box.error(box.error.ITERATOR_TYPE, opts.iterator,
+                box.error(box.error.ITERATOR_TYPE, iterator,
                           level and level + 1)
             end
         else
-            box.error(box.error.ITERATOR_TYPE, tostring(opts.iterator),
+            box.error(box.error.ITERATOR_TYPE, tostring(iterator),
                       level and level + 1)
         end
     elseif opts_type == "number" then
@@ -184,19 +185,63 @@ local function check_pairs_opts(opts, key_is_nil, level)
 end
 box.internal.check_pairs_opts = check_pairs_opts
 
-local function check_select_opts(opts, key_is_nil, level)
+local function check_vector_limit(limit, level)
+    if limit == nil then
+        box.error(box.error.UNSUPPORTED, 'VECTOR index',
+                  'searches without a limit', level + 1)
+    end
+    if type(limit) ~= 'number' or limit % 1 ~= 0 or limit < 0 or
+       limit > 4294967295 then
+        box.error(box.error.ILLEGAL_PARAMS,
+                  'limit must be an unsigned 32-bit integer', level + 1)
+    end
+    if limit > 1024 then
+        box.error(box.error.UNSUPPORTED, 'VECTOR index', 'limits above 1024',
+                  level + 1)
+    end
+    return limit
+end
+box.internal.check_vector_limit = check_vector_limit
+
+local function check_vector_select_limit(opts, level)
+    local limit
+    if type(opts) == 'table' then
+        limit = opts.limit
+    end
+    check_vector_limit(limit, level + 1)
+    for name in pairs(opts) do
+        if name ~= 'iterator' and name ~= 'limit' then
+            box.error(box.error.UNSUPPORTED, 'VECTOR index',
+                      "select option '" .. tostring(name) .. "'", level + 1)
+        end
+    end
+    return limit
+end
+
+local function check_select_opts(opts, key_is_nil, level, is_vector_read_view)
     local offset = 0
     local limit = 4294967295
     local iterator = check_iterator_type(opts, key_is_nil,
                                          level and level + 1)
+    if is_vector_read_view then
+        if iterator % 1 ~= 0 or iterator < box.index.EQ or
+           iterator > box.index.PP then
+            box.error(box.error.ITERATOR_TYPE, tostring(iterator), level + 1)
+        end
+        if iterator == box.index.NEIGHBOR then
+            limit = check_vector_select_limit(opts, level + 1)
+            return iterator, 0, limit, nil, false
+        end
+    end
     local after = nil
     local fetch_pos = false
     if opts ~= nil and type(opts) == "table" then
         if opts.offset ~= nil then
             offset = opts.offset
         end
-        if opts.limit ~= nil then
-            limit = opts.limit
+        local requested_limit = opts.limit
+        if requested_limit ~= nil then
+            limit = requested_limit
         end
         if opts.after ~= nil then
             after = opts.after
@@ -212,6 +257,18 @@ local function check_select_opts(opts, key_is_nil, level)
     return iterator, offset, limit, after, fetch_pos
 end
 box.internal.check_select_opts = check_select_opts
+
+local function check_vector_select_opts(opts, level)
+    level = level and level + 1 or 3
+    local iterator = check_iterator_type(opts, false, level)
+    local limit = check_vector_select_limit(opts, level)
+    if iterator ~= box.index.NEIGHBOR then
+        box.error(box.error.UNSUPPORTED, 'VECTOR index',
+                  'select() with this iterator', level)
+    end
+    return box.index.NEIGHBOR, 0, limit, nil, false
+end
+box.internal.check_vector_select_opts = check_vector_select_opts
 
 -- Public isolation level map string -> number.
 box.txn_isolation_level = {

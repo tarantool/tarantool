@@ -237,6 +237,14 @@ merger_new(struct key_def *key_def, struct merge_source **sources,
 		.next = merger_next,
 	};
 
+	if (key_def->tuple_compare == NULL) {
+		enum field_type type = key_def_incomparable_type(key_def);
+		assert(type != field_type_MAX);
+		diag_set(IllegalParams, "Unsupported field type: %s",
+			 field_type_strs[type]);
+		return NULL;
+	}
+
 	struct merger *merger = malloc(sizeof(struct merger));
 	if (merger == NULL) {
 		diag_set(OutOfMemory, sizeof(struct merger), "malloc",

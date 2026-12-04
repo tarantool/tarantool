@@ -125,6 +125,10 @@ lbox_push_index_read_view(struct lua_State *L,
 	lua_setfield(L, -2, "id");
 	lua_pushstring(L, index->def->name);
 	lua_setfield(L, -2, "name");
+	if (index->def->type == VECTOR) {
+		lua_pushboolean(L, true);
+		lua_setfield(L, -2, "_is_vector");
+	}
 
 	*(struct space_read_view_handle **)luaL_pushcdata(
 		L, CTID_STRUCT_SPACE_READ_VIEW_HANDLE) = space;
@@ -416,22 +420,28 @@ lbox_read_view_normalize_position(lua_State *L, int idx,
 {
 	struct index_read_view *index = space_read_view_index(space->ptr,
 							      index_id);
+	if (index->def->type == VECTOR &&
+	    (lua_istable(L, idx) || luaT_istuple(L, idx) != NULL)) {
+		diag_set(ClientError, ER_UNSUPPORTED, "VECTOR index",
+			 "tuple positions");
+		return -1;
+	}
 	return lbox_normalize_position(L, idx, index->def->cmp_def, packed_pos,
 				       packed_pos_end);
 }
 
 /**
  * Selects tuples from an index read view.
- * Takes space read view handle, index id, iterator type, offset, limit,
- * key, position, and fetch_pos.
+ * Takes the Lua index read view, index id, iterator type, offset, limit,
+ * key, position, fetch_pos, and whether to return an absent position as nil.
  * Returns an array of tuples and string with packed position if fetch_pos is
  * true on success. On error, raises a Lua exception.
  */
 static int
 lbox_index_read_view_select(struct lua_State *L)
 {
-	struct space_read_view_handle *space =
-		lbox_check_space_read_view_handle(L, 1);
+	luaL_checktype(L, 1, LUA_TTABLE);
+	bool return_nil_pos = lua_toboolean(L, 9);
 	uint32_t index_id = luaL_checkinteger(L, 2);
 	int iterator = luaL_checkinteger(L, 3);
 	uint32_t offset = luaL_checkinteger(L, 4);
@@ -440,6 +450,17 @@ lbox_index_read_view_select(struct lua_State *L)
 	size_t region_svp = region_used(region);
 	size_t key_len;
 	const char *key = lbox_encode_tuple_on_gc(L, 6, &key_len);
+	if (key == NULL)
+		goto fail;
+	/* Key serialization may have run Lua and closed the read view. */
+	lua_pushliteral(L, "_cspace");
+	lua_rawget(L, 1);
+	if (lua_isnil(L, -1)) {
+		diag_set(ClientError, ER_READ_VIEW_CLOSED);
+		goto fail;
+	}
+	struct space_read_view_handle *space =
+		lbox_check_space_read_view_handle(L, -1);
 	const char *packed_pos, *packed_pos_end;
 	bool fetch_pos = lua_toboolean(L, 8);
 	if (lbox_read_view_normalize_position(L, 7, space, index_id,
@@ -458,6 +479,9 @@ lbox_index_read_view_select(struct lua_State *L)
 	int ret_count = 1;
 	if (fetch_pos && packed_pos != NULL) {
 		lua_pushlstring(L, packed_pos, packed_pos_end - packed_pos);
+		ret_count++;
+	} else if (return_nil_pos) {
+		lua_pushnil(L);
 		ret_count++;
 	}
 	region_truncate(region, region_svp);
