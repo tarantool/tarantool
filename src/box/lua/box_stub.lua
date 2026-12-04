@@ -469,6 +469,10 @@ local box_index = {}
 ---@diagnostic disable-next-line: missing-fields
 local box_info = {}
 
+---@type box.iproto
+---@diagnostic disable-next-line: missing-fields
+local box_iproto = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -526,6 +530,11 @@ local box_info = {}
 ---The `box.info` submodule provides access to information about a running
 ---Tarantool instance.
 ---
+---**IPROTO**
+---
+---The `box.iproto` submodule provides the ability to work with the network
+---subsystem of Tarantool and extend the IPROTO functionality from Lua.
+---
 ---**Read views**
 ---
 ---The `box.read_view` submodule contains functions related to read views.
@@ -573,6 +582,8 @@ local box_info = {}
 box = {
     ---The `box.session` submodule.
     session = box_session,
+    ---The `box.iproto` submodule.
+    iproto = box_iproto,
     ---The `box.info` submodule.
     info = box_info,
     ---The `box.index` submodule.
