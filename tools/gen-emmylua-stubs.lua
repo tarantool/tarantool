@@ -393,9 +393,12 @@ local function emit_class_functions(lines, module_name, names, body)
     emit_field(current)
 end
 
-local function emit_type(statement, declared, body)
+local function emit_type(statement, declared, body, class_name,
+                         return_name)
     local name = statement:match('^local%s+([%a_][%w_]*)%s*=')
-    if name ~= nil and not declared[name] then
+    if name ~= nil and
+            (class_name == nil or name == class_name or name == return_name) and
+            not declared[name] then
         table.insert(body, 'local ' .. name .. ' = {}')
         declared[name] = true
     end
@@ -705,7 +708,13 @@ local function generate(out_file, files, return_name)
                                 emit_table(lines, statement_index, declared,
                                            names, body, return_name)
                             elseif has_type then
-                                emit_type(statement, declared, body)
+                                local class_name
+                                for k = i, j - 1 do
+                                    class_name = class_name or lines[k]:match(
+                                        '^%-%-%-@class%s+([%w_%.]+)')
+                                end
+                                emit_type(statement, declared, body, class_name,
+                                          return_name)
                                 local is_module_value =
                                     class_name ~= nil and
                                     class_name == return_name and

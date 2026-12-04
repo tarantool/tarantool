@@ -94,6 +94,7 @@ g.test_disown = function()
 
     g.server:exec(function(find_orphan_users_script)
         box.schema.user.grant('client', 'read', 'space', '_schema', nil,
+            ---@diagnostic disable-next-line: redundant-parameter
             {if_not_exists = true})
 
         -- Run the helper. It returns a table of lines.

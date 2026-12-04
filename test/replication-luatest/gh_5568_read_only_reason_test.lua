@@ -74,6 +74,7 @@ g.test_read_only_reason_cfg = function(g)
     local ok, err = g.master:exec(function()
         box.cfg{read_only = true}
         local ok, err = pcall(box.schema.create_space, 'test')
+        ---@diagnostic disable-next-line: missing-parameter
         return ok, err:unpack()
     end)
     t.assert(not ok, 'fail ddl')
@@ -109,6 +110,7 @@ g.test_read_only_reason_orphan = function(g)
             replication_connect_timeout = 0.001,
         }
         local ok, err = pcall(box.schema.create_space, 'test')
+        ---@diagnostic disable-next-line: missing-parameter
         return old_timeout, ok, err:unpack()
     end, {fake_uri})
     t.assert(not ok, 'fail ddl')
@@ -140,6 +142,7 @@ g.test_read_only_reason_election_no_leader = function(g)
     local ok, err = g.master:exec(function()
         box.cfg{election_mode = 'voter'}
         local ok, err = pcall(box.schema.create_space, 'test')
+        ---@diagnostic disable-next-line: missing-parameter
         return ok, err:unpack()
     end)
     t.assert(not ok, 'fail ddl')
@@ -182,6 +185,7 @@ g.test_read_only_reason_election_has_leader = function(g)
 
     local ok, err = g.replica:exec(function()
         local ok, err = pcall(box.schema.create_space, 'test')
+        ---@diagnostic disable-next-line: missing-parameter
         return ok, err:unpack()
     end)
     t.assert(not ok, 'fail ddl')
@@ -232,6 +236,7 @@ g.test_read_only_reason_synchro = function(g)
 
     local ok, err = g.replica:exec(function()
         local ok, err = pcall(box.schema.create_space, 'test2')
+        ---@diagnostic disable-next-line: missing-parameter
         return ok, err:unpack()
     end)
     t.assert(not ok, 'fail ddl')
@@ -299,6 +304,7 @@ g.test_read_only_reason_election_has_leader_no_uuid = function(g)
 
     local ok, err = g.replica:exec(function()
         local ok, err = pcall(box.schema.create_space, 'test')
+        ---@diagnostic disable-next-line: missing-parameter
         return ok, err:unpack()
     end)
     t.assert(not ok, 'fail ddl')
@@ -343,6 +349,7 @@ g.test_read_only_reason_synchro_no_uuid = function(g)
 
     local ok, err = g.replica:exec(function()
         local ok, err = pcall(box.schema.create_space, 'test')
+        ---@diagnostic disable-next-line: missing-parameter
         return ok, err:unpack()
     end)
     t.assert(not ok, 'fail ddl')

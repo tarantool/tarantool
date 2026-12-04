@@ -421,17 +421,62 @@ local function broadcast(key, value) end
 ---    retrieved value.
 ---@field drop fun(self: box.sequence_object) Drop the sequence.
 
+---@class box.schema.space
+---@field create fun(name: string,
+---    opts?: table): box.space_object, string Create a space.
+
+---@class box.schema.user
+---@field create fun(name: string, opts?: table) Create a user.
+---@field drop fun(name: string, opts?: table) Drop a user.
+---@field exists fun(name: string, opts?: table): boolean Check if a user
+---    exists.
+---@field grant fun(user: string, privileges: string|string[],
+---    object_type?: string, object_name?: string,
+---    opts?: table) Grant privileges.
+---@field revoke fun(user: string, privileges: string|string[],
+---    object_type?: string, object_name?: string,
+---    opts?: table) Revoke privileges.
+---@field enable fun(name: string, opts?: table) Grant usage and session
+---    permissions.
+---@field disable fun(name: string, opts?: table) Revoke usage and session
+---    permissions.
+---@field password fun(name: string): string Get a password hash.
+---@field passwd fun(name: string, password: string, opts?: table) Set a user
+---    password.
+---@field info fun(name?: string): table Get user privileges.
+
+---@class box.schema.role
+---@field create fun(name: string, opts?: table) Create a role.
+---@field drop fun(name: string, opts?: table) Drop a role.
+---@field exists fun(name: string, opts?: table): boolean Check if a role
+---    exists.
+---@field grant fun(role: string, privileges: string|string[],
+---    object_type?: string, object_name?: string,
+---    opts?: table) Grant privileges.
+---@field revoke fun(role: string, privileges: string|string[],
+---    object_type?: string, object_name?: string,
+---    opts?: table) Revoke privileges.
+---@field info fun(name?: string): table Get role privileges.
+
+---@class box.schema.func
+---@field create fun(name: string, opts?: table) Create a function tuple.
+---@field drop fun(name: string, opts?: table) Drop a function tuple.
+---@field exists fun(name: string, opts?: table): boolean Check if a
+---    function tuple exists.
+---@field reload fun(name: string): boolean Reload a C module with its
+---    functions.
+
 ---@class box.schema
----@field space box.schema.space the `box.schema.space` namespace.
----@field user box.schema.user the `box.schema.user` namespace.
----@field role box.schema.role the `box.schema.role` namespace.
----@field func box.schema.func the `box.schema.func` namespace.
+---@field space box.schema.space The `box.schema.space` namespace.
+---@field user box.schema.user The `box.schema.user` namespace.
+---@field role box.schema.role The `box.schema.role` namespace.
+---@field func box.schema.func The `box.schema.func` namespace.
 ---@field sequence box.schema.sequence The `box.schema.sequence` namespace.
 ---@field create_space fun(name: string,
----    opts?: table): box.space_object Create a space (alias for
+---    opts?: table): box.space_object, string Create a space (alias for
 ---    box.schema.space.create).
 ---@field upgrade fun() Upgrade a database.
----@field downgrade fun() Downgrade a database.
+---@field downgrade fun(version: string) Downgrade a database.
 ---@field downgrade_issues fun(version: string): string[] List downgrade
 ---    issues for the specified Tarantool version.
 ---@field downgrade_versions fun(): string[] List available downgrade
@@ -538,6 +583,19 @@ local box_iproto = {}
 ---**Read views**
 ---
 ---The `box.read_view` submodule contains functions related to read views.
+---
+---**Schema**
+---
+---The `box.schema` submodule has data-definition functions for spaces,
+---users, roles, function tuples and sequences.
+---
+---**Example:**
+---
+---```lua
+---s = box.schema.space.create('tester')
+---box.schema.user.create('user', {password = 'secret'})
+---box.schema.user.grant('user', 'read,write', 'space', 'tester')
+---```
 ---
 ---**Sequences**
 ---
