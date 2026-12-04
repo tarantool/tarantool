@@ -44,6 +44,19 @@ g.test_select_null = function(cg)
     end)
 end
 
+--
+-- Make sure that `pWith` context is handled correctly
+-- on queries with multiple `VALUES` clauses. 
+--
+g.test_13358_with_on_query_with_multiple_values_clauses = function(cg)
+    cg.server:exec(function()
+        local sql = "WITH c AS (SELECT 1 AS z) VALUES "..
+                    "((SELECT z FROM c)), ((SELECT z + 1 FROM c));"
+        local res = box.execute(sql)
+        t.assert_equals(res.rows, {{1}, {2}})
+    end)
+end
+
 g = t.group("dup")
 
 g.before_all(function(cg)
