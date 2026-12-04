@@ -1942,9 +1942,19 @@ whereLoopAddBtreeIndex(WhereLoopBuilder * pBuilder,	/* The WhereLoop factory */
 		 * indexes in Vinyl engine may contain different
 		 * tuple count of different sizes.
 		 */
-		ssize_t avg_tuple_size = sql_index_tuple_size(space, idx);
+		size_t avg_tuple_size;
+		if (sql_index_tuple_size(space, idx, &avg_tuple_size) != 0) {
+			pParse->is_aborted = true;
+			rc = -1;
+			break;
+		}
 		struct index *pk = space_index(space, 0);
-		ssize_t avg_tuple_size_pk = sql_index_tuple_size(space, pk);
+		size_t avg_tuple_size_pk;
+		if (sql_index_tuple_size(space, pk, &avg_tuple_size_pk) != 0) {
+			pParse->is_aborted = true;
+			rc = -1;
+			break;
+		}
 		uint32_t partial_index_cost =
 			avg_tuple_size_pk != 0 ?
 			(15 * avg_tuple_size) / avg_tuple_size_pk : 0;
@@ -1969,8 +1979,8 @@ whereLoopAddBtreeIndex(WhereLoopBuilder * pBuilder,	/* The WhereLoop factory */
 
 		if ((pNew->wsFlags & WHERE_TOP_LIMIT) == 0 &&
 		    pNew->nEq < probe_part_count) {
-			whereLoopAddBtreeIndex(pBuilder, pSrc, probe,
-					       nInMul + nIn);
+			rc = whereLoopAddBtreeIndex(pBuilder, pSrc, probe,
+						    nInMul + nIn);
 		}
 		pNew->nOut = saved_nOut;
 		pBuilder->nRecValid = nRecValid;
@@ -2145,8 +2155,16 @@ whereLoopAddBtree(WhereLoopBuilder * pBuilder,	/* WHERE clause information */
 	 * Increase cost of ephemeral index if number of tuples in space is less
 	 * then 10240.
 	 */
-	if (!space->def->opts.is_view && sql_space_tuple_log_count(space) < 133)
-		rSize += DEFAULT_TUPLE_LOG_COUNT;
+	if (!space->def->opts.is_view) {
+		LogEst tuple_count;
+		if (sql_space_tuple_log_count(space, &tuple_count) != 0) {
+			pWInfo->pParse->is_aborted = true;
+			rc = -1;
+			goto out;
+		}
+		if (tuple_count < 133)
+			rSize += DEFAULT_TUPLE_LOG_COUNT;
+	}
 	LogEst rLogSize = estLog(rSize);
 	if (!pBuilder->pOrSet && /* Not pqart of an OR optimization */
 	    (pWInfo->wctrlFlags & WHERE_OR_SUBCLAUSE) == 0 &&
@@ -2254,7 +2272,10 @@ whereLoopAddBtree(WhereLoopBuilder * pBuilder,	/* WHERE clause information */
 		sqlStat4ProbeFree(pBuilder->pRec);
 		pBuilder->nRecValid = 0;
 		pBuilder->pRec = 0;
+		if (rc != 0)
+			break;
 	}
+out:
 	if (fake_index != NULL)
 		index_def_delete(fake_index);
 	return rc;

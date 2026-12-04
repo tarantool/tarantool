@@ -1314,17 +1314,23 @@ vdbe_field_ref_create(struct vdbe_field_ref *ref, uint32_t capacity)
 	ref->field_capacity = capacity;
 }
 
-ssize_t
-sql_index_tuple_size(struct space *space, struct index *idx)
+int
+sql_index_tuple_size(struct space *space, struct index *idx, size_t *result)
 {
 	assert(space != NULL);
 	assert(idx != NULL);
 	assert(idx->def->space_id == space->def->id);
+	/* Some indexes, such as sysviews, don't provide size estimates. */
+	if (idx->vtab->size == generic_index_size) {
+		*result = 0;
+		return 0;
+	}
 	ssize_t tuple_count = index_size(idx);
-	ssize_t space_size = space_bsize(space);
-	ssize_t avg_tuple_size = tuple_count != 0 ?
-				 (space_size / tuple_count) : 0;
-	return avg_tuple_size;
+	if (tuple_count < 0)
+		return -1;
+	size_t space_size = space_bsize(space);
+	*result = tuple_count != 0 ? space_size / tuple_count : 0;
+	return 0;
 }
 
 /**
@@ -1351,18 +1357,26 @@ sql_index_tuple_size(struct space *space, struct index *idx)
 const int16_t default_tuple_est[] = {DEFAULT_TUPLE_LOG_COUNT, 33, 32, 30, 28,
 				     26, 23};
 
-LogEst
-sql_space_tuple_log_count(struct space *space)
+int
+sql_space_tuple_log_count(struct space *space, LogEst *result)
 {
-	if (space == NULL || space->index_map == NULL)
+	if (space == NULL || space->index_map == NULL) {
+		*result = 0;
 		return 0;
+	}
 
 	struct index *pk = space_index(space, 0);
 	assert(sqlLogEst(DEFAULT_TUPLE_COUNT) == DEFAULT_TUPLE_LOG_COUNT);
-	/* If space represents VIEW, return default number. */
-	if (pk == NULL)
-		return DEFAULT_TUPLE_LOG_COUNT;
-	return sqlLogEst(pk->vtab->size(pk));
+	/* SQL views and indexes without size() use the default estimate. */
+	if (pk == NULL || pk->vtab->size == generic_index_size) {
+		*result = DEFAULT_TUPLE_LOG_COUNT;
+		return 0;
+	}
+	ssize_t tuple_count = index_size(pk);
+	if (tuple_count < 0)
+		return -1;
+	*result = sqlLogEst(tuple_count);
+	return 0;
 }
 
 int16_t

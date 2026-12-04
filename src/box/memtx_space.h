@@ -42,6 +42,15 @@ struct memtx_engine;
 
 struct memtx_space {
 	struct space base;
+	/** Latest committed DML, including versions already collected by GC. */
+	int64_t last_committed_psn;
+	/** Max committed PSN whose history was discarded by invalidation. */
+	int64_t discarded_committed_psn;
+	/**
+	 * Uncommitted writes whose history was discarded by invalidation.
+	 * Linked by memtx_tx_discarded_history_tracker::in_space.
+	 */
+	struct rlist discarded_history_trackers;
 	/**
 	 * Cumulative statistics on the memory usage by tuples in the space,
 	 * grouped by the following arena types:
