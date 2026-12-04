@@ -174,9 +174,10 @@ local function collect_arguments(lines, index, rest)
     end
 end
 
-local function emit_type(statement, declared, body)
+local function emit_type(statement, declared, body, class_name)
     local name = statement:match('^local%s+([%a_][%w_]*)%s*=')
-    if name ~= nil and not declared[name] then
+    if name ~= nil and (class_name == nil or name == class_name) and
+            not declared[name] then
         table.insert(body, 'local ' .. name .. ' = {}')
         declared[name] = true
     end
@@ -437,7 +438,12 @@ local function generate(out_file, files, return_name)
 
                         if statement ~= nil then
                             if has_type then
-                                emit_type(statement, declared, body)
+                                local class_name
+                                for k = i, j - 1 do
+                                    class_name = class_name or lines[k]:match(
+                                        '^%-%-%-@class%s+([%w_%.]+)')
+                                end
+                                emit_type(statement, declared, body, class_name)
                             elseif has_function then
                                 emit_function(lines, statement_index,
                                               statement, declared, names,
