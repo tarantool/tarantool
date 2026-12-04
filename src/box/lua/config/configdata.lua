@@ -338,6 +338,9 @@ end
 -- NB: Once the fields are assigned in the table, the __index
 -- metamethod is not called for them.
 local instance_def_mt = {
+    ---@param self table
+    ---@param field string
+    ---@return any
     __index = function(self, field)
         if field == 'iconfig' then
             build_iconfig(self)

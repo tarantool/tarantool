@@ -67,6 +67,7 @@ local M = {}
 --
 -- Default output handler set to YAML for backward
 -- compatibility reason.
+---@type {fmt: "yaml"|"lua", opts: "line"|"block"?}
 local default_output_format = { ["fmt"] = "yaml", ["opts"] = nil }
 local output_handlers = { }
 
