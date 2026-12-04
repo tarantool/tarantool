@@ -3456,7 +3456,8 @@ mh_req_handlers_get(uint32_t req_type)
 	mh_int_t k = mh_i32ptr_find(tx_req_handlers, req_type, NULL);
 	if (k == mh_end(tx_req_handlers))
 		return NULL;
-	struct mh_i32ptr_node_t *node = mh_i32ptr_node(tx_req_handlers, k);
+	const struct mh_i32ptr_node_t *node = mh_i32ptr_node(
+						tx_req_handlers, k);
 	return (struct iproto_req_handlers *)node->val;
 }
 
@@ -5016,7 +5017,7 @@ iproto_free(void)
 
 	mh_int_t i;
 	mh_foreach(tx_req_handlers, i) {
-		struct mh_i32ptr_node_t *node =
+		const struct mh_i32ptr_node_t *node =
 			mh_i32ptr_node(tx_req_handlers, i);
 		struct iproto_req_handlers *handlers =
 			(struct iproto_req_handlers *)node->val;

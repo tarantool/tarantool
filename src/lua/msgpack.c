@@ -975,7 +975,7 @@ luamp_object_get(struct lua_State *L)
 	mh_int_t k = mh_strnu32_find(obj->ctx.translation, &key, NULL);
 	if (k != mh_end(obj->ctx.translation)) {
 		lua_pop(L, 1);
-		struct mh_strnu32_node_t *node =
+		const struct mh_strnu32_node_t *node =
 			mh_strnu32_node(obj->ctx.translation, k);
 		luaL_pushuint64(L, node->val);
 		lua_rawget(L, -2);

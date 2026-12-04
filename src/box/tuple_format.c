@@ -179,15 +179,21 @@ tuple_format_hash(struct tuple_format *format)
 	return PMurHash32_Result(h, carry, size);
 }
 
+/** Node in mh_tuple_format_t. */
+struct mh_tuple_format_node {
+	/** Pointer to the tuple format. */
+	struct tuple_format *format;
+};
+
 #define MH_SOURCE 1
 #define mh_name _tuple_format
 #define mh_key_t struct tuple_format *
-#define mh_node_t struct tuple_format *
+#define mh_node_t struct mh_tuple_format_node
 #define mh_arg_t void *
-#define mh_hash(a, arg) ((*(a))->hash)
+#define mh_hash(a, arg) ((a)->format->hash)
 #define mh_hash_key(a, arg) ((a)->hash)
-#define mh_cmp(a, b, arg) (tuple_format_cmp(*(a), *(b)))
-#define mh_cmp_key(a, b, arg) (tuple_format_cmp((a), *(b)))
+#define mh_cmp(a, b, arg) (tuple_format_cmp((a)->format, (b)->format))
+#define mh_cmp_key(a, b, arg) (tuple_format_cmp((a), (b)->format))
 #include "salad/mhash.h"
 
 static __thread struct mh_tuple_format_t *tuple_formats_hash = NULL;
@@ -802,11 +808,11 @@ tuple_format_reuse(struct tuple_format **p_format)
 	assert(format->is_reusable);
 	mh_int_t key = mh_tuple_format_find(tuple_formats_hash, format, NULL);
 	if (key != mh_end(tuple_formats_hash)) {
-		struct tuple_format **entry = mh_tuple_format_node(
+		const struct mh_tuple_format_node *node = mh_tuple_format_node(
 			tuple_formats_hash, key);
 		tuple_format_destroy(format);
 		free(format);
-		*p_format = *entry;
+		*p_format = node->format;
 		return true;
 	}
 	return false;
@@ -816,10 +822,11 @@ tuple_format_reuse(struct tuple_format **p_format)
  * Insert a reusable format into the hash table.
  */
 static void
-tuple_format_add_to_hash(const struct tuple_format *format)
+tuple_format_add_to_hash(struct tuple_format *format)
 {
 	assert(format->is_reusable);
-	mh_tuple_format_put(tuple_formats_hash, &format, NULL, NULL);
+	struct mh_tuple_format_node node = {.format = format};
+	mh_tuple_format_put(tuple_formats_hash, &node, NULL, NULL);
 }
 
 static void

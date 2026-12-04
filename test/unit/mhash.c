@@ -51,8 +51,8 @@ static void mhash_int32_id_test()
 	const struct mh_i32_node_t _node = { .key = (x) };		\
 	mh_i32_get(h, &_node, NULL);					\
 })
-#define put(x) ({							\
-	const struct mh_i32_node_t _node = { .key = (x) };		\
+#define put(x, v) ({							\
+	const struct mh_i32_node_t _node = { .key = (x), .val = (v) };	\
 	mh_i32_put(h, &_node, NULL, NULL);				\
 })
 #define key(k) (mh_i32_node(h, k)->key)
@@ -80,8 +80,9 @@ static void mhash_int32_collision_test()
 	const struct mh_i32_collision_node_t _node = { .key = (x) };	\
 	mh_i32_collision_get(h, &_node, NULL);				\
 })
-#define put(x) ({							\
-	const struct mh_i32_collision_node_t _node = { .key = (x) };	\
+#define put(x, v) ({							\
+	const struct mh_i32_collision_node_t _node =			\
+				{ .key = (x), .val = (v) };		\
 	mh_i32_collision_put(h, &_node, NULL, NULL);			\
 })
 #define key(k) (mh_i32_collision_node(h, k)->key)
@@ -127,7 +128,7 @@ mhash_random_test(void)
 	is(i, end, "one element is always found");
 
 	for (i = 0, size = sizeof(bool); i < end; ++i, size += sizeof(bool)) {
-		struct mh_i32_node_t *n, node = {i, i};
+		const struct mh_i32_node_t *n, node = {i, i};
 		mh_i32_put(h, &node, NULL, NULL);
 		memset(is_found, 0, sizeof(is_found));
 		for (int j = 0; j < end; ++j) {

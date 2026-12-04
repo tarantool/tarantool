@@ -53,7 +53,7 @@ tweak_foreach(tweak_foreach_f cb, void *arg)
 	struct mh_strnptr_t *h = tweaks;
 	mh_int_t i;
 	mh_foreach(h, i) {
-		struct mh_strnptr_node_t *node = mh_strnptr_node(h, i);
+		const struct mh_strnptr_node_t *node = mh_strnptr_node(h, i);
 		const char *name = node->str;
 		struct tweak *tweak = node->val;
 		if (!cb(name, tweak, arg))

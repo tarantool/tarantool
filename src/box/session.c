@@ -621,7 +621,7 @@ session_idle_timeout_reset(void)
 		return;
 	mh_int_t k;
 	mh_foreach(session_idle_timeout_hash, k) {
-		struct mh_strnptr_node_t *n =
+		const struct mh_strnptr_node_t *n =
 			mh_strnptr_node(session_idle_timeout_hash, k);
 		free((void *)n->str);
 		free(n->val);

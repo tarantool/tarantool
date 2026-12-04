@@ -406,18 +406,29 @@ struct swim_member {
 	struct swim_task *ping_task;
 };
 
-#define mh_name _swim_table
+/** Key in mh_swim_table_t. */
 struct mh_swim_table_key {
+	/** Hash of the uuid. */
 	uint32_t hash;
+	/** Member identifier. */
 	const struct tt_uuid *uuid;
 };
+
+/** Node in mh_swim_table_t. */
+struct mh_swim_table_node {
+	/** Pointer to the SWIM member. */
+	struct swim_member *member;
+};
+
+#define mh_name _swim_table
 #define mh_key_t struct mh_swim_table_key
-#define mh_node_t struct swim_member *
+#define mh_node_t struct mh_swim_table_node
 #define mh_arg_t void *
-#define mh_hash(a, arg) ((*a)->hash)
+#define mh_hash(a, arg) ((a)->member->hash)
 #define mh_hash_key(a, arg) (a.hash)
-#define mh_cmp(a, b, arg) (!tt_uuid_is_equal(&(*a)->uuid, &(*b)->uuid))
-#define mh_cmp_key(a, b, arg) (!tt_uuid_is_equal(a.uuid, &(*b)->uuid))
+#define mh_cmp(a, b, arg) \
+	(!tt_uuid_is_equal(&(a)->member->uuid, &(b)->member->uuid))
+#define mh_cmp_key(a, b, arg) (!tt_uuid_is_equal(a.uuid, &(b)->member->uuid))
 #define MH_SOURCE 1
 #include "salad/mhash.h"
 
@@ -884,7 +895,7 @@ swim_find_member(struct swim *swim, const struct tt_uuid *uuid)
 	mh_int_t node = mh_swim_table_find(swim->members, key, NULL);
 	if (node == mh_end(swim->members))
 		return NULL;
-	return *mh_swim_table_node(swim->members, node);
+	return mh_swim_table_node(swim->members, node)->member;
 }
 
 /**
@@ -923,8 +934,8 @@ swim_new_member(struct swim *swim, const struct sockaddr_in *addr,
 	if (member == NULL)
 		return NULL;
 	assert(swim_find_member(swim, uuid) == NULL);
-	mh_swim_table_put(swim->members, (const struct swim_member **)&member,
-			  NULL, NULL);
+	struct mh_swim_table_node node = {.member = member};
+	mh_swim_table_put(swim->members, &node, NULL, NULL);
 	if (mh_size(swim->members) > 1)
 		swim_ev_timer_again(swim_loop(), &swim->round_tick);
 
@@ -958,7 +969,7 @@ swim_shuffle_members(struct swim *swim)
 	 */
 	for (mh_int_t node = mh_first(members), end = mh_end(members);
 	     node != end; node = mh_next(members, node), ++i) {
-		swim->shuffled[i] = *mh_swim_table_node(members, node);
+		swim->shuffled[i] = mh_swim_table_node(members, node)->member;
 		int j = pseudo_random_in_range(0, i);
 		SWAP(swim->shuffled[i], swim->shuffled[j]);
 	}
@@ -1051,7 +1062,7 @@ swim_encode_anti_entropy(struct swim *swim, struct swim_packet *packet)
 	int rnd = pseudo_random_in_range(0, member_count - 1);
 	for (mh_int_t rc = mh_swim_table_random(t, rnd), end = mh_end(t);
 	     i < member_count; ++i) {
-		struct swim_member *m = *mh_swim_table_node(t, rc);
+		struct swim_member *m = mh_swim_table_node(t, rc)->member;
 		if (swim_encode_member(packet, m, &passport_bin,
 				       &payload_header, true) != 0)
 			break;
@@ -1363,7 +1374,7 @@ swim_send_indirect_pings(struct swim *swim, const struct swim_member *dst)
 	mh_int_t rc = mh_swim_table_random(t, rnd), end = mh_end(t);
 	for (int member_i = 0, task_i = 0; member_i < member_count &&
 	     task_i < INDIRECT_PING_COUNT; ++member_i) {
-		struct swim_member *m = *mh_swim_table_node(t, rc);
+		struct swim_member *m = mh_swim_table_node(t, rc)->member;
 		/*
 		 * It makes no sense to send an indirect ping via
 		 * self and via destination - it would be just
@@ -2222,7 +2233,7 @@ swim_delete(struct swim *swim)
 		swim_member_unref(m);
 	mh_int_t node;
 	mh_foreach(swim->members, node) {
-		m = *mh_swim_table_node(swim->members, node);
+		m = mh_swim_table_node(swim->members, node)->member;
 		rlist_del_entry(m, in_round_queue);
 		if (! heap_node_is_stray(&m->in_wait_ack_heap))
 			wait_ack_heap_delete(&swim->wait_ack_heap, m);
@@ -2360,7 +2371,7 @@ swim_iterator_next(struct swim_iterator *iterator)
 	struct mh_swim_table_t *t = swim->members;
 	if (swim->iterator == mh_end(t))
 		return NULL;
-	struct swim_member *m = *mh_swim_table_node(t, swim->iterator);
+	struct swim_member *m = mh_swim_table_node(t, swim->iterator)->member;
 	swim->iterator = mh_next(t, swim->iterator);
 	return m;
 }
