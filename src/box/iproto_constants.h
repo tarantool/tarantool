@@ -315,6 +315,7 @@ extern const char *iproto_metadata_key_strs[];
 	_(BOOTSTRAP_LEADER_UUID, 0x08)					\
 	_(REGISTERED_REPLICA_UUIDS, 0x09)				\
 	_(INSTANCE_NAME, 0x0a)						\
+	_(REPLICATION_MODE, 0x0b)						\
 
 #define IPROTO_BALLOT_KEY_MEMBER(s, v) IPROTO_BALLOT_ ## s = v,
 
@@ -325,6 +326,14 @@ enum iproto_ballot_key {
 
 /** IPROTO ballot key name by code */
 extern const char *iproto_ballot_key_strs[];
+
+/** Replication modes. Sync and async values are fixed by the protocol. */
+enum replication_mode {
+	/** Legacy/unknown mode: omit the ballot key, never encode zero. */
+	REPLICATION_MODE_LEGACY = 0,
+	REPLICATION_MODE_ASYNC = 1,
+	REPLICATION_MODE_SYNC = 2,
+};
 
 static inline uint64_t
 iproto_key_bit(unsigned char key)
