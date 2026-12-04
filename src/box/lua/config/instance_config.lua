@@ -2191,10 +2191,21 @@ return schema.new('instance_config', schema.record({
                 -- suits better for async replication mode, the
                 -- other one better works for the quorum
                 -- synchronous replication.
-                synchro_mode = schema.scalar({
-                    type = 'boolean',
+                synchro_mode = schema.union({
+                    variants = {
+                        schema.scalar({type = 'boolean'}),
+                        schema.enum({'off', 'on', 'unsafe'}),
+                    },
                     default = false,
                 }),
+                -- How old the data of a new master may be in the
+                -- 'unsafe' synchro mode.
+                max_data_loss = duration(schema.scalar({
+                    type = 'number',
+                    default = 24 * 60 * 60,
+                    validate = validators[
+                        'failover.replicasets.*.max_data_loss'],
+                })),
             }),
         }),
         log = schema.record({

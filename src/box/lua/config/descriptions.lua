@@ -1227,6 +1227,18 @@ I['failover.replicasets.*.learners.*'] = format_text([[
     coordinator when selecting a master.
 ]])
 
+I['failover.replicasets.*.max_data_loss'] = format_duration_text([[
+    How old the data of an instance may be (in seconds) for the
+    supervised failover coordinator to appoint it as a leader. It is used
+    only if `synchro_mode` is `'unsafe'`.
+
+    The age is the time between the moment when the instance had all the
+    data of a leader and the same moment for the most recent instance of
+    the replicaset. If there are no suitable instances, the replicaset
+    stays read-only until one of them is back or a user switches the leader
+    manually. Default value is 24 hours.
+]])
+
 I['failover.replicasets.*.synchro_mode'] = format_text([[
     The coordinator supports two leader appoint modes: one suits
     better for asynchronous replication, the other one better
@@ -1273,6 +1285,16 @@ I['failover.replicasets.*.synchro_mode'] = format_text([[
     `synchro_mode` = `true` handles a replicaset with quorum
     synchronous replication: if the spaces have the `is_sync`
     option enabled.
+
+    The option also accepts strings: `'off'` means `false` and
+    `'on'` means `true`. With `'unsafe'` the coordinator works as
+    with `'on'`, except that it appoints a new leader even if too
+    few instances are alive to keep all confirmed transactions.
+    The replicaset stays writable after several failures in a row,
+    but some confirmed transactions may be lost. Before that the
+    coordinator waits for the other instances for one more
+    `failover.lease_interval`. If an instance still has them, it
+    can't follow the new leader and has to be rebootstrapped.
 
     Before describe how the modes work, let's introduce some
     terms.

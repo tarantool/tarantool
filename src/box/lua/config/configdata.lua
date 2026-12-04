@@ -649,7 +649,7 @@ local function validate_failover(found, peers, failover, leader)
             -- but if a user set the same value explicitly, it is
             -- OK.
             local expected = 'off'
-            if synchro_mode and not is_anon then
+            if synchro_mode and synchro_mode ~= 'off' and not is_anon then
                 expected = 'manual'
             end
 

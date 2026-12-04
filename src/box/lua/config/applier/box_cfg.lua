@@ -448,7 +448,7 @@ local function set_supervised_failover_mode(configdata, box_cfg)
     local replicaset_name = configdata._replicaset_name
     local path = {'failover', 'replicasets', replicaset_name, 'synchro_mode'}
     local synchro_mode = configdata:get(path, {use_default = true})
-    if not synchro_mode then
+    if not synchro_mode or synchro_mode == 'off' then
         return
     end
 

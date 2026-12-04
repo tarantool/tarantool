@@ -141,7 +141,7 @@ local function success_case(failover, election_mode, synchro_mode, anon)
                 if failover == 'election' then
                     election_mode = 'candidate'
                 elseif failover == 'supervised' and
-                       synchro_mode and
+                       synchro_mode and synchro_mode ~= 'off' and
                        not anon then
                     election_mode = 'manual'
                 else
@@ -210,40 +210,32 @@ for failover_str, enabled in pairs(failover_enables_election) do
 end
 
 -- Add test cases with
--- failover.replicasets.<replicaset_name>.synchro_mode = true.
-for _, anon in ipairs({false, true}) do
-    for election_mode_str, _ in pairs(election_mode_requires_election) do
-        local synchro_mode = true
-        local failover_str = 'supervised'
-        local expect_failure
-        if anon then
-            expect_failure =
-                election_mode_str ~= 'missed' and
-                election_mode_str ~= 'null' and
-                election_mode_str ~= 'off'
-        else
-            expect_failure =
-                election_mode_str ~= 'missed' and
-                election_mode_str ~= 'null' and
-                election_mode_str ~= 'manual'
-        end
-        local case_name = 'test_' .. table.concat({
-            'failover', failover_str,
-            'election_mode', election_mode_str,
-            'synchro_mode', tostring(synchro_mode),
-            'anon', tostring(anon),
-            'expect', expect_failure and 'failure' or 'success',
-        }, '_')
+-- failover.replicasets.<replicaset_name>.synchro_mode set.
+local function add_synchro_mode_case(synchro_mode, anon, election_mode_str)
+    local failover_str = 'supervised'
+    local deduced = (synchro_mode ~= 'off' and not anon) and 'manual' or 'off'
+    local expect_failure =
+        election_mode_str ~= 'missed' and
+        election_mode_str ~= 'null' and
+        election_mode_str ~= deduced
+    local case_name = 'test_' .. table.concat({
+        'failover', failover_str,
+        'election_mode', election_mode_str,
+        'synchro_mode', tostring(synchro_mode),
+        'anon', tostring(anon),
+        'expect', expect_failure and 'failure' or 'success',
+    }, '_')
 
-        local failover = decode_missed_and_null(failover_str)
-        local election_mode = decode_missed_and_null(election_mode_str)
+    local failover = decode_missed_and_null(failover_str)
+    local election_mode = decode_missed_and_null(election_mode_str)
+    local case = expect_failure and failure_case or success_case
+    g[case_name] = case(failover, election_mode, synchro_mode, anon)
+end
 
-        if expect_failure then
-            g[case_name] = failure_case(failover, election_mode, synchro_mode,
-                anon)
-        else
-            g[case_name] = success_case(failover, election_mode, synchro_mode,
-                anon)
+for _, synchro_mode in ipairs({true, 'on', 'unsafe', 'off'}) do
+    for _, anon in ipairs({false, true}) do
+        for election_mode_str in pairs(election_mode_requires_election) do
+            add_synchro_mode_case(synchro_mode, anon, election_mode_str)
         end
     end
 end

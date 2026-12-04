@@ -1954,6 +1954,7 @@ g.test_failover = function()
                         instance001 = 1
                     },
                     synchro_mode = false,
+                    max_data_loss = '7d',
                 }
             },
             log = {
@@ -2020,6 +2021,25 @@ g.test_failover = function()
     }
     local res = instance_config:apply_default({}).failover
     t.assert_equals(res, exp)
+end
+
+g.test_failover_synchro_mode = function()
+    local function iconfig(synchro_mode)
+        return {failover = {replicasets = {r = {synchro_mode = synchro_mode}}}}
+    end
+    for _, v in ipairs({true, false, 'off', 'on', 'unsafe'}) do
+        instance_config:validate(iconfig(v))
+    end
+    t.assert_error_msg_equals(
+        '[instance_config] failover.replicasets.r.synchro_mode: Data does ' ..
+        'not match selected union variant #2 (variant #2: Got safe, but ' ..
+        'only the following values are allowed: off, on, unsafe)',
+        instance_config.validate, instance_config, iconfig('safe'))
+    t.assert_error_msg_equals(
+        '[instance_config] failover.replicasets.r.max_data_loss: must be a ' ..
+        'positive duration, got 0',
+        instance_config.validate, instance_config,
+        {failover = {replicasets = {r = {max_data_loss = '0s'}}}})
 end
 
 g.test_labels = function()
