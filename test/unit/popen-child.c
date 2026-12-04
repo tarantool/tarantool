@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <errno.h>
+#include <signal.h>
 
 static ssize_t
 read_safe(int pfd, char *dest, ssize_t bytes)
@@ -115,6 +116,19 @@ main(int argc, char *argv[])
 		for (;;)
 			sleep(10);
 		exit(0);
+	}
+
+	if (argc == 4 && !strcmp(argv[1], "check-signal")) {
+		int signo = atoi(argv[2]);
+		int restore = !strcmp(argv[3], "default");
+		struct sigaction sa;
+		sigset_t mask;
+		if (sigaction(signo, NULL, &sa) != 0 ||
+		    sigprocmask(SIG_SETMASK, NULL, &mask) != 0 ||
+		    sa.sa_handler != (restore ? SIG_DFL : SIG_IGN) ||
+		    sigismember(&mask, signo) != !restore)
+			return EXIT_FAILURE;
+		return EXIT_SUCCESS;
 	}
 
 	fprintf(stderr, "Unknown command passed\n");
