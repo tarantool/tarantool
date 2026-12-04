@@ -567,6 +567,7 @@ relay_initial_join(struct replica *replica, struct iostream *io, uint64_t sync,
 	engine_join_xc(&ctx, &relay->stream);
 	if (relay_flush(relay) < 0)
 		diag_raise();
+	ERROR_INJECT_YIELD(ERRINJ_RELAY_INITIAL_JOIN_DELAY);
 }
 
 int
