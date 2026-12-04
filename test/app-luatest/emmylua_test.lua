@@ -1576,6 +1576,84 @@ local modules = {
         },
         objects = {},
     },
+    {
+        name = 'box_schema',
+        source = 'src/box/lua/box_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/box_schema',
+        type_name = 'box.schema',
+        fields = {
+            create_space = 'Create a space',
+            downgrade = 'Downgrade a database',
+            downgrade_issues = 'List downgrade issues',
+            downgrade_versions = 'List available downgrade versions',
+            func = 'the `box.schema.func` namespace',
+            role = 'the `box.schema.role` namespace',
+            sequence = 'the `box.schema.sequence` namespace',
+            space = 'the `box.schema.space` namespace',
+            upgrade = 'Upgrade a database',
+            user = 'the `box.schema.user` namespace',
+        },
+        objects = {
+            {
+                fixture = 'space.lua',
+                type_name = 'box.schema.space',
+                fields = {
+                    create = 'Create a space',
+                },
+            },
+            {
+                fixture = 'user.lua',
+                type_name = 'box.schema.user',
+                fields = {
+                    create = 'Create a user',
+                    disable = 'Revoke usage and session permissions',
+                    drop = 'Drop a user',
+                    enable = 'Grant usage and session permissions',
+                    exists = 'Check if a user exists',
+                    grant = 'Grant privileges',
+                    info = 'Get user privileges',
+                    passwd = 'Set a user password',
+                    password = 'Get a password hash',
+                    revoke = 'Revoke privileges',
+                },
+            },
+            {
+                fixture = 'role.lua',
+                type_name = 'box.schema.role',
+                fields = {
+                    create = 'Create a role',
+                    drop = 'Drop a role',
+                    exists = 'Check if a role exists',
+                    grant = 'Grant privileges',
+                    info = 'Get role privileges',
+                    revoke = 'Revoke privileges',
+                },
+            },
+            {
+                fixture = 'func.lua',
+                type_name = 'box.schema.func',
+                fields = {
+                    create = 'Create a function tuple',
+                    drop = 'Drop a function tuple',
+                    exists = 'Check if a function tuple exists',
+                    reload = 'Reload a C module',
+                },
+            },
+
+            {
+                fixture = 'sequence_create_options.lua',
+                type_name = 'box.schema.sequence.create_options',
+                fields = {
+                    cache = 'the CACHE value',
+                    cycle = 'the CYCLE value',
+                    max = 'the MAXIMUM value',
+                    min = 'the MINIMUM value',
+                    start = 'the STARTS WITH value',
+                    step = 'the INCREMENT BY value',
+                },
+            },
+            },
+    },
 }
 
 local function normalize(value)
