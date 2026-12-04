@@ -800,6 +800,7 @@ local modules = {
         type_name = 'box',
         fields = {
             session = 'the `box.session` submodule',
+            info = 'the `box.info` submodule',
             index = 'the `box.index` submodule',
             error = 'the `box.error` submodule',
             ctl = 'the `box.ctl` submodule',
@@ -1167,6 +1168,156 @@ local modules = {
                 },
             },
         },
+    },
+    {
+        name = 'box_info',
+        source = 'src/box/lua/info_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/box_info',
+        type_name = 'box.info',
+        fields = {
+            version = 'the Tarantool version',
+            id = 'the numeric identifier of the instance',
+            ro = 'whether the instance is read-only',
+            uuid = 'the instance UUID',
+            pid = 'the process ID',
+            replicaset = 'information about the replica set',
+            schema_version = 'the database schema version',
+            listen = 'the address the instance is bound to',
+            replication_anon = 'anonymous replicas',
+            replication = 'replication statistics for all instances',
+            package = 'the package name',
+            hostname = 'the hostname of the machine',
+            election = 'the leader election state',
+            signature = 'the sum of LSN values',
+            synchro = 'the synchronous replication state',
+            status = 'the current instance state',
+            sql = 'information about the SQL prepared statement cache',
+            vclock = 'the vclock values',
+            uptime = 'seconds since the instance started',
+            lsn = 'the latest WAL LSN',
+            vinyl = 'deprecated runtime statistics for vinyl',
+            ro_reason = 'the reason why the instance is read-only',
+            memory = 'memory usage information',
+            gc = 'garbage collector information',
+            cluster = 'cluster information',
+            name = 'the instance name',
+            config = 'the instance configuration state',
+        },
+        objects = {
+            {
+                fixture = 'cluster.lua',
+                type_name = 'box.info.cluster',
+                fields = {
+                    name = 'the cluster name',
+                },
+            },
+            {
+                fixture = 'election.lua',
+                type_name = 'box.info.election',
+                fields = {
+                    state = 'the election state',
+                    term = 'the election term',
+                    vote = 'the ID of the node',
+                    leader = 'the leader node ID',
+                    leader_name = 'the leader name',
+                    leader_idle = 'seconds since the last interaction',
+                },
+            },
+            {
+                fixture = 'replication.lua',
+                type_name = 'box.info.replication',
+                fields = {
+                    id = 'the instance ID',
+                    uuid = 'the instance UUID',
+                    lsn = 'the latest WAL LSN',
+                    name = 'the instance name',
+                    upstream = 'upstream statistics',
+                    downstream = 'downstream statistics',
+                },
+            },
+            {
+                fixture = 'synchro.lua',
+                type_name = 'box.info.synchro',
+                fields = {
+                    queue = 'the synchronous queue state',
+                    quorum = 'the synchronous replication quorum',
+                },
+            },
+
+            {
+                fixture = 'memory.lua',
+                type_name = 'box.info.memory',
+                fields = {
+                    data = 'memory used for data',
+                    index = 'memory used for indexes',
+                    cache = 'memory used for caches',
+                },
+            },
+            {
+                fixture = 'gc.lua',
+                type_name = 'box.info.gc',
+                fields = {
+                    consumers = 'garbage collector consumers',
+                },
+            },
+            {
+                fixture = 'config.lua',
+                type_name = 'box.info.config',
+                fields = {
+                    status = 'the configuration status',
+                    meta = 'the configuration metadata',
+                    alerts = 'configuration alerts',
+                    hierarchy = 'the group, replicaset and instance names',
+                },
+            },
+            {
+                fixture = 'replicaset.lua',
+                type_name = 'box.info.replicaset',
+                fields = {
+                    uuid = 'the replica set UUID',
+                    name = 'the replica set name',
+                },
+            },
+            {
+                fixture = 'replication_upstream.lua',
+                type_name = 'box.info.replication.upstream',
+                fields = {
+                    status = 'the replication status',
+                    idle = 'seconds since the last event was received',
+                    peer = 'the upstream instance URI',
+                    lag = 'the replication lag',
+                },
+            },
+            {
+                fixture = 'replication_downstream.lua',
+                type_name = 'box.info.replication.downstream',
+                fields = {
+                    status = 'the replication status',
+                    idle = 'seconds since the last event was sent',
+                    vclock = 'the downstream vclock',
+                    lag = 'the replication lag',
+                },
+            },
+            {
+                fixture = 'replication_anon.lua',
+                type_name = 'box.info.replication_anon',
+                fields = {
+                    count = 'the number of anonymous replicas',
+                },
+            },
+            {
+                fixture = 'synchro_queue.lua',
+                type_name = 'box.info.synchro.queue',
+                fields = {
+                    owner = 'the queue owner ID',
+                    confirm_lag = 'the confirmation lag',
+                    term = 'the queue term',
+                    age = 'the queue age',
+                    len = 'the queue length',
+                    busy = 'whether the queue is busy',
+                },
+            },
+},
     },
 }
 

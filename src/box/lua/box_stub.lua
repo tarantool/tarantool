@@ -452,6 +452,10 @@ local box_error = {}
 ---@diagnostic disable-next-line: missing-fields
 local box_index = {}
 
+---@type box.info
+---@diagnostic disable-next-line: missing-fields
+local box_info = {}
+
 ---As well as executing Lua chunks or defining your own functions, you can
 ---exploit Tarantool's storage functionality with the `box` module and its
 ---submodules.
@@ -504,6 +508,11 @@ local box_index = {}
 ---and index keys. Indexes are contained in `box.space.<space>.index` within
 ---each space object and provide an API for ordered iteration over tuples.
 ---
+---**Instance information**
+---
+---The `box.info` submodule provides access to information about a running
+---Tarantool instance.
+---
 ---**Read views**
 ---
 ---The `box.read_view` submodule contains functions related to read views.
@@ -550,6 +559,7 @@ local box_index = {}
 ---
 local box = {
     session = box_session,
+    info = box_info,
     index = box_index,
     error = box_error,
     ctl = box_ctl,
