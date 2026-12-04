@@ -158,6 +158,9 @@ local read_view_properties = {
 }
 
 local read_view_mt = {
+    ---@param self table
+    ---@param key string
+    ---@return any
     __index = function(self, key)
         if rawget(self, key) ~= nil then
             return rawget(self, key)
