@@ -1,5 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include "trivia/util.h"
 
@@ -214,15 +216,106 @@ out:
 	check_plan();
 }
 
+static void
+popen_restore_sigpipe_after_setup(void)
+{
+	plan(2);
+	header();
+
+	char *child_argv[] = {popen_child_path, "echo", "hello", NULL};
+	struct popen_opts opts = {
+		.argv = child_argv,
+		.nr_argv = lengthof(child_argv),
+		.flags = POPEN_FLAG_RESTORE_SIGNALS | POPEN_FLAG_CLOSE_FDS |
+			 POPEN_FLAG_FD_STDOUT_DEVNULL,
+	};
+
+	/*
+	 * Closing inherited fds logs in the child before exec. With the read
+	 * end already closed, the log write generates SIGPIPE.
+	 */
+	int log_pipe[2];
+	fail_unless(pipe(log_pipe) == 0);
+	fail_unless(close(log_pipe[0]) == 0);
+
+	/* The boot logger always writes to stderr, ignoring log_set_fd(). */
+	int old_log_level = say_get_log_level();
+	say_logger_init(NULL, S_DEBUG, 0, "plain");
+	int old_log_fd = log_get_fd();
+	log_set_fd(log_pipe[1]);
+	struct popen_handle *handle = popen_new(&opts);
+	log_set_fd(old_log_fd);
+	say_logger_free();
+	say_set_log_level(old_log_level);
+	fail_unless(close(log_pipe[1]) == 0);
+
+	fail_unless(handle != NULL);
+	int rc = popen_wait_timeout(handle, 5);
+	int state, exit_code;
+	popen_state(handle, &state, &exit_code);
+	fail_unless(popen_delete(handle) == 0);
+	fail_unless(rc == 0);
+	is(state, POPEN_STATE_EXITED, "child state is %s",
+	   popen_state_str(state));
+	is(exit_code, EXIT_SUCCESS, "child status is %d", exit_code);
+
+	footer();
+	check_plan();
+}
+
+static void
+popen_restore_sigpipe(void)
+{
+	plan(5);
+	header();
+
+	/* The unit test does not run Tarantool's signal initialization. */
+	struct sigaction sa = { .sa_handler = SIG_IGN };
+	struct sigaction old_sa;
+	sigemptyset(&sa.sa_mask);
+	fail_unless(sigaction(SIGPIPE, &sa, &old_sa) == 0);
+
+	char *child_argv[] = {popen_child_path, "sigpipe", NULL};
+	struct popen_opts opts = {
+		.argv = child_argv,
+		.nr_argv = lengthof(child_argv),
+	};
+	const unsigned int flags[] = {POPEN_FLAG_RESTORE_SIGNALS, 0};
+	for (size_t i = 0; i < lengthof(flags); i++) {
+		opts.flags = flags[i];
+		struct popen_handle *handle = popen_new(&opts);
+		fail_unless(handle != NULL);
+		int rc = popen_wait_timeout(handle, 5);
+		int state, exit_code;
+		popen_state(handle, &state, &exit_code);
+		fail_unless(popen_delete(handle) == 0);
+		fail_unless(rc == 0);
+
+		if (opts.flags & POPEN_FLAG_RESTORE_SIGNALS) {
+			is(state, POPEN_STATE_SIGNALED, "child was signaled");
+			is(exit_code, SIGPIPE, "child terminated by SIGPIPE");
+		} else {
+			is(state, POPEN_STATE_EXITED, "child exited normally");
+			is(exit_code, EXIT_SUCCESS, "child ignored SIGPIPE");
+		}
+	}
+	popen_restore_sigpipe_after_setup();
+	fail_unless(sigaction(SIGPIPE, &old_sa, NULL) == 0);
+
+	footer();
+	check_plan();
+}
+
 static int
 main_f(va_list ap)
 {
-	plan(3);
+	plan(4);
 	header();
 
 	popen_write_exit();
 	popen_read_exit();
 	popen_kill();
+	popen_restore_sigpipe();
 
 	ev_break(loop(), EVBREAK_ALL);
 

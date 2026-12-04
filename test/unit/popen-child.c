@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <errno.h>
+#include <signal.h>
 
 static ssize_t
 read_safe(int pfd, char *dest, ssize_t bytes)
@@ -116,6 +117,9 @@ main(int argc, char *argv[])
 			sleep(10);
 		exit(0);
 	}
+
+	if (!strcmp(argv[1], "sigpipe"))
+		return raise(SIGPIPE) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
 	fprintf(stderr, "Unknown command passed\n");
 	return 1;

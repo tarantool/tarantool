@@ -1492,6 +1492,17 @@ popen_new(struct popen_opts *opts)
 		if (log_fd >= 0)
 			log_set_fd(old_log_fd);
 
+		/*
+		 * An ignored SIGPIPE survives execve(). Reset it after child
+		 * setup so a broken log pipe cannot kill the child prematurely.
+		 */
+		if (opts->flags & POPEN_FLAG_RESTORE_SIGNALS) {
+			struct sigaction sa = { .sa_handler = SIG_DFL };
+			sigemptyset(&sa.sa_mask);
+			if (sigaction(SIGPIPE, &sa, NULL) == -1)
+				goto exit_child;
+		}
+
 		if (opts->flags & POPEN_FLAG_SHELL)
 			execve(_PATH_BSHELL, opts->argv, envp);
 		else
