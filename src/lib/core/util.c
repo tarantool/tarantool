@@ -125,18 +125,38 @@ char *
 abspath(const char *filename)
 {
 	if (filename[0] == '/')
-		return strdup(filename);
+		return xstrdup(filename);
 
-	char *abspath = (char *) malloc(PATH_MAX + 1);
-	if (abspath == NULL)
-		return NULL;
-
-	if (getcwd(abspath, PATH_MAX - strlen(filename) - 1) == NULL)
-		say_syserror("getcwd");
-	else {
-		strlcat(abspath, "/", PATH_MAX);
+	size_t cwd_size = PATH_MAX;
+	char *abspath = xmalloc(cwd_size);
+	while (getcwd(abspath, cwd_size) == NULL) {
+		if (errno != ERANGE) {
+			int saved_errno = errno;
+			free(abspath);
+			errno = saved_errno;
+			return NULL;
+		}
+		if (cwd_size > SIZE_MAX / 2) {
+			free(abspath);
+			errno = ENAMETOOLONG;
+			return NULL;
+		}
+		cwd_size *= 2;
+		abspath = xrealloc(abspath, cwd_size);
 	}
-	strlcat(abspath, filename, PATH_MAX);
+
+	size_t cwd_len = strlen(abspath);
+	size_t filename_len = strlen(filename);
+	if (cwd_len > SIZE_MAX - filename_len ||
+	    cwd_len + filename_len > SIZE_MAX - 2) {
+		free(abspath);
+		errno = ENAMETOOLONG;
+		return NULL;
+	}
+	size_t path_size = cwd_len + filename_len + 2;
+	abspath = xrealloc(abspath, path_size);
+	abspath[cwd_len] = '/';
+	memcpy(abspath + cwd_len + 1, filename, filename_len + 1);
 	return abspath;
 }
 
