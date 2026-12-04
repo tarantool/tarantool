@@ -5000,6 +5000,10 @@ sqlSelectExpand(Parse * pParse, Select * pSelect)
 	w.xSelectCallback = selectExpander;
 	if ((pSelect->selFlags & SF_MultiValue) == 0) {
 		w.xSelectCallback2 = selectPopWith;
+	} else {
+		sqlWithPush(pParse, pSelect->pWith, 0);
+		sqlWalkSelect(&w, pSelect);
+		selectPopWith(&w, pSelect);
 	}
 	sqlWalkSelect(&w, pSelect);
 }
