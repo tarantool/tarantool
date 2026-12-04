@@ -143,3 +143,16 @@ g.test_command_quote_empty_args = function()
         t.assert_equals(ph.command, case.exp_command)
     end
 end
+
+g.test_setsid = function()
+    local script = [[
+        local ffi = require('ffi')
+        ffi.cdef('int getpid(void); int getsid(int pid);')
+        assert(ffi.C.getsid(0) == ffi.C.getpid(), 'child is not session leader')
+    ]]
+    local argv = {TARANTOOL_PATH, '-e', script}
+    local ph = assert(popen.new(argv, {setsid = true}))
+    local status, err = ph:wait({timeout = 5})
+    ph:close()
+    t.assert_covers(assert(status, err), {exit_code = 0})
+end
