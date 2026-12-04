@@ -21,10 +21,6 @@
 #include "say.h"
 #include "tarantool_ev.h"
 
-#if TARGET_OS_DARWIN
-# include <sys/ioctl.h>
-#endif
-
 #define POPEN_WAIT_LEADERSHIP_DELAY 0.01
 
 /* A mapping to find popens by their pids in a signal handler */
@@ -1058,25 +1054,14 @@ signal_reset(void)
 
 #if TARGET_OS_DARWIN
 /**
- * Wait until a child process will become a group leader or will
- * complete.
+ * Wait until the child becomes a process group leader or exits.
  *
- * Normally vfork() suspends a parent process until a call to
- * execve() in the child process or termination of the child.
- * However Mac OS 12 (and newer) implements vfork() as usual
- * fork(): the only difference is that it does not call
- * pthread_atfork() handlers.
- *
- * So the parent process is not suspended on Mac OS and may
- * observe an intermediate state of the child: before execve()
- * call. It may be a problem, when ..._SETSID and ..._GROUP_SIGNAL
- * parameters are set: if we'll call killpg() before the child
- * will actually become the group leader, we'll get ESRCH.
- *
- * This function offers a simple solution: wait until such process
- * will become a group leader or will be completed (what will occur
- * first). The child process can't overrun the setsid()/setpgrp()
- * call when the ..._SETSID parameter is set.
+ * Normally, vfork() suspends the parent until the child calls execve() or
+ * exits. Since macOS 12, vfork() behaves like fork() without running the
+ * pthread_atfork() handlers: the parent can resume before the child calls
+ * setsid(). If popen_new() returns before the new process group exists, an
+ * immediate group signal through popen_send_signal() can fail with ESRCH
+ * from killpg().
  *
  * The function does not yield, but may block the thread for a
  * short time.
@@ -1372,28 +1357,10 @@ popen_new(struct popen_opts *opts)
 			signal_reset();
 
 		if (opts->flags & POPEN_FLAG_SETSID) {
-#if !TARGET_OS_DARWIN
 			if (setsid() == -1) {
 				say_syserror("child: setsid failed");
 				goto exit_child;
 			}
-#else
-			/*
-			 * Note that on MacOS we're not allowed to
-			 * set sid after vfork (it is OS specific)
-			 * thus use ioctl instead.
-			 */
-			int ttyfd = open("/dev/tty", O_RDWR, 0);
-			if (ttyfd >= 0) {
-				ioctl(ttyfd, TIOCNOTTY, 0);
-				close(ttyfd);
-			}
-
-			if (setpgrp() == -1) {
-				say_syserror("child: setpgrp failed");
-				goto exit_child;
-			}
-#endif
 		}
 
 		if (opts->flags & POPEN_FLAG_CLOSE_FDS) {
@@ -1470,9 +1437,8 @@ popen_new(struct popen_opts *opts)
 		}
 
 		/*
-		 * Return the logger back, because we're in the
-		 * same virtual memory address space as the
-		 * parent.
+		 * Restore the parent's logger fd on platforms where vfork()
+		 * shares the address space.
 		 */
 		if (log_fd >= 0)
 			log_set_fd(old_log_fd);
@@ -1488,15 +1454,7 @@ exit_child:
 		unreachable();
 	}
 
-	/*
-	 * Suspend the parent process (tx thread) execution until
-	 * setsid()/setpgrp() will be called in the child process
-	 * if vfork() doesn't suspend the parent on its own on
-	 * given platform.
-	 *
-	 * Otherwise killpg() in popen_send_signal() may get
-	 * ESRCH due to the race.
-	 */
+	/* On macOS, vfork() can return before the child calls setsid(). */
 	if (handle->flags & POPEN_FLAG_SETSID) {
 		int rc = popen_wait_group_leadership(handle->pid);
 		if (rc < 0)
