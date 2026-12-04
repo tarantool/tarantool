@@ -55,7 +55,7 @@ end
 
 -- Test that CONFIRM request WAL write concurrently with new transaction
 -- confirmation works correctly.
-g.test_confirm_write_failure = function(cg)
+g.test_confirm_write_concurrent = function(cg)
     t.tarantool.skip_if_not_debug()
 
     cg.s:exec(function()

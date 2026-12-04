@@ -578,7 +578,7 @@ g.test_downgrade_sql_tuple_foreign_keys = function(cg)
     end)
 end
 
-g.test_downgrade_sql_tuple_foreign_keys = function(cg)
+g.test_downgrade_func_takes_raw_args = function(cg)
     cg.server:exec(function()
         local helper = require('test.box-luatest.downgrade_helper')
 

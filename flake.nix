@@ -35,25 +35,14 @@
       flake = false;
     };
 
-    # nixpkgs 26.05 ships emmylua-check 0.23.10 and
-    # emmylua-doc-cli 0.23.1, while the CI lint job uses 0.25.1,
-    # so track the upstream release to keep local and CI results
-    # identical. Following the root nixpkgs and flake-utils avoids
-    # pulling a second copy of them.
+    # nixpkgs 26.05 ships emmylua-check, emmylua-ls and emmylua-doc-cli
+    # 0.23.1, while the CI jobs use 0.30.0. Version 0.30.0 is not
+    # released yet, so pin the upstream main revision that reports
+    # 0.30.0. All the tools use the same revision to keep local and CI
+    # results identical. Following the root nixpkgs and flake-utils
+    # avoids pulling a second copy of them.
     emmylua = {
-      url = "github:EmmyLuaLs/emmylua-analyzer-rust/0.25.1";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-utils.follows = "flake-utils";
-    };
-
-    # emmylua_doc_cli 0.25.1 does not render the description of a
-    # class-based module (---@class plus ---@field) on the module page.
-    # Version 0.30.0 fixes this, but is neither tagged nor published to
-    # crates.io yet, so pin the upstream main revision that contains the
-    # fix. Keep the `emmylua' input at 0.25.1 for emmylua_check, which is
-    # used by the lint job.
-    emmyluaDoc = {
-      url = "github:EmmyLuaLs/emmylua-analyzer-rust/70dbcf4db9a240a970dab317b56a01e6ac2ff65e";
+      url = "github:EmmyLuaLs/emmylua-analyzer-rust/2d2374facd9a6cdad073a32e8b9beb376dac7f58";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-utils.follows = "flake-utils";
     };
@@ -74,7 +63,6 @@
       flake-utils,
       tarantool-release,
       emmylua,
-      emmyluaDoc,
       checkpatch,
     }:
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ] (
@@ -94,17 +82,22 @@
           ) "tarantool-release must match the release tag in flake.lock";
           pkgs.lib.removePrefix "refs/tags/" releaseInput.ref;
 
+        # libmimalloc-sys2 builds mimalloc with CMake, but the upstream
+        # package does not list cmake in nativeBuildInputs.
+        emmyluaPackage =
+          name:
+          emmylua.packages.${system}.${name}.overrideAttrs (old: {
+            nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [
+              pkgs.cmake
+            ];
+          });
+
         devShell = import ./shell.nix {
           inherit pkgs;
           checkpatchSrc = checkpatch;
-          emmyluaCheck = emmylua.packages.${system}.emmylua_check;
-          # libmimalloc-sys2 builds mimalloc with CMake, but the
-          # upstream package does not list cmake in nativeBuildInputs.
-          emmyluaDocCli =
-            emmyluaDoc.packages.${system}.emmylua_doc_cli.overrideAttrs
-              (old: {
-                nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.cmake ];
-              });
+          emmyluaCheck = emmyluaPackage "emmylua_check";
+          emmyluaLs = emmyluaPackage "emmylua_ls";
+          emmyluaDocCli = emmyluaPackage "emmylua_doc_cli";
         };
 
         tarantoolRelease = pkgs.stdenv.mkDerivation (finalAttrs: {
