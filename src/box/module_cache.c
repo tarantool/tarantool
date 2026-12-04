@@ -47,12 +47,18 @@ cache_update(struct module *m)
 	const char *str = m->package;
 	size_t len = m->package_len;
 
-	mh_int_t e = mh_strnptr_find_str(module_cache, str, len);
-	if (e == mh_end(module_cache))
-		panic("module: failed to update cache: %s", str);
+	const struct mh_strnptr_node_t node = {
+		.str	= str,
+		.len	= len,
+		.hash	= mh_strn_hash(str, len),
+		.val	= m,
+	};
+	struct mh_strnptr_node_t prev;
+	struct mh_strnptr_node_t *prev_ptr = &prev;
+	mh_strnptr_put(module_cache, &node, &prev_ptr, NULL);
 
-	mh_strnptr_node(module_cache, e)->str = m->package;
-	mh_strnptr_node(module_cache, e)->val = m;
+	if (prev_ptr == NULL)
+		panic("module: failed to update cache: %s", str);
 }
 
 static void
