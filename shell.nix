@@ -16,6 +16,7 @@
   # Taken from the upstream flake through flake.nix to get a version
   # newer than the one in nixpkgs. The defaults keep `nix-shell` usable.
   emmyluaCheck ? pkgs.emmylua-check,
+  emmyluaLs ? pkgs.emmylua-ls,
   emmyluaDocCli ? pkgs.emmylua-doc-cli,
   # Taken from the upstream flake through flake.nix. The default keeps
   # `nix-shell` usable with the same pinned revision.
@@ -109,6 +110,7 @@ pkgs.mkShell {
       codespell
       doxygen
       emmyluaCheck
+      emmyluaLs
       emmyluaDocCli
       gbenchmark
       gcc
