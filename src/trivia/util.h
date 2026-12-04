@@ -763,6 +763,34 @@ int
 json_syslog_escape_inplace(char *buf, int size);
 
 /**
+ * Check that @a str characters are printable US ASCII (except for space
+ * character). In accordance with syslog RFC 5424.
+ */
+static inline bool
+str_is_print_usascii(const char *str)
+{
+	while (*str != '\0') {
+		unsigned char c = *str;
+		if (c < 33 || c > 126)
+			return false;
+		str++;
+	}
+	return true;
+}
+
+/**
+ * Known upper limits for a hostname (without a zero-terminating
+ * byte):
+ *
+ * sysconf(_SC_HOST_NAME_MAX) == 64 on Linux.
+ * sysconf(_SC_HOST_NAME_MAX) == 255 on macOS.
+ * sysconf(_SC_HOST_NAME_MAX) == 255 on BSD.
+ *
+ * The constant value is used to simplify the code.
+ */
+enum { TT_HOST_NAME_MAX = 255 };
+
+/**
  * Helper macro to handle easily snprintf() result
  */
 #define SNPRINT(_total, _fun, _buf, _size, ...) do {				\

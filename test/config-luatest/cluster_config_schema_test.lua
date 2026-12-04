@@ -251,6 +251,7 @@ g.test_defaults = function()
                 identity = 'tarantool',
                 facility = 'local7',
                 server = box.NULL,
+                format = 'rfc3164',
             },
             nonblock = false,
             level = 5,

@@ -125,6 +125,7 @@ static struct log log_boot = {
 	.format_func = say_format_boot,
 	.pid = 0,
 	.syslog_ident = NULL,
+	.syslog_format = SAY_SYSLOG_FORMAT_RFC3164,
 };
 
 /** Default logger used after bootstrap. */
@@ -716,11 +717,14 @@ log_syslog_init(struct log *log, const char *init_str)
 		log->syslog_ident = xstrdup("tarantool");
 	else
 		log->syslog_ident = xstrdup(opts.identity);
-
 	if (opts.facility == syslog_facility_MAX)
 		log->syslog_facility = SYSLOG_LOCAL7;
 	else
 		log->syslog_facility = opts.facility;
+	if (opts.format == say_syslog_format_MAX)
+		log->syslog_format = SAY_SYSLOG_FORMAT_RFC3164;
+	else
+		log->syslog_format = opts.format;
 	say_free_syslog_opts(&opts);
 	log->fd = log_syslog_connect(log);
 	if (log->fd < 0) {
@@ -1196,8 +1200,8 @@ format_func_adapter(char *buf, int len, struct log *log, int level,
  * - Identation is application name. By default it is "tarantool";
  */
 static int
-format_syslog_header(char *buf, int len, int level,
-		     enum syslog_facility facility, const char *ident)
+format_syslog_header_rfc3164(char *buf, int len, int level,
+			     enum syslog_facility facility, const char *ident)
 {
 	struct tm tm;
 	double tm_sec;
@@ -1211,6 +1215,51 @@ format_syslog_header(char *buf, int len, int level,
 	SNPRINT(total, strftime, buf, len, "%h %e %T ", &tm);
 	SNPRINT(total, snprintf, buf, len, "%s[%d]: ", ident,
 		getpid());
+	return total;
+}
+
+/**
+ * Format the header of a log message in syslog format according to RFC 5424.
+ */
+static int
+format_syslog_header_rfc5424(char *buf, int len, int level,
+			     enum syslog_facility facility,
+			     const char *identity)
+{
+	struct tm tm;
+	double tm_sec;
+	get_current_time(&tm, &tm_sec);
+	/* Timezone should be formatted to +HH:MM or -HH:MM. */
+	char tz_str[6];
+	strftime(tz_str, sizeof(tz_str), "%z", &tm);
+
+	char hostname[TT_HOST_NAME_MAX + 1];
+	if (gethostname(hostname, sizeof(hostname)) != 0 || *hostname == 0)
+		snprintf(hostname, lengthof(hostname), "-");
+
+	int total = 0;
+
+	int prio = (facility << 3) | level_to_syslog_priority(level);
+	SNPRINT(total, snprintf, buf, len, "<%d>", prio);
+	/* Print protocol version. */
+	SNPRINT(total, snprintf, buf, len, "1 ");
+
+	SNPRINT(total, strftime, buf, len, "%FT%H:%M", &tm);
+	/*
+	 * Sic: The simpler %06.3f may print 60.000 due to rounding.
+	 * 60 seconds is invalid unless it is a leap second.
+	 */
+	SNPRINT(total, snprintf, buf, len, ":%02d.%03d",
+		(int)tm_sec, (int)((tm_sec - (int)tm_sec) * 1000));
+	/* strftime("%z") does not print ':' in the timezone. */
+	SNPRINT(total, snprintf, buf, len, "%.3s:", tz_str);
+	SNPRINT(total, snprintf, buf, len, "%s ", tz_str + 3);
+
+	SNPRINT(total, snprintf, buf, len, "%s ", hostname);
+	SNPRINT(total, snprintf, buf, len, "%s ", identity);
+	SNPRINT(total, snprintf, buf, len, "%i ", getpid());
+	/* Print stubs for MSGID and STRUCTURED-DATA. */
+	SNPRINT(total, snprintf, buf, len, "- - ");
 	return total;
 }
 
@@ -1483,6 +1532,17 @@ say_syslog_facility_by_name(const char *facility)
 	return STR2ENUM(syslog_facility, facility);
 }
 
+static const char * const say_syslog_format_strs[] = {
+	[SAY_SYSLOG_FORMAT_RFC3164] = "rfc3164",
+	[SAY_SYSLOG_FORMAT_RFC5424] = "rfc5424",
+};
+
+static enum say_syslog_format
+say_syslog_format_by_name(const char *format)
+{
+	return STR2ENUM(say_syslog_format, format);
+}
+
 int
 say_parse_syslog_opts(const char *init_str, struct say_syslog_opts *opts)
 {
@@ -1490,6 +1550,7 @@ say_parse_syslog_opts(const char *init_str, struct say_syslog_opts *opts)
 	opts->server_type = SAY_SYSLOG_DEFAULT;
 	opts->identity = NULL;
 	opts->facility = syslog_facility_MAX;
+	opts->format = say_syslog_format_MAX;
 	opts->copy = strdup(init_str);
 	if (opts->copy == NULL) {
 		diag_set(OutOfMemory, strlen(init_str), "malloc", "opts->copy");
@@ -1528,8 +1589,45 @@ say_parse_syslog_opts(const char *init_str, struct say_syslog_opts *opts)
 					 value);
 				goto error;
 			}
+		} else if (say_parse_prefix(&value, "format=")) {
+			if (opts->format != say_syslog_format_MAX)
+				goto duplicate;
+			opts->format = say_syslog_format_by_name(value);
+			if (opts->format == say_syslog_format_MAX) {
+				diag_set(IllegalParams,
+					 "bad syslog format option '%s'",
+					 value);
+				goto error;
+			}
 		} else {
 			diag_set(IllegalParams, "bad option '%s'", option);
+			goto error;
+		}
+	}
+	/*
+	 * In RFC 5424 the APP-NAME field is the identity, so it must
+	 * comply with the field constraints.
+	 */
+	if (opts->format == SAY_SYSLOG_FORMAT_RFC5424 &&
+	    opts->identity != NULL) {
+		if (*opts->identity == 0) {
+			diag_set(IllegalParams,
+				 "syslog identity should not be empty when "
+				 "syslog format is RFC 5424");
+			goto error;
+		}
+		if (!str_is_print_usascii(opts->identity)) {
+			diag_set(IllegalParams,
+				 "syslog identity should consist only of "
+				 "printable US ASCII characters when syslog "
+				 "format is RFC 5424");
+			goto error;
+		}
+		if (strlen(opts->identity) > SAY_SYSLOG_APP_NAME_LEN_MAX) {
+			diag_set(IllegalParams,
+				 "syslog identity length should not exceed %d "
+				 "when syslog format is RFC 5424",
+				 SAY_SYSLOG_APP_NAME_LEN_MAX);
 			goto error;
 		}
 	}
@@ -1587,8 +1685,18 @@ format_log_entry(struct log *log, int level, const char *module,
 	int len = SAY_BUF_LEN_MAX;
 
 	if (log->type == SAY_LOGGER_SYSLOG) {
-		SNPRINT(total, format_syslog_header, buf, len,
-			level, log->syslog_facility, log->syslog_ident);
+		switch (log->syslog_format) {
+		case SAY_SYSLOG_FORMAT_RFC3164:
+			SNPRINT(total, format_syslog_header_rfc3164, buf, len,
+				level, log->syslog_facility, log->syslog_ident);
+			break;
+		case SAY_SYSLOG_FORMAT_RFC5424:
+			SNPRINT(total, format_syslog_header_rfc5424, buf, len,
+				level, log->syslog_facility, log->syslog_ident);
+			break;
+		default:
+			unreachable();
+		}
 	}
 	SNPRINT(total, format_func_adapter, buf, len, log, level, module,
 		filename, line, error, format, ap);

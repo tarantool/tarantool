@@ -71,18 +71,6 @@
 static bool box_info_cluster_new_meaning = true;
 TWEAK_BOOL(box_info_cluster_new_meaning);
 
-/**
- * Known upper limits for a hostname (without a zero-terminating
- * byte):
- *
- * sysconf(_SC_HOST_NAME_MAX) == 64 on Linux.
- * sysconf(_SC_HOST_NAME_MAX) == 255 on macOS.
- * sysconf(_SC_HOST_NAME_MAX) == 255 on BSD.
- *
- * The constant value is used to simplify the code.
- */
-enum { TT_HOST_NAME_MAX = 255 };
-
 static inline void
 lbox_push_replication_error_message(struct lua_State *L, struct error *e,
 				    int idx)
