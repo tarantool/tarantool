@@ -1,0 +1,63 @@
+-- luacheck: ignore 212 unused arguments: this file only holds annotations.
+
+---The `box.iproto` submodule provides the ability to work with the network
+---subsystem of Tarantool and extend the IPROTO functionality from Lua:
+---
+---* parse unknown IPROTO request types;
+---* send arbitrary IPROTO packets;
+---* override the behavior of existing and unknown request types.
+---
+---The submodule exports IPROTO constants and features to Lua. Constants are
+---written in uppercase letters without the `IPROTO_` prefix and are grouped
+---into subnamespaces:
+---
+---```lua
+---box.iproto.key.SYNC = 0x01
+---box.iproto.type.SELECT = 1
+---box.iproto.flag.COMMIT = 1
+---box.iproto.ballot_key.VCLOCK = 2
+---box.iproto.metadata_key.IS_NULLABLE = 3
+---box.iproto.raft_key.TERM = 0
+---```
+---
+---**Features example:**
+---
+---```lua
+----- Features supported by the server
+---box.iproto.protocol_features = {
+---    streams = true,
+---    transactions = true,
+---    error_extension = true,
+---    watchers = true,
+---    pagination = true,
+---}
+---
+----- Convert the feature names into codes
+---features = {}
+---for name in pairs(box.iproto.protocol_features) do
+---    table.insert(features, box.iproto.feature[name])
+---end
+---return features -- [0, 1, 2, 3, 4]
+---```
+---
+---@class box.iproto
+---@field key table<string, integer> Request keys.
+---@field type table<string, integer> Request types.
+---@field flag table<string, integer> Flags from the IPROTO_FLAGS key.
+---@field ballot_key table<string, integer> Keys from IPROTO_BALLOT
+---    requests.
+---@field metadata_key table<string, integer> Keys nested in the
+---    IPROTO_METADATA key.
+---@field raft_key table<string, integer> Keys from IPROTO_RAFT_ requests.
+---@field feature table<string, integer> Protocol features and their codes.
+---@field protocol_version integer The current IPROTO protocol version.
+---@field protocol_features table<string, boolean> The set of supported
+---    IPROTO protocol features.
+---@field override fun(request_type: integer|string,
+---    handler?: fun(header: table, body: table): boolean?) Set a new IPROTO
+---    request handler callback for the given request type.
+---@field send fun(sid: number, header: table|string,
+---    body?: table|string): number Send an IPROTO packet over the session's
+---    socket.
+
+return nil

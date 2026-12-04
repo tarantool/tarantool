@@ -800,6 +800,7 @@ local modules = {
         type_name = 'box',
         fields = {
             session = 'the `box.session` submodule',
+            iproto = 'the `box.iproto` submodule',
             info = 'the `box.info` submodule',
             index = 'the `box.index` submodule',
             error = 'the `box.error` submodule',
@@ -1318,6 +1319,26 @@ local modules = {
                 },
             },
 },
+    },
+    {
+        name = 'box_iproto',
+        source = 'src/box/lua/iproto_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/box_iproto',
+        type_name = 'box.iproto',
+        fields = {
+            key = 'request keys',
+            type = 'request types',
+            flag = 'flags from the IPROTO_FLAGS key',
+            ballot_key = 'keys from IPROTO_BALLOT',
+            metadata_key = 'keys nested in the IPROTO_METADATA key',
+            raft_key = 'keys from IPROTO_RAFT_ requests',
+            feature = 'protocol features and their codes',
+            protocol_version = 'the current IPROTO protocol version',
+            protocol_features = 'the set of supported IPROTO protocol features',
+            override = 'set a new IPROTO request handler callback',
+            send = "send an IPROTO packet over the session's socket",
+        },
+        objects = {},
     },
 }
 
