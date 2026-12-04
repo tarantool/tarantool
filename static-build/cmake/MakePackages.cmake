@@ -39,6 +39,7 @@ install(DIRECTORY tarantool-prefix/share/man/man1 DESTINATION share/man/
         FILES_MATCHING PATTERN "tarantool.1")
 
 install(DIRECTORY tarantool-prefix/share/tarantool/emmylua
+                  tarantool-prefix/share/tarantool/licenses
         DESTINATION share/tarantool
         USE_SOURCE_PERMISSIONS
         COMPONENT server
