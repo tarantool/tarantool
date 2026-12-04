@@ -110,7 +110,6 @@ applier_log_error(struct applier *applier, struct error *e, bool try_reconnect)
 	case APPLIER_FOLLOW:
 	case APPLIER_WAIT_SNAPSHOT:
 	case APPLIER_FETCH_SNAPSHOT:
-	case APPLIER_FINAL_JOIN:
 		say_info("can't read row");
 		break;
 	default:
@@ -788,7 +787,7 @@ applier_wait_snapshot(struct applier *applier)
 	 */
 	applier->row_count = 0;
 
-	/* Decode JOIN/FETCH_SNAPSHOT response */
+	/* Decode FETCH_SNAPSHOT response */
 	coio_read_xrow(io, ibuf, &row);
 	if (iproto_type_is_error(row.type)) {
 		xrow_decode_error_xc(&row); /* re-throw error */
@@ -858,9 +857,47 @@ applier_wait_snapshot(struct applier *applier)
 	box_init_instance_vclock(&vclock);
 }
 
+/**
+ * Check whether the replica set described by @a ballot has a replica with the
+ * given @a uuid registered.
+ */
+static bool
+ballot_has_replica(const struct ballot *ballot, const struct tt_uuid *uuid)
+{
+	for (int i = 0; i < ballot->registered_replica_uuids_size; ++i) {
+		if (tt_uuid_is_equal(&ballot->registered_replica_uuids[i], uuid))
+			return true;
+	}
+	return false;
+}
+
 static void
 applier_fetch_snapshot(struct applier *applier)
 {
+	/* Fail before fetching data so bootstrap can choose another master. */
+	if (!cfg_replication_anon && applier->ballot.is_anon) {
+		tnt_raise(ClientError, ER_UNSUPPORTED, "Anonymous replica",
+			  "registration of non-anonymous nodes.");
+	}
+	/*
+	 * A non-anonymous instance registers itself after the initial
+	 * checkpoint, and a read-only master can't do that. Fail before any
+	 * data is fetched, while bootstrap can still choose another master or
+	 * self-bootstrap. After the checkpoint, registration can be retried on
+	 * restart without fetching the data again.
+	 *
+	 * An instance which the master already has in _cluster needs no write,
+	 * so it may be served by a read-only master. A master which hasn't
+	 * finished its own bootstrap is asked anyway and reports ER_LOADING.
+	 */
+	if (!cfg_replication_anon && applier->ballot.is_booted &&
+	    applier->ballot.is_ro && !ballot_has_replica(&applier->ballot,
+							 &INSTANCE_UUID)) {
+		say_info("can't bootstrap from the read-only master at %s: "
+			 "this instance has no ID there",
+			 applier_addr_str(applier));
+		tnt_raise(ClientError, ER_READONLY);
+	}
 	/* Send FETCH SNAPSHOT request */
 	struct iostream *io = &applier->io;
 	struct xrow_header row;
@@ -931,8 +968,7 @@ static struct applier_tx_row *
 tx_alloc_row(struct applier *applier)
 {
 	assert(cord_is_main());
-	assert(applier->state == APPLIER_FINAL_JOIN ||
-	       applier->state == APPLIER_REGISTER);
+	assert(applier->state == APPLIER_REGISTER);
 	(void)applier;
 	size_t size;
 	struct applier_tx_row *tx_row =
@@ -947,8 +983,7 @@ static void
 tx_save_body(struct applier *applier, struct xrow_header *row)
 {
 	assert(cord_is_main());
-	assert(applier->state == APPLIER_FINAL_JOIN ||
-	       applier->state == APPLIER_REGISTER);
+	assert(applier->state == APPLIER_REGISTER);
 	(void)applier;
 	assert(row->bodycnt <= 1);
 	if (!row->is_commit && row->bodycnt == 1) {
@@ -1078,8 +1113,31 @@ applier_wait_register(struct applier *applier)
 		diag_raise();
 }
 
+static bool
+applier_needs_id(void)
+{
+	return box_is_anon() && !cfg_replication_anon;
+}
+
+bool
+applier_needs_register(void)
+{
+	if (applier_needs_id())
+		return true;
+	if (*cfg_instance_name == 0)
+		return false;
+	/*
+	 * Startup may assign a missing name, but must reject a conflicting
+	 * recovered name instead of renaming the instance.
+	 */
+	if (!box_is_configured())
+		return !cfg_replication_anon && *INSTANCE_NAME == 0;
+	return strcmp(INSTANCE_NAME, cfg_instance_name) != 0;
+}
+
+/* Execute and process REGISTER request (bootstrap the instance). */
 static void
-applier_register(struct applier *applier, bool was_anon)
+applier_register(struct applier *applier)
 {
 	/* Send REGISTER request */
 	struct iostream *io = &applier->io;
@@ -1094,50 +1152,9 @@ applier_register(struct applier *applier, bool was_anon)
 	row.type = IPROTO_REGISTER;
 	coio_write_xrow(io, &row);
 
-	/*
-	 * Register may serve as a retry for final join. Set corresponding
-	 * states to unblock anyone who's waiting for final join to start or
-	 * end.
-	 */
-	applier_set_state(applier, was_anon ? APPLIER_REGISTER :
-					      APPLIER_FINAL_JOIN);
+	applier_set_state(applier, APPLIER_REGISTER);
 	applier_wait_register(applier);
-	applier_set_state(applier, was_anon ? APPLIER_REGISTERED :
-					      APPLIER_JOINED);
-	applier_set_state(applier, APPLIER_READY);
-}
-
-/**
- * Execute and process JOIN request (bootstrap the instance).
- */
-static void
-applier_join(struct applier *applier)
-{
-	/* Send JOIN request */
-	struct iostream *io = &applier->io;
-	struct xrow_header row;
-	struct join_request req;
-	memset(&req, 0, sizeof(req));
-	req.instance_uuid = INSTANCE_UUID;
-	strlcpy(req.instance_name, cfg_instance_name, NODE_NAME_SIZE_MAX);
-	req.version_id = tarantool_version_id();
-	RegionGuard region_guard(&fiber()->gc);
-	xrow_encode_join(&row, &req);
-	coio_write_xrow(io, &row);
-
-	applier_set_state(applier, APPLIER_WAIT_SNAPSHOT);
-
-	applier_wait_snapshot(applier);
-
-	say_info("initial data received");
-
-	applier_set_state(applier, APPLIER_FINAL_JOIN);
-
-	applier_wait_register(applier);
-
-	say_info("final data received");
-
-	applier_set_state(applier, APPLIER_JOINED);
+	applier_set_state(applier, APPLIER_REGISTERED);
 	applier_set_state(applier, APPLIER_READY);
 }
 
@@ -2657,13 +2674,7 @@ applier_f(va_list ap)
 	 */
 	struct session *session = session_new_on_demand();
 	session_set_type(session, SESSION_TYPE_APPLIER);
-	/*
-	 * The instance saves replicaset anon cfg-value on bootstrap.
-	 * If a freshly started instance sees it has received
-	 * REPLICASET_UUID but hasn't yet registered, it must be an
-	 * anonymous replica, hence the default value 'true'.
-	 */
-	bool was_anon = true;
+
 	struct applier_error_info err_info;
 	/* Re-connect loop */
 	while (true) {
@@ -2677,41 +2688,23 @@ applier_f(va_list ap)
 			applier_connect(applier);
 			if (tt_uuid_is_nil(&REPLICASET_UUID)) {
 				/*
-				 * Execute JOIN if this is a bootstrap.
-				 * In case of anonymous replication, don't
-				 * join but just fetch master's snapshot.
-				 *
-				 * The join will pause the applier
-				 * until WAL is created.
+				 * Bootstrap: always fetch snapshot first.
+				 * Named replicas will register after the
+				 * initial checkpoint is built, so that
+				 * unconfirmed sync txns cannot deadlock
+				 * the bootstrap (#11039).
 				 */
-				was_anon = cfg_replication_anon;
-				if (was_anon)
-					applier_fetch_snapshot(applier);
-				else
-					applier_join(applier);
+				applier_fetch_snapshot(applier);
 			}
-			/*
-			 * The instance transitioned from anonymous or is
-			 * retrying final join.
-			 */
-			bool need_id = box_is_anon() &&
-				       !cfg_replication_anon;
-			/*
-			 * The instance was given a name, but it is not applied
-			 * yet.
-			 */
-			bool need_name =
-				*cfg_instance_name != 0 &&
-				strcmp(INSTANCE_NAME, cfg_instance_name) != 0;
-			if (need_id || need_name) {
+			if (applier_needs_register()) {
 				/*
 				 * During startup box.cfg() configures Raft.
 				 * Check before REGISTER, as box.cfg() may
 				 * finish while the applier is paused there.
 				 */
-				bool configure_raft = need_id && was_anon &&
+				bool configure_raft = applier_needs_id() &&
 						      box_is_configured();
-				applier_register(applier, was_anon);
+				applier_register(applier);
 				/*
 				 * The ID may change during REGISTER. Set it
 				 * before SUBSCRIBE receives Raft messages.

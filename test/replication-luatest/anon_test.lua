@@ -206,7 +206,7 @@ g1.test_txns_replication_during_registration = function(lg)
         t.assert_equals(err, nil)
         t.assert(ok)
         local id = box.info.id
-        t.assert_not_equals(id, 0)
+        t.assert_gt(id, 0)
         return id
     end)
     replica:wait_for_vclock_of(lg.master)

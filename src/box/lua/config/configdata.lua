@@ -441,8 +441,9 @@ local function find_saved_names(iconfig)
     }
 end
 
--- Return a map, which shows, which instances doesn't have a name
--- set, info about the current replicaset name is also included in map.
+-- Return a map of missing instance and replicaset names. The second
+-- result indicates whether the snapshot has a _cluster row for this
+-- instance. It is nil on bootstrap and after box.cfg has run.
 function methods.missing_names(self)
     local missing_names = {
         -- Note, that replicaset_name cannot start with underscore (_peers
@@ -453,7 +454,7 @@ function methods.missing_names(self)
     local saved_names = find_saved_names(self._iconfig_def)
     if saved_names == nil then
         -- All names will be set during replicaset bootstrap.
-        return missing_names
+        return missing_names, nil
     end
 
     -- Missing name of the current replicaset.
@@ -482,7 +483,7 @@ function methods.missing_names(self)
         ::continue::
     end
 
-    return missing_names
+    return missing_names, saved_names.has_own_row
 end
 
 -- Cluster configuration.
@@ -555,16 +556,18 @@ local function validate_names(saved_names, config_names, iconfig, opts)
         end
     end
 
-    -- Fail early, if current UUID is not set, but no name is found
-    -- inside the snapshot file. Ignore this failure, if replica is
-    -- configured as anonymous, anon replicas cannot have names.
+    -- An unnamed registration from an old snapshot needs an explicit
+    -- UUID. If the own row is absent, WAL recovery or REGISTER will
+    -- provide the name. Anonymous replicas cannot have names.
     if not instance_config:get(iconfig, 'replication.anon') and
        not skip_names then
         if saved_names.instance_name == nil and
-           config_names.instance_uuid == nil then
-            error(string.format('Instance name for %s is not set in snapshot' ..
-                                ' and UUID is missing in the config. Found ' ..
-                                '%s in snapshot.', config_names.instance_name,
+           config_names.instance_uuid == nil and
+           saved_names.has_own_row ~= false then
+            error(string.format('Instance name for %s is not set ' ..
+                                'in snapshot and UUID is missing in ' ..
+                                'the config. Found %s in snapshot.',
+                                config_names.instance_name,
                                 saved_names.instance_uuid), 0)
         end
         if saved_names.replicaset_name == nil and

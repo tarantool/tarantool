@@ -3,6 +3,12 @@
 local replication = os.getenv("MASTER")
 if arg[1] == 'disable_replication' then
     replication = nil
+elseif arg[1] == 'fail_rejoin' then
+    box.ctl.on_recovery_state(function(state)
+        if state == 'snapshot_recovered' then
+            os.exit(1)
+        end
+    end)
 end
 
 box.cfg({

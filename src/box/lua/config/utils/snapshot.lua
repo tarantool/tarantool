@@ -69,6 +69,11 @@ local function get_snapshot_names(snap_path)
     local peers = {}
     local instance_uuid = xlog.meta(snap_path).instance_uuid
     local instance_name, replicaset_name, replicaset_uuid
+    -- Whether the snapshot contains a _cluster row for the instance
+    -- whose UUID is stored in the snapshot header. It may be absent
+    -- when the snapshot is an initial checkpoint created before the
+    -- instance was registered in _cluster.
+    local has_own_row = false
     for _, row in xlog.pairs(snap_path) do
         local body = row.BODY
         if not body.space_id then
@@ -89,6 +94,7 @@ local function get_snapshot_names(snap_path)
             end
         elseif body.space_id == box.schema.CLUSTER_ID then
             if body.tuple[2] == instance_uuid then
+                has_own_row = true
                 instance_name = body.tuple[3]
             end
 
@@ -104,6 +110,7 @@ local function get_snapshot_names(snap_path)
         replicaset_uuid = replicaset_uuid,
         instance_name = instance_name,
         instance_uuid = instance_uuid,
+        has_own_row = has_own_row,
         peers = peers,
     }
 end

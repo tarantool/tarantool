@@ -164,18 +164,14 @@ box.snapshot()
 box.cfg{checkpoint_count = checkpoint_count}
 ---
 ...
--- Make the master fail join after sending data. Check that
+-- Crash the replica after receiving the snapshot. Check that
 -- files written during failed rebootstrap attempt are removed
 -- by garbage collector.
-box.error.injection.set('ERRINJ_RELAY_FINAL_JOIN', true)
----
-- ok
-...
-test_run:cmd("start server replica with crash_expected=True") -- fail
+test_run:cmd("start server replica with args='fail_rejoin' with crash_expected=True")
 ---
 - false
 ...
-test_run:cmd("start server replica with crash_expected=True") -- fail again
+test_run:cmd("start server replica with args='fail_rejoin' with crash_expected=True")
 ---
 - false
 ...
@@ -208,10 +204,6 @@ new_files = test_run:eval("replica", "fio = require('fio') return fio.glob(fio.p
 test_run:cmd("stop server replica")
 ---
 - true
-...
-box.error.injection.set('ERRINJ_RELAY_FINAL_JOIN', false)
----
-- ok
 ...
 -- Rebootstrap after several failed attempts and make sure
 -- old files are removed.

@@ -180,7 +180,9 @@ g_no_names.test_missing_names = function(g)
 
         local iconfig = _G.cluster_config:instantiate(config, 'instance-001')
         local configdata = _G.configdata.new(iconfig, config, 'instance-001')
-        local missing = configdata:missing_names()
+        local missing, has_own_row = configdata:missing_names()
+        -- The snapshot has an unnamed _cluster row for this instance.
+        t.assert_equals(has_own_row, true)
         t.assert_not_equals(missing._peers['instance-001'], nil)
         t.assert_not_equals(missing._peers['instance-002'], nil)
         t.assert_not_equals(missing['replicaset-001'], nil)
@@ -195,7 +197,11 @@ g_no_names.test_instance_uuid_require = function(g)
         rs.instances['instance-001'].database = nil
 
         local iconfig = _G.cluster_config:instantiate(config, 'instance-001')
-        local msg = 'Instance name for instance-001 is not set in snapshot'
+        -- The snapshot has our _cluster row, but it has no name
+        -- (a snapshot made before the names existed). This must fail
+        -- early when the UUID is missing in the config.
+        local msg = 'Instance name for instance-001 is not set in ' ..
+                    'snapshot and UUID is missing in the config'
         t.assert_error_msg_contains(msg, function()
             return _G.configdata.new(iconfig, config, 'instance-001')
         end)
