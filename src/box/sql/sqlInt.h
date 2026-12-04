@@ -4284,6 +4284,16 @@ int sqlFindInIndex(Parse *, Expr *, u32, int *, int *, int *);
 int sqlSelectExprHeight(Select *);
 int sqlExprCheckHeight(Parse *, int);
 
+/*
+ * Set the Expr.nHeight variable in the structure passed as an
+ * argument. An expression with no children, Expr.pList or
+ * Expr.pSelect member has a height of 1. Any other expression
+ * has a height equal to the maximum height of any other
+ * referenced Expr plus one.
+ */
+void
+exprSetHeight(Expr *p);
+
 #ifdef SQL_DEBUG
 void sqlParserTrace(FILE *, char *);
 #endif
