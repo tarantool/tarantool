@@ -712,6 +712,17 @@ function methods._print_env_list(self)
     io.stdout:write(env_source:_env_list())
 end
 
+local function configdata_by_state(self, state)
+    if state == nil or state == 'applied' then
+        return self._configdata_applied
+    elseif state == 'last' then
+        return self._configdata
+    elseif state == 'applied_or_last' then
+        return self._configdata_applied or self._configdata
+    end
+    error('Expected config state "applied", "last" or "applied_or_last"', 0)
+end
+
 -- Note: There is a difference between missing opts.instance and
 -- opts.instance that is equal to the given instance name. The
 -- former returns an instance configuration taking into account
@@ -722,6 +733,8 @@ end
 -- If opts.env is false, the environment variables are ignored
 -- even when opts.instance is missing. If opts.env is true and
 -- opts.instance is set, an error is raised.
+-- opts.state selects applied (default), last (even if not applied), or
+-- applied_or_last (use last only until the first configuration is applied).
 function methods.get(self, path, opts)
     selfcheck(self, 'get')
     initcheck(self, 'get', 'instance')
@@ -743,6 +756,11 @@ function methods.get(self, path, opts)
               'variables were passed to another instance', 0)
     end
 
+    local data = configdata_by_state(self, opts.state)
+    if data == nil then
+        error('config:get(): no instance config available yet', 0)
+    end
+
     -- At this point, either:
     --  * opts.env == true  => lookup in environment/global scope, instance
     --    must be nil, or
@@ -752,13 +770,26 @@ function methods.get(self, path, opts)
     -- provided.
     local instance = opts.instance
     if opts.env == false then
-        instance = instance or self._configdata_applied:names().instance_name
+        instance = instance or data:names().instance_name
     end
 
-    return self._configdata_applied:get(path, {
+    return data:get(path, {
         instance = instance,
         use_default = true,
     })
+end
+
+-- Use the same configuration states as get(). The name from the startup
+-- arguments can be available even before the topology has been collected.
+function methods.instance_names(self, state)
+    selfcheck(self, 'instance_names')
+    local data = configdata_by_state(self, state)
+    if data == nil then
+        return {instance_name = self._instance_name}
+    end
+    local names = data:names()
+    return {instance_name = names.instance_name, group_name = names.group_name,
+            replicaset_name = names.replicaset_name}
 end
 
 function methods._reload_noexc(self, opts)
@@ -1312,6 +1343,12 @@ function methods.new_alerts_namespace(self, name)
     selfcheck(self, 'new_alerts_namespace')
 
     return self._aboard:new_namespace(name)
+end
+
+-- A standalone board does not report alerts through the instance config.
+function methods.new_alert_board(self, opts)
+    selfcheck(self, 'new_alert_board')
+    return aboard.new(opts)
 end
 
 -- The object is a singleton. The constructor should be called

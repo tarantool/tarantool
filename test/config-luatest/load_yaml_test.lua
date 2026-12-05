@@ -350,6 +350,11 @@ g.test_runtime_isolation = helpers.run_as_script(function()
     t.assert_equals(after:get('log.level'), 'warn')
     t.assert_equals(config:info(), info)
     t.assert_equals(config:get('log.level'), 'info')
+    t.assert_equals(config:get('log.level', {state = 'applied_or_last'}), 'info')
+    t.assert_equals(config:get('log.level', {state = 'last'}), 'info')
+    t.assert_equals(config:instance_names('last'), {
+        instance_name = 'active', replicaset_name = 'r', group_name = 'g',
+    })
     t.assert_equals(box.cfg.log_level, level)
     t.assert_equals(fio.cwd(), active_cwd)
     t.assert_equals(package.searchroot(), active_root)
