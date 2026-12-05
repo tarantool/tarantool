@@ -380,7 +380,7 @@ event_foreach(event_foreach_f cb, void *arg)
 	struct mh_strnptr_t *h = event_registry;
 	mh_int_t i;
 	mh_foreach(h, i) {
-		struct mh_strnptr_node_t *node = mh_strnptr_node(h, i);
+		const struct mh_strnptr_node_t *node = mh_strnptr_node(h, i);
 		struct event *event = node->val;
 		if (!event_has_triggers(event))
 			continue;

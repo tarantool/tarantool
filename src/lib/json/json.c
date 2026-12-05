@@ -405,15 +405,21 @@ json_tree_snprint_path(char *buf, int size, const struct json_token *token,
 	return len;
 }
 
+/** Node in mh_json_t. */
+struct mh_json_node {
+	/* Pointer to the JSON token. */
+	struct json_token *token;
+};
+
 #define MH_SOURCE 1
 #define mh_name _json
 #define mh_key_t struct json_token *
-#define mh_node_t struct json_token *
+#define mh_node_t struct mh_json_node
 #define mh_arg_t void *
-#define mh_hash(a, arg) ((*(a))->hash)
+#define mh_hash(a, arg) ((a)->token->hash)
 #define mh_hash_key(a, arg) ((a)->hash)
-#define mh_cmp(a, b, arg) (json_token_cmp_in_tree(*(a), *(b)))
-#define mh_cmp_key(a, b, arg) (json_token_cmp_in_tree((a), *(b)))
+#define mh_cmp(a, b, arg) (json_token_cmp_in_tree((a)->token, (b)->token))
+#define mh_cmp_key(a, b, arg) (json_token_cmp_in_tree((a), (b)->token))
 #include "salad/mhash.h"
 
 static const uint32_t hash_seed = 13U;
@@ -487,9 +493,9 @@ json_tree_lookup_slowpath(struct json_tree *tree, struct json_token *parent,
 	mh_int_t id = mh_json_find(tree->hash, &key, NULL);
 	if (id == mh_end(tree->hash))
 		return NULL;
-	struct json_token **entry = mh_json_node(tree->hash, id);
-	assert(entry != NULL && *entry != NULL);
-	return *entry;
+	const struct mh_json_node *node = mh_json_node(tree->hash, id);
+	assert(node != NULL && node->token != NULL);
+	return node->token;
 }
 
 int
@@ -526,8 +532,8 @@ json_tree_add(struct json_tree *tree, struct json_token *parent,
 	 * JSON map entries, see the comment to json_tree::hash).
 	 */
 	if (token->type == JSON_TOKEN_STR) {
-		mh_json_put(tree->hash, (const struct json_token **)&token,
-			    NULL, NULL);
+		struct mh_json_node node = {.token = token};
+		mh_json_put(tree->hash, &node, NULL, NULL);
 	}
 	/*
 	 * Success, now we can insert the new token into its parent's

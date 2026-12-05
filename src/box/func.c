@@ -172,12 +172,18 @@ cache_update(struct schema_module *module)
 	const char *str = module->base->package;
 	size_t len = module->base->package_len;
 
-	mh_int_t i = mh_strnptr_find_str(modules, str, len);
-	if (i == mh_end(modules))
-		panic("func: failed to update cache: %s", str);
+	const struct mh_strnptr_node_t node = {
+		.str	= str,
+		.len	= len,
+		.hash	= mh_strn_hash(str, len),
+		.val	= module,
+	};
+	struct mh_strnptr_node_t prev;
+	struct mh_strnptr_node_t *prev_ptr = &prev;
+	mh_strnptr_put(modules, &node, &prev_ptr, NULL);
 
-	mh_strnptr_node(modules, i)->str = str;
-	mh_strnptr_node(modules, i)->val = module;
+	if (prev_ptr == NULL)
+		panic("func: failed to update cache: %s", str);
 }
 
 /**

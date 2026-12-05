@@ -118,7 +118,8 @@ memtx_bitset_index_unregister_tuple(struct memtx_bitset_index *index,
 {
 
 	uint32_t k = mh_bitset_index_find(index->tuple_to_id, tuple, 0);
-	struct bitset_hash_entry *e = mh_bitset_index_node(index->tuple_to_id, k);
+	const struct bitset_hash_entry *e = mh_bitset_index_node(
+						index->tuple_to_id, k);
 	void *mem = matras_get(index->id_to_tuple, e->id);
 	*(uint32_t *)mem = index->spare_id;
 	index->spare_id = e->id;

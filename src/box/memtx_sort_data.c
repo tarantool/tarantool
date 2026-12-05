@@ -33,24 +33,10 @@ memtx_sort_data_key_cmp(struct memtx_sort_data_key a,
 	return a.space_id != b.space_id || a.index_id != b.index_id;
 }
 
-/** The sort data file header entry (reader version). */
-struct memtx_sort_data_reader_entry {
+/** The sort data file header entry. */
+struct memtx_sort_data_entry {
 	/** The entry identifier. */
 	struct memtx_sort_data_key key;
-	/** The offset of the sort data in the file. */
-	long offset;
-	/** The physical size of the sort data. */
-	long psize;
-	/** The amount of tuples stored. */
-	long len;
-};
-
-/** The sort data file header entry (writer version). */
-struct memtx_sort_data_writer_entry {
-	/** The entry identifier. */
-	struct memtx_sort_data_key key;
-	/** Offset of the corresponding entry in the file header. */
-	long header_entry_offset;
 	/** The offset of the sort data in the file. */
 	long offset;
 	/** The physical size of the sort data. */
@@ -61,18 +47,7 @@ struct memtx_sort_data_writer_entry {
 
 #define mh_name _memtx_sort_data_entries
 #define mh_key_t struct memtx_sort_data_key
-#define mh_node_t struct memtx_sort_data_reader_entry
-#define mh_arg_t void *
-#define mh_hash(a, _) (memtx_sort_data_key_hash((a)->key))
-#define mh_hash_key(a, _) (memtx_sort_data_key_hash(a))
-#define mh_cmp(a, b, _) (memtx_sort_data_key_cmp((a)->key, (b)->key))
-#define mh_cmp_key(a, b, _) (memtx_sort_data_key_cmp(a, (b)->key))
-#define MH_SOURCE
-#include "salad/mhash.h"
-
-#define mh_name _memtx_sort_data_writer_entries
-#define mh_key_t struct memtx_sort_data_key
-#define mh_node_t struct memtx_sort_data_writer_entry
+#define mh_node_t struct memtx_sort_data_entry
 #define mh_arg_t void *
 #define mh_hash(a, _) (memtx_sort_data_key_hash((a)->key))
 #define mh_hash_key(a, _) (memtx_sort_data_key_hash(a))
@@ -87,10 +62,18 @@ struct memtx_sort_data_writer {
 	FILE *fp;
 	/** The sort data file name. */
 	char filename[PATH_MAX];
-	/** The information about the sort data entries. */
-	struct mh_memtx_sort_data_writer_entries_t *entries;
-	/** The currently handled sort data entry. */
-	struct memtx_sort_data_writer_entry *curr_entry;
+	/** The space ID. */
+	uint32_t space_id;
+	/** The index ID. */
+	uint32_t index_id;
+	/** The offset of the sort data in the file. */
+	long offset;
+	/** The physical size of the sort data. */
+	long psize;
+	/** The amount of tuples stored. */
+	long len;
+	/** The offset to the current index entry in the file header. */
+	long header_entry_offset;
 	/** The offset to the next index entry in the file header. */
 	long next_header_entry_offset;
 };
@@ -104,7 +87,7 @@ struct memtx_sort_data_reader {
 	/** The information about the sort data entries. */
 	struct mh_memtx_sort_data_entries_t *entries;
 	/** The currently handled sort data entry, NULL if space is skipped. */
-	struct memtx_sort_data_reader_entry *curr_entry;
+	const struct memtx_sort_data_entry *curr_entry;
 	/** The old to new tuple address map used on recovery of a space. */
 	struct mh_ptrptr_t *old2new;
 	/** The buffer to use on fread. */
@@ -194,10 +177,7 @@ struct memtx_sort_data_writer *
 memtx_sort_data_writer_new(void)
 {
 	struct memtx_sort_data_writer *writer = xmalloc(sizeof(*writer));
-	writer->fp = NULL;
-	memset(writer->filename, 0, sizeof(writer->filename));
-	writer->entries = mh_memtx_sort_data_writer_entries_new();
-	writer->curr_entry = NULL;
+	memset(writer, 0, sizeof(*writer));
 	return writer;
 }
 
@@ -205,7 +185,6 @@ void
 memtx_sort_data_writer_delete(struct memtx_sort_data_writer *writer)
 {
 	assert(writer->fp == NULL); /* Either closed or discarded. */
-	mh_memtx_sort_data_writer_entries_delete(writer->entries);
 	free(writer);
 }
 
@@ -352,18 +331,15 @@ memtx_sort_data_writer_begin(struct memtx_sort_data_writer *writer,
 	if (writer_get_offset(writer, &file_end_offset) != 0)
 		return -1;
 
-	assert(writer->curr_entry == NULL);
-	struct memtx_sort_data_writer_entry entry = {};
-	entry.key.space_id = space_id;
-	entry.key.index_id = index_id;
-	entry.offset = file_end_offset;
-	entry.header_entry_offset = writer->next_header_entry_offset;
-	mh_int_t i = mh_memtx_sort_data_writer_entries_put(writer->entries,
-							   &entry, NULL, NULL);
+	assert(writer->space_id == 0);
+	writer->space_id = space_id;
+	writer->index_id = index_id;
+	writer->offset = file_end_offset;
+	writer->psize = 0;
+	writer->len = 0;
+	writer->header_entry_offset = writer->next_header_entry_offset;
 	writer->next_header_entry_offset += strlen(tt_sprintf(ENTRY_FMT, 0,
 							      0, 0L, 0L, 0L));
-	writer->curr_entry =
-		mh_memtx_sort_data_writer_entries_node(writer->entries, i);
 	return 0;
 }
 
@@ -371,14 +347,14 @@ int
 memtx_sort_data_writer_put(struct memtx_sort_data_writer *writer,
 			   void *data, size_t size, size_t count)
 {
-	assert(writer->curr_entry != NULL);
+	assert(writer->space_id != 0);
 	if (fwrite(data, size, count, writer->fp) != count) {
 		diag_set(SystemError, "%s: failed to write the sort data",
 			 writer->filename);
 		return -1;
 	}
-	writer->curr_entry->psize += size * count;
-	writer->curr_entry->len += count;
+	writer->psize += size * count;
+	writer->len += count;
 	return 0;
 }
 
@@ -393,14 +369,12 @@ int
 memtx_sort_data_writer_commit(struct memtx_sort_data_writer *writer)
 {
 	/* Update the dummy sort data entry in the file header. */
-	assert(writer->curr_entry != NULL);
-	struct memtx_sort_data_writer_entry *entry = writer->curr_entry;
-	if (writer_seek(writer, entry->header_entry_offset, SEEK_SET) != 0 ||
-	    writer_printf(writer, ENTRY_FMT, entry->key.space_id,
-			  entry->key.index_id, entry->offset,
-			  entry->psize, entry->len) != 0)
+	assert(writer->space_id != 0);
+	if (writer_seek(writer, writer->header_entry_offset, SEEK_SET) != 0 ||
+	    writer_printf(writer, ENTRY_FMT, writer->space_id, writer->index_id,
+			  writer->offset, writer->psize, writer->len) != 0)
 		return -1;
-	writer->curr_entry = NULL;
+	writer->space_id = 0;
 	return 0;
 }
 
@@ -521,7 +495,7 @@ memtx_sort_data_reader_new(const char *snap_filename,
 
 	/* Get the sort data entries. */
 	for (unsigned i = 0; i < entry_count; i++) {
-		struct memtx_sort_data_reader_entry entry;
+		struct memtx_sort_data_entry entry;
 		if (fscanf(reader->fp, ENTRY_FMT, &entry.key.space_id,
 			   &entry.key.index_id, &entry.offset,
 			   &entry.psize, &entry.len) != 5) {
@@ -559,7 +533,7 @@ memtx_sort_data_reader_space_init(struct memtx_sort_data_reader *reader,
 	}
 
 	/* Seek to the PK data and save the entry info to access later. */
-	struct memtx_sort_data_reader_entry *entry =
+	const struct memtx_sort_data_entry *entry =
 		mh_memtx_sort_data_entries_node(reader->entries, i);
 	if (fseek(reader->fp, entry->offset, SEEK_SET) != 0) {
 		diag_set(SystemError, "%s: space %u PK seek failed",
@@ -634,7 +608,7 @@ memtx_sort_data_reader_seek(struct memtx_sort_data_reader *reader,
 		return 0;
 	}
 
-	struct memtx_sort_data_reader_entry *entry =
+	const struct memtx_sort_data_entry *entry =
 		mh_memtx_sort_data_entries_node(reader->entries, i);
 	if (fseek(reader->fp, entry->offset, SEEK_SET) != 0) {
 		diag_set(SystemError, "%s: space %u index %u seek failed",
@@ -658,7 +632,7 @@ int
 memtx_sort_data_reader_get(struct memtx_sort_data_reader *reader,
 			   void *buffer, long expected_data_size)
 {
-	struct memtx_sort_data_reader_entry *entry = reader->curr_entry;
+	const struct memtx_sort_data_entry *entry = reader->curr_entry;
 	assert(entry != NULL); /* Only called if sort data exists. */
 	if (entry->psize != expected_data_size) {
 		diag_set(ClientError, ER_INVALID_SORTDATA_FILE,

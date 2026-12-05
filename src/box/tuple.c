@@ -244,7 +244,7 @@ tuple_ref_get_uploaded_refs(struct tuple *tuple)
 	mh_int_t pos = mh_tuple_uploaded_refs_find(tuple_uploaded_refs, tuple,
 						   0);
 	assert(pos != mh_end(tuple_uploaded_refs));
-	struct tuple_uploaded_refs *uploaded =
+	const struct tuple_uploaded_refs *uploaded =
 		mh_tuple_uploaded_refs_node(tuple_uploaded_refs, pos);
 	assert(uploaded->tuple == tuple);
 	assert(uploaded->refs >= TUPLE_UPLOAD_REFS);
