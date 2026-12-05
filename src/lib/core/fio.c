@@ -31,6 +31,7 @@
 #include "fio.h"
 #include "trivia/config.h"
 
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <fcntl.h>
 
@@ -49,10 +50,20 @@ int
 fio_fsync(int fd)
 {
 #if defined(__APPLE__)
-	return fcntl(fd, F_FULLFSYNC);
-#else
-	return fsync(fd);
+	int rc;
+	do {
+		rc = fcntl(fd, F_FULLFSYNC);
+	} while (rc < 0 && errno == EINTR);
+	int saved_errno = errno;
+	if (rc >= 0 || (saved_errno != ENODEV && saved_errno != ENOTTY))
+		return rc;
+	struct stat st;
+	if (fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode)) {
+		errno = saved_errno;
+		return -1;
+	}
 #endif
+	return fsync(fd);
 }
 
 int
