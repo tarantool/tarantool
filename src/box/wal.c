@@ -1297,6 +1297,30 @@ wal_assign_lsn(struct vclock *vclock_diff, struct vclock *base,
 	(*end)->is_commit = true;
 }
 
+#if TARGET_OS_DARWIN
+/**
+ * Sync the written WAL prefix before acknowledging it. On failure, stop
+ * with the records intact: readers may have seen them, so their LSNs must
+ * not be reused.
+ */
+static void
+wal_sync_batch(struct xlog *l)
+{
+	int rc;
+	ERROR_INJECT_COUNTDOWN(ERRINJ_WAL_FSYNC_COUNTDOWN, {
+		errno = EIO;
+		goto error;
+	});
+	do {
+		rc = fio_fsync(l->fd);
+	} while (rc < 0 && errno == EINTR);
+	if (rc == 0)
+		return;
+error:
+	panic_syserror("failed to sync WAL file '%s'", l->filename);
+}
+#endif
+
 static void
 wal_write_to_disk(struct cmsg *msg)
 {
@@ -1395,13 +1419,23 @@ wal_write_to_disk(struct cmsg *msg)
 	last_committed = stailq_last(&wal_msg->commit);
 	vclock_merge(&writer->vclock, &vclock_diff);
 
+done:
+#if TARGET_OS_DARWIN
+	/*
+	 * O_SYNC does not flush the storage device write cache on macOS.
+	 * Sync all written blocks before acknowledging even a partial batch.
+	 */
+	if (writer->wal_mode == WAL_FSYNC && last_committed != NULL)
+		wal_sync_batch(&writer->current_wal);
+#endif
 	/*
 	 * Notify TX if the checkpoint threshold has been exceeded.
 	 * Use malloc() for allocating the notification message and
 	 * don't panic on error, because if we fail to send the
 	 * message now, we will retry next time we process a request.
 	 */
-	if (!writer->checkpoint_triggered &&
+	if (err_code == JOURNAL_ENTRY_ERR_UNKNOWN &&
+	    !writer->checkpoint_triggered &&
 	    writer->checkpoint_wal_size > writer->checkpoint_threshold) {
 		static struct cmsg_hop route[] = {
 			{ tx_notify_checkpoint, NULL },
@@ -1417,7 +1451,6 @@ wal_write_to_disk(struct cmsg *msg)
 		}
 	}
 
-done:
 	error = diag_last_error(diag_get());
 	if (error) {
 		/* Until we can pass the error to tx, log it and clear. */
