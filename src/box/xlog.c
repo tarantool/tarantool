@@ -98,6 +98,7 @@ const struct xlog_opts xlog_opts_default = {
 	.sync_interval = 0,
 	.free_cache = false,
 	.sync_is_async = false,
+	.sync_on_batch = false,
 	.no_compression = false,
 };
 
@@ -790,6 +791,23 @@ xlog_materialize(struct xlog *l)
 	return 0;
 }
 
+#if TARGET_OS_DARWIN
+int
+xlog_full_sync(struct xlog *log)
+{
+	/* O_SYNC does not flush the storage device write cache on macOS. */
+	int rc = fio_fsync(log->fd);
+	ERROR_INJECT_COUNTDOWN(ERRINJ_WAL_FSYNC_COUNTDOWN, {
+		errno = EIO;
+		rc = -1;
+	});
+	if (rc < 0)
+		diag_set(SystemError, "failed to sync file '%s'",
+			 log->filename);
+	return rc;
+}
+#endif
+
 static int
 xlog_init(struct xlog *xlog, const struct xlog_opts *opts)
 {
@@ -839,6 +857,7 @@ xlog_create(struct xlog *xlog, const char *name, int flags,
 {
 	char meta_buf[XLOG_META_LEN_MAX];
 	int meta_len;
+	struct diag saved_diag;
 
 	/*
 	 * Check whether a file with this name already exists.
@@ -896,13 +915,19 @@ xlog_create(struct xlog *xlog, const char *name, int flags,
 			 xlog->filename);
 		goto err_write;
 	}
+	/* A filesystem without full sync support must not accept WAL rows. */
+	if (xlog_sync_for_write(xlog) != 0)
+		goto err_write;
 
 	xlog->offset = meta_len; /* first log starts after meta */
 	return 0;
 err_write:
+	diag_create(&saved_diag);
+	diag_move(diag_get(), &saved_diag);
 	close(xlog->fd);
 	xlog->fd = -1;
 	xlog_remove_file(xlog->filename, 0); /* try to remove incomplete file */
+	diag_move(&saved_diag, diag_get());
 err_open:
 	xlog_free(xlog);
 err:
@@ -944,6 +969,8 @@ xlog_open(struct xlog *xlog, const char *name, const struct xlog_opts *opts)
 		diag_set(XlogError, "Unexpected end of file");
 		goto err_read;
 	}
+	if (xlog_sync_for_write(xlog) != 0)
+		goto err_read;
 
 	/* Check if the file has EOF marker. */
 	xlog->offset = fio_lseek(xlog->fd, -(off_t)sizeof(magic), SEEK_END);
