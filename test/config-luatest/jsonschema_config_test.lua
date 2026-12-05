@@ -56,6 +56,13 @@ g.test_cluster_config_schema_description_completeness = function()
     check_config_description(s, {path = {}})
 end
 
+g.test_metrics_failover_group = function()
+    local metrics = config:jsonschema().properties.metrics.properties
+    for _, filter in ipairs({'include', 'exclude'}) do
+        t.assert_items_include(metrics[filter].items.anyOf[1].enum, {'failover'})
+    end
+end
+
 g.test_json_schema_section_from_config = function()
     local s = config:jsonschema()
     local wal_section = s['properties']['wal']

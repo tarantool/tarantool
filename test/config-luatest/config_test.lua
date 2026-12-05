@@ -1090,14 +1090,37 @@ local function start_server_with_metrics_config(metrics_config)
     g.server:start()
 end
 
+-- A configured CE instance can collect failover without an EE provider.
+g.test_metrics_failover_include = function()
+    start_server_with_metrics_config([[
+        metrics:
+          include: [failover]
+    ]])
+    g.server:exec(function()
+        t.assert_equals(box.cfg.metrics.include, {'failover'})
+        t.assert_equals(require('config'):is_metric_enabled('failover'), true)
+        t.assert_equals(require('metrics').collect{invoke_callbacks = true}, {})
+    end)
+end
+
 g.test_is_metric_enabled_default = function()
     start_server_with_metrics_config()
     g.server:exec(function()
         local config = require('config')
 
         t.assert_equals(config:is_metric_enabled('info'), true)
+        t.assert_equals(config:is_metric_enabled('failover'), true)
         t.assert_equals(config:is_metric_enabled('cpu_extended'), true)
         t.assert_equals(config:is_metric_enabled('roles.crud-router'), true)
+
+        local observed = {}
+        local metrics = require('metrics')
+        for _, observation in ipairs(metrics.collect{invoke_callbacks = true}) do
+            observed[observation.metric_name] = true
+        end
+        t.assert_equals(observed.tnt_info_uptime, true)
+        t.assert_equals(observed.tarantool_coordinator_active, nil)
+        t.assert_equals(observed.tarantool_instance_status, nil)
     end)
 end
 
@@ -1162,6 +1185,110 @@ g.test_is_metric_enabled_custom_selectors = function()
             'roles.crud-router.crud_errors'), false)
         t.assert_equals(config:is_metric_enabled('roles.queue'), false)
     end)
+end
+
+local function assert_failover_metric_selection(active, status, uptime)
+    g.server:exec(function(active, status, uptime)
+        local config = require('config')
+        local metrics = require('metrics')
+        local failover = require('metrics.tarantool.failover')
+        failover.set_source(function()
+            return {
+                active = true,
+                uptime = 42,
+                replicasets = {rs = {instance = 'alive'}},
+            }
+        end)
+        local observed = {}
+        for _, observation in ipairs(metrics.collect{invoke_callbacks = true}) do
+            observed[observation.metric_name] = observation.value
+        end
+        t.assert_equals(config:is_metric_enabled('failover.coordinator_active'),
+                        active)
+        t.assert_equals(config:is_metric_enabled('failover.instance_status'),
+                        status)
+        t.assert_equals(config:is_metric_enabled('failover.tnt_info_uptime'),
+                        uptime)
+        t.assert_equals(observed.tarantool_coordinator_active,
+                        active and 1 or nil)
+        t.assert_equals(observed.tarantool_instance_status, status and 1 or nil)
+        t.assert_equals(observed.tnt_info_uptime, uptime and 42 or nil)
+    end, {active, status, uptime})
+end
+
+local function assert_application_metric_selection(selected, other, network)
+    g.server:exec(function(selected, other, network)
+        local config = require('config')
+        local metrics = require('metrics')
+        metrics.gauge('application_metric', nil,
+                      {selector = 'application.metric'}):set(42)
+        metrics.gauge('application_other', nil,
+                      {selector = 'application.other'}):set(43)
+        local observed = {}
+        for _, observation in ipairs(metrics.collect{invoke_callbacks = true}) do
+            observed[observation.metric_name] = observation.value
+        end
+        t.assert_equals(config:is_metric_enabled('application.metric'), selected)
+        t.assert_equals(config:is_metric_enabled('application.other'), other)
+        t.assert_equals(config:is_metric_enabled('network'), network)
+        t.assert_equals(observed.application_metric, selected and 42 or nil)
+        t.assert_equals(observed.application_other, other and 43 or nil)
+        t.assert_equals(observed.tnt_net_received_total ~= nil, network)
+    end, {selected, other, network})
+end
+
+g.test_is_metric_enabled_failover_application_filter = function()
+    start_server_with_metrics_config([[
+        metrics:
+          include: [failover]
+    ]])
+    assert_application_metric_selection(false, false, false)
+end
+
+g.test_is_metric_enabled_network_application_fallback = function()
+    start_server_with_metrics_config([[
+        metrics:
+          include: [network]
+    ]])
+    assert_application_metric_selection(true, true, true)
+end
+
+g.test_is_metric_enabled_failover_mixed_selectors = function()
+    start_server_with_metrics_config([[
+        metrics:
+          include: [failover, application.metric]
+    ]])
+    assert_failover_metric_selection(true, true, true)
+    assert_application_metric_selection(true, false, false)
+end
+
+g.test_is_metric_enabled_failover_uptime = function()
+    start_server_with_metrics_config([[
+        metrics:
+          include: [failover.tnt_info_uptime]
+    ]])
+    assert_failover_metric_selection(false, false, true)
+    g.server:exec(function()
+        t.assert_equals(require('config'):is_metric_enabled('failover'), true)
+    end)
+end
+
+g.test_is_metric_enabled_failover_uptime_exclude = function()
+    start_server_with_metrics_config([[
+        metrics:
+          include: [failover]
+          exclude: [failover.tnt_info_uptime]
+    ]])
+    assert_failover_metric_selection(true, true, false)
+end
+
+g.test_is_metric_enabled_failover_uptime_group_exclude = function()
+    start_server_with_metrics_config([[
+        metrics:
+          include: [failover.tnt_info_uptime]
+          exclude: [failover]
+    ]])
+    assert_failover_metric_selection(false, false, false)
 end
 
 g.test_is_metric_enabled_argument_validation = function()
