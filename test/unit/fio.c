@@ -37,6 +37,8 @@ record_sync(int fd, int op)
 /** System fcntl used to forward intercepted calls. */
 static int
 (*real_fcntl)(int fd, int cmd, ...);
+/** Error to inject when fcntl is called with F_FULLFSYNC, or 0. */
+static int fullfsync_errno;
 
 int
 fcntl(int fd, int cmd, ...)
@@ -47,6 +49,10 @@ fcntl(int fd, int cmd, ...)
 		fail("unexpected command", command);
 	}
 	record_sync(fd, cmd);
+	if (fullfsync_errno != 0) {
+		errno = fullfsync_errno;
+		return -1;
+	}
 	return real_fcntl(fd, cmd);
 }
 #else
@@ -76,6 +82,17 @@ __wrap_fdatasync(int fd)
 #endif
 
 static void
+check_sync_error(int (*sync_fn)(int), int fd, int expected_errno,
+		 const char *name)
+{
+	errno = 0;
+	int rc = sync_fn(fd);
+	int saved_errno = errno;
+	is(rc, -1, "%s returns the error", name);
+	is(saved_errno, expected_errno, "%s preserves errno", name);
+}
+
+static void
 check_sync(int (*sync_fn)(int), int fd, int expected_op, const char *name)
 {
 	sync_count = 0;
@@ -83,11 +100,7 @@ check_sync(int (*sync_fn)(int), int fd, int expected_op, const char *name)
 	is(sync_count, 1, "%s calls the primitive once", name);
 	is(sync_fd, fd, "%s passes the file descriptor", name);
 	is(sync_op, expected_op, "%s uses the expected primitive", name);
-	errno = 0;
-	int rc = sync_fn(-1);
-	int saved_errno = errno;
-	is(rc, -1, "%s returns the error", name);
-	is(saved_errno, EBADF, "%s preserves errno", name);
+	check_sync_error(sync_fn, -1, EBADF, name);
 	is(sync_count, 2, "%s calls the primitive on failure", name);
 	is(sync_fd, -1, "%s passes the invalid file descriptor", name);
 	is(sync_op, expected_op, "%s uses the expected primitive on failure",
@@ -98,10 +111,12 @@ static void
 test_sync(void)
 {
 	header();
-	plan(18);
 #if defined(__APPLE__)
+	plan(29);
 	real_fcntl = dlsym(RTLD_NEXT, "fcntl");
 	fail_if(real_fcntl == NULL);
+#else
+	plan(18);
 #endif
 	char filename[] = "./fio.XXXXXX";
 	int fd = mkstemp(filename);
@@ -110,6 +125,22 @@ test_sync(void)
 #if defined(__APPLE__)
 	check_sync(fio_fsync, fd, F_FULLFSYNC, "fio_fsync");
 	check_sync(fio_fdatasync, fd, F_FULLFSYNC, "fio_fdatasync");
+
+	int null_fd = open("/dev/null", O_WRONLY);
+	fail_if(null_fd < 0);
+	is(fio_fsync(null_fd), 0, "fio_fsync succeeds on /dev/null");
+	is(fio_fdatasync(null_fd), 0, "fio_fdatasync succeeds on /dev/null");
+
+	fullfsync_errno = ENODEV;
+	check_sync_error(fio_fsync, fd, ENODEV, "fio_fsync on a regular file");
+	check_sync_error(fio_fsync, -1, ENODEV, "fio_fsync when fstat fails");
+	fullfsync_errno = ENOTTY;
+	is(fio_fsync(null_fd), 0, "fio_fsync falls back on ENOTTY");
+	check_sync_error(fio_fsync, fd, ENOTTY, "fio_fsync on a regular file");
+	fullfsync_errno = EIO;
+	check_sync_error(fio_fsync, null_fd, EIO, "fio_fsync on /dev/null");
+	fullfsync_errno = 0;
+	fail_if(close(null_fd) != 0);
 #else
 	check_sync(fio_fsync, fd, 0, "fio_fsync");
 #if defined(HAVE_FDATASYNC)
