@@ -47,6 +47,7 @@
 #include "iproto_constants.h"
 #include "errinj.h"
 #include "salad/grp_alloc.h"
+#include "trivia/config.h"
 #include "trivia/util.h"
 #include "retention_period.h"
 #include "iproto_constants.h"
@@ -98,6 +99,7 @@ const struct xlog_opts xlog_opts_default = {
 	.sync_interval = 0,
 	.free_cache = false,
 	.sync_is_async = false,
+	.sync_on_batch = false,
 	.no_compression = false,
 };
 
@@ -803,6 +805,23 @@ xlog_materialize(struct xlog *l)
 	return 0;
 }
 
+/** Wait for the sync even if the file is configured for async close. */
+static int
+xlog_sync_file(struct xlog *log)
+{
+	int rc = fio_fsync(log->fd);
+	if (log->opts.sync_on_batch) {
+		ERROR_INJECT_COUNTDOWN(ERRINJ_WAL_FSYNC_COUNTDOWN, {
+			errno = EIO;
+			rc = -1;
+		});
+	}
+	if (rc < 0)
+		diag_set(SystemError, "failed to sync file '%s'",
+			 log->filename);
+	return rc;
+}
+
 static int
 xlog_init(struct xlog *xlog, const struct xlog_opts *opts)
 {
@@ -852,6 +871,7 @@ xlog_create(struct xlog *xlog, const char *name, int flags,
 {
 	char meta_buf[XLOG_META_LEN_MAX];
 	int meta_len;
+	struct diag saved_diag;
 
 	/*
 	 * Check whether a file with this name already exists.
@@ -909,13 +929,21 @@ xlog_create(struct xlog *xlog, const char *name, int flags,
 			 xlog->filename);
 		goto err_write;
 	}
+#if TARGET_OS_DARWIN
+	/* Check full sync support before publishing the new WAL. */
+	if (xlog->opts.sync_on_batch && xlog_sync_file(xlog) != 0)
+		goto err_write;
+#endif
 
 	xlog->offset = meta_len; /* first log starts after meta */
 	return 0;
 err_write:
+	diag_create(&saved_diag);
+	diag_move(diag_get(), &saved_diag);
 	close(xlog->fd);
 	xlog->fd = -1;
 	xlog_remove_file(xlog->filename, 0); /* try to remove incomplete file */
+	diag_move(&saved_diag, diag_get());
 err_open:
 	xlog_free(xlog);
 err:
@@ -957,6 +985,10 @@ xlog_open(struct xlog *xlog, const char *name, const struct xlog_opts *opts)
 		diag_set(XlogError, "Unexpected end of file");
 		goto err_read;
 	}
+#if TARGET_OS_DARWIN
+	if (xlog->opts.sync_on_batch && xlog_sync_file(xlog) != 0)
+		goto err_read;
+#endif
 
 	/* Check if the file has EOF marker. */
 	xlog->offset = fio_lseek(xlog->fd, -(off_t)sizeof(magic), SEEK_END);
@@ -1271,6 +1303,10 @@ xlog_tx_write(struct xlog *log)
 	else
 		log->allocated = 0;
 	log->offset += written;
+#if TARGET_OS_DARWIN
+	/* O_SYNC alone does not flush the device write cache on macOS. */
+	log->sync_pending = log->opts.sync_on_batch;
+#endif
 	log->rows += log->tx_rows;
 	log->tx_rows = 0;
 	if ((log->opts.sync_interval && log->offset >=
@@ -1413,9 +1449,20 @@ ssize_t
 xlog_flush(struct xlog *log)
 {
 	assert(log->is_autocommit);
-	if (log->obuf.used == 0)
-		return 0;
-	return xlog_tx_write(log);
+	ssize_t rc = log->obuf.used == 0 ? 0 : xlog_tx_write(log);
+#if TARGET_OS_DARWIN
+	/*
+	 * Earlier writes need a sync even if the buffer is empty or the
+	 * final write failed. Readers may already have seen these rows,
+	 * so on sync failure we cannot truncate them and reuse their LSNs.
+	 */
+	if (log->sync_pending) {
+		if (xlog_sync_file(log) != 0)
+			panic("WAL: %s", diag_last_error(diag_get())->errmsg);
+		log->sync_pending = false;
+	}
+#endif
+	return rc;
 }
 
 static int
@@ -1458,11 +1505,9 @@ xlog_sync(struct xlog *l)
 			return -1;
 		}
 		eio_custom(xlog_sync_f, 0, sync_cb, (void *)(intptr_t)fd);
-	} else if (fio_fsync(l->fd) < 0) {
-		diag_set(SystemError, "failed to sync file '%s'", l->filename);
-		return -1;
+		return 0;
 	}
-	return 0;
+	return xlog_sync_file(l);
 }
 
 /**

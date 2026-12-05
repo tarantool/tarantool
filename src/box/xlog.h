@@ -76,6 +76,12 @@ struct xlog_opts {
 	 */
 	bool sync_is_async;
 	/**
+	 * On macOS, flush the device write cache at the end of each batch.
+	 * Call xlog_flush() even after a write error to sync earlier writes.
+	 * Failure to sync these writes is fatal.
+	 */
+	bool sync_on_batch;
+	/**
 	 * If this flag is set, the xlog writer won't use zstd
 	 * compression.
 	 *
@@ -418,6 +424,8 @@ struct xlog {
 	 * during replication.
 	 */
 	bool is_autocommit;
+	/** Successful writes awaiting batch synchronization. */
+	bool sync_pending;
 	/** The current offset in the log file, for writing. */
 	off_t offset;
 	/**
