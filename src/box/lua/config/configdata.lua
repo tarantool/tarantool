@@ -441,6 +441,18 @@ local function find_saved_names(iconfig)
     }
 end
 
+-- Return true if the snapshot from which the instance is going to
+-- recover has a _cluster row for this instance, false if it does not,
+-- and nil if there is no snapshot (bootstrap) or box.cfg was already
+-- done.
+function methods.has_own_snapshot_row(self)
+    local saved_names = find_saved_names(self._iconfig_def)
+    if saved_names == nil then
+        return nil
+    end
+    return saved_names.has_own_row
+end
+
 -- Return a map, which shows, which instances doesn't have a name
 -- set, info about the current replicaset name is also included in map.
 function methods.missing_names(self)
@@ -555,16 +567,18 @@ local function validate_names(saved_names, config_names, iconfig, opts)
         end
     end
 
-    -- Fail early, if current UUID is not set, but no name is found
-    -- inside the snapshot file. Ignore this failure, if replica is
-    -- configured as anonymous, anon replicas cannot have names.
+    -- An unnamed registration from an old snapshot needs an explicit
+    -- UUID. If the own row is absent, WAL recovery or REGISTER will
+    -- provide the name. Anonymous replicas cannot have names.
     if not instance_config:get(iconfig, 'replication.anon') and
        not skip_names then
         if saved_names.instance_name == nil and
-           config_names.instance_uuid == nil then
-            error(string.format('Instance name for %s is not set in snapshot' ..
-                                ' and UUID is missing in the config. Found ' ..
-                                '%s in snapshot.', config_names.instance_name,
+           config_names.instance_uuid == nil and
+           saved_names.has_own_row ~= false then
+            error(string.format('Instance name for %s is not set ' ..
+                                'in snapshot and UUID is missing in ' ..
+                                'the config. Found %s in snapshot.',
+                                config_names.instance_name,
                                 saved_names.instance_uuid), 0)
         end
         if saved_names.replicaset_name == nil and

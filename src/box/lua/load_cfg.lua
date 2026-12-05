@@ -1363,6 +1363,14 @@ local function load_cfg(cfg)
     --    and thus end up with not complete configuration.
     load_cfg_apply_dynamic(raw_cfg)
 
+    -- A recovered instance may have an ID but no name. Apply its first
+    -- name after read_only is configured, so a writable instance can
+    -- persist it locally and a read-only one can register on a master.
+    if not raw_cfg.replication_anon and raw_cfg.instance_name ~= nil and
+       box.info.name ~= raw_cfg.instance_name then
+        private.cfg_set_instance_name()
+    end
+
     -- Restore box members that requires full box loading.
     for k, v in pairs(box_configured) do
         if box_restore_after_full_load_list[k] then

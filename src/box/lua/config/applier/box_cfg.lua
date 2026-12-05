@@ -899,21 +899,30 @@ local function set_names_in_background(config, box_cfg)
     local skip_names_on_startup = is_startup and configdata:get(
         'compat.skip_replication_names', {use_default = true}) == 'old'
 
-    -- Names are applied only if they're already in snap file.
-    -- Otherwise, master must apply names after box.cfg asynchronously.
+    -- Existing unnamed registrations may need a schema upgrade. Safe
+    -- startup may also keep all peers read-only until box.cfg returns,
+    -- so these names are still applied in the background.
     --
     -- Note: an anonymous replica has no an entry in the _cluster
     -- system space, so it can't have a persistent instance name.
     -- It is never returned by :missing_names().
     local missing_names = configdata:missing_names()
+
+    -- A checkpoint taken before registration has no own row. Pass the
+    -- expected name now, so WAL recovery validates it before REGISTER.
+    local own_row_missing = is_startup and
+        configdata:has_own_snapshot_row() == false
+
     if not skip_names_on_startup then
-        if not is_anon and not missing_names._peers[names.instance_name] then
+        if not is_anon and (own_row_missing or
+                           not missing_names._peers[names.instance_name]) then
             box_cfg.instance_name = names.instance_name
         end
         if not missing_names[names.replicaset_name] then
             box_cfg.replicaset_name = names.replicaset_name
         end
     end
+
     if not missing_names_is_empty(missing_names, names.replicaset_name) then
         if is_startup then
             local on_schema_init

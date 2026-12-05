@@ -195,10 +195,26 @@ g_no_names.test_instance_uuid_require = function(g)
         rs.instances['instance-001'].database = nil
 
         local iconfig = _G.cluster_config:instantiate(config, 'instance-001')
-        local msg = 'Instance name for instance-001 is not set in snapshot'
+        -- The snapshot has our _cluster row, but it has no name
+        -- (a snapshot made before the names existed). This must fail
+        -- early when the UUID is missing in the config.
+        local msg = 'Instance name for instance-001 is not set in ' ..
+                    'snapshot and UUID is missing in the config'
         t.assert_error_msg_contains(msg, function()
             return _G.configdata.new(iconfig, config, 'instance-001')
         end)
+        _G.box_cfg_restore()
+    end, {g.config})
+end
+
+g_no_names.test_has_own_snapshot_row = function(g)
+    g.server:exec(function(config)
+        _G.box_cfg_clean()
+        local iconfig = _G.cluster_config:instantiate(config, 'instance-001')
+        local configdata = _G.configdata.new(iconfig, config, 'instance-001')
+        -- The fixture snapshots after registration, so the own row is
+        -- present even though it has no name.
+        t.assert_equals(configdata:has_own_snapshot_row(), true)
         _G.box_cfg_restore()
     end, {g.config})
 end
