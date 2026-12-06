@@ -1094,6 +1094,13 @@ alter_space_do(struct txn_stmt *stmt, struct alter_space *alter)
 		op->prepare(alter);
 
 	/*
+	 * Index building may detach this transaction while committing batches.
+	 * Its timeout can expire independently of those batches.
+	 */
+	if (txn_check_can_continue(stmt->txn) != 0)
+		diag_raise();
+
+	/*
 	 * This function must not throw exceptions or yield after
 	 * this point.
 	 */
