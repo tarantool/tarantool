@@ -1035,10 +1035,11 @@ xdir_create_materialized_xlog(struct xdir *dir, struct xlog *xlog,
 ssize_t
 xlog_fallocate(struct xlog *log, size_t len)
 {
-#ifdef HAVE_FALLOCATE
+#if defined(HAVE_FALLOCATE) || defined(F_PREALLOCATE)
 	static bool fallocate_not_supported = false;
 	if (fallocate_not_supported)
 		return 0;
+#ifdef HAVE_FALLOCATE
 	/*
 	 * Keep the file size, because it is used to sync
 	 * concurrent readers vs the writer: xlog_cursor
@@ -1047,8 +1048,19 @@ xlog_fallocate(struct xlog *log, size_t len)
 	 */
 	int rc = fallocate(log->fd, FALLOC_FL_KEEP_SIZE,
 			   log->offset + log->allocated, len);
+#else
+	/* F_PEOFPOSMODE extends the allocated tail and requires offset 0. */
+	fstore_t store = {
+		.fst_flags = F_ALLOCATEALL,
+		.fst_posmode = F_PEOFPOSMODE,
+		.fst_offset = 0,
+		.fst_length = len,
+	};
+	int rc = fcntl(log->fd, F_PREALLOCATE, &store);
+#endif
 	if (rc != 0) {
-		if (errno == ENOSYS || errno == EOPNOTSUPP) {
+		if (errno == ENOSYS || errno == EOPNOTSUPP ||
+		    errno == ENOTSUP) {
 			say_warn("fallocate is not supported, "
 				 "proceeding without it");
 			fallocate_not_supported = true;
@@ -1064,7 +1076,42 @@ xlog_fallocate(struct xlog *log, size_t len)
 	(void)log;
 	(void)len;
 	return 0;
-#endif /* HAVE_FALLOCATE */
+#endif
+}
+
+/**
+ * APFS can retain preallocated blocks beyond EOF after truncate and close.
+ * Move the unused blocks to an unlinked file on the same volume.
+ */
+static void
+xlog_release_preallocation(struct xlog *log)
+{
+#if defined(F_TRANSFEREXTENTS) && !defined(HAVE_FALLOCATE)
+	if (log->allocated == 0)
+		return;
+	assert(!log->is_inprogress);
+	const char *path = tt_snprintf(PATH_MAX, "%s%s", log->filename,
+				       inprogress_suffix);
+	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	if (fd < 0) {
+		say_syserror("failed to create '%s'", path);
+		return;
+	}
+	if (unlink(path) != 0) {
+		say_syserror("failed to unlink '%s'", path);
+		close(fd);
+		return;
+	}
+	/* Older kernels can reject an unknown fcntl command with EINVAL. */
+	if (fcntl(log->fd, F_TRANSFEREXTENTS, fd) != 0 && errno != ENOTSUP &&
+	    errno != EOPNOTSUPP && errno != EINVAL) {
+		say_syserror("failed to release unused disk space for '%s'",
+			     log->filename);
+	}
+	close(fd);
+#else
+	(void)log;
+#endif
 }
 
 /**
@@ -1250,6 +1297,7 @@ xlog_tx_write(struct xlog *log)
 		if (lseek(log->fd, log->offset, SEEK_SET) < 0 ||
 		    ftruncate(log->fd, log->offset) != 0)
 			panic_syserror("failed to truncate xlog after write error");
+		xlog_release_preallocation(log);
 		log->allocated = 0;
 		return -1;
 	}
@@ -1463,9 +1511,8 @@ xlog_write_eof(struct xlog *l)
 	ERROR_INJECT(ERRINJ_WAL_WRITE_EOF, return 0);
 
 	/*
-	 * Free disk space preallocated with xlog_fallocate().
-	 * Don't write the eof marker if this fails, otherwise
-	 * we'll get "data after eof marker" error on recovery.
+	 * If truncation fails, writing the EOF marker could leave data after
+	 * the marker and break recovery.
 	 */
 	if (l->allocated > 0 && ftruncate(l->fd, l->offset) < 0) {
 		diag_set(SystemError, "failed to truncate file '%s'",
@@ -1478,6 +1525,7 @@ xlog_write_eof(struct xlog *l)
 			 l->filename);
 		return -1;
 	}
+	xlog_release_preallocation(l);
 	return 0;
 }
 
