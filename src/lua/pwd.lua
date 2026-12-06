@@ -6,8 +6,8 @@ local errno = require('errno')
 -- GID_T, UID_T and TIME_T are, essentially, `integer types`.
 -- http://pubs.opengroup.org/onlinepubs/009695399/basedefs/sys/types.h.html
 ffi.cdef[[
-    typedef int uid_t;
-    typedef int gid_t;
+    typedef uint32_t uid_t;
+    typedef uint32_t gid_t;
     typedef long time_t;
 ]]
 
@@ -57,8 +57,8 @@ else
         struct passwd {
             char *pw_name;   /* username */
             char *pw_passwd; /* user password */
-            int   pw_uid;    /* user ID */
-            int   pw_gid;    /* group ID */
+            uid_t pw_uid;    /* user ID */
+            gid_t pw_gid;    /* group ID */
             char *pw_gecos;  /* user information */
             char *pw_dir;    /* home directory */
             char *pw_shell;  /* shell program */
