@@ -53,6 +53,9 @@ double too_long_threshold;
  */
 int64_t txn_next_psn = TXN_MIN_PSN;
 
+/** Oldest read view compatible with the published schema. */
+static int64_t txn_schema_psn = TXN_MIN_PSN;
+
 enum txn_isolation_level txn_default_isolation = TXN_ISOLATION_BEST_EFFORT;
 
 const char *txn_isolation_level_strs[txn_isolation_level_MAX] = {
@@ -1278,6 +1281,25 @@ txn_abort(struct txn *txn)
 	txn_rollback(txn);
 }
 
+bool
+txn_read_view_is_valid(int64_t psn)
+{
+	return psn >= txn_schema_psn;
+}
+
+void
+txn_invalidate_read_views(struct txn *except)
+{
+	txn_schema_psn = txn_next_psn;
+	struct txn *txn;
+	rlist_foreach_entry(txn, &txns, in_txns) {
+		if (txn != except && txn_has_flag(txn, TXN_SUPPORTS_MVCC) &&
+		    (txn->status == TXN_INPROGRESS ||
+		     txn->status == TXN_IN_READ_VIEW))
+			txn_abort_with_conflict(txn);
+	}
+}
+
 void
 txn_send_to_read_view(struct txn *txn, int64_t psn)
 {
@@ -1287,6 +1309,10 @@ txn_send_to_read_view(struct txn *txn, int64_t psn)
 	assert(txn->status == TXN_INPROGRESS ||
 	       txn->status == TXN_IN_READ_VIEW);
 	assert(txn_has_flag(txn, TXN_SUPPORTS_MVCC));
+	if (!txn_read_view_is_valid(psn)) {
+		txn_abort_with_conflict(txn);
+		return;
+	}
 	if (!stailq_empty(&txn->stmts)) {
 		/*
 		 * If a transaction intends to write, abort it now because it

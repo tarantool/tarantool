@@ -400,6 +400,10 @@ vy_tx_send_to_read_view(struct vy_tx *tx, int64_t plsn)
 void
 vy_tx_send_to_read_view_impl(struct vy_tx *tx, int64_t psn)
 {
+	if (!txn_read_view_is_valid(psn)) {
+		vy_tx_abort_with_conflict(tx);
+		return;
+	}
 	assert(tx->state == VINYL_TX_READY);
 	assert(vy_tx_is_ro(tx));
 	int64_t plsn = MAX_LSN + psn;

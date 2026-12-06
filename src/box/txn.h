@@ -763,6 +763,14 @@ txn_rollback(struct txn *txn);
 void
 txn_abort(struct txn *txn);
 
+/** Whether a read view can be served by the current schema. */
+bool
+txn_read_view_is_valid(int64_t psn);
+
+/** Abort old readers before publishing a schema without their history. */
+void
+txn_invalidate_read_views(struct txn *except);
+
 /**
  * If the given transaction is read-only, send it to a read view in which it
  * can't see changes done with the given PSN or newer, otherwise abort it as

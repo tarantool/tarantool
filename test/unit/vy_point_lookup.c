@@ -26,6 +26,8 @@ void
 space_def_delete(struct space_def *space_def) {}
 struct txn;
 RLIST_HEAD(txns);
+bool
+txn_read_view_is_valid(int64_t psn) { return true; }
 void
 txn_send_to_read_view(struct txn *txn, int64_t psn) {}
 void
