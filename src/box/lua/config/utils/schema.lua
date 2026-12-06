@@ -1933,7 +1933,7 @@ end
 
 -- {{{ <schema object>:apply_default()
 
-local function apply_default_f(data, w)
+local function apply_default_f(data, w, opts)
     -- The value is present, keep it.
     --
     -- box.NULL is assumed as a missed value.
@@ -1960,7 +1960,7 @@ local function apply_default_f(data, w)
     local apply_default = true
     if w.schema.apply_default_if ~= nil then
         assert(type(w.schema.apply_default_if) == 'function')
-        apply_default = w.schema.apply_default_if(data, w)
+        apply_default = w.schema.apply_default_if(data, w, opts)
     end
 
     if apply_default then
@@ -1985,16 +1985,17 @@ end
 -- * default -- the value to be placed instead of a missed one
 -- * apply_default_if (function) -- whether to apply the default
 --
---   apply_default_if = function(data, w)
+--   apply_default_if = function(data, w, opts)
 --       -- w.schema -- current schema node
 --       -- w.path -- path to the node
 --       -- w.error -- for nice error messages
+--       -- opts -- optional caller settings, passed through unchanged
 --   end
 --
 --   If there is no apply_default_if annotation, the default is
 --   assumed as to be applied.
-function methods.apply_default(self, data)
-    return self:map(data, apply_default_f)
+function methods.apply_default(self, data, opts)
+    return self:map(data, apply_default_f, opts)
 end
 
 -- }}} <schema object>:apply_default()
