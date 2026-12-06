@@ -25,7 +25,7 @@ g.after_each(function(cg)
     end)
 end)
 
-g.test_ddl_does_not_abort_unrelated_transactions = function(cg)
+g.test_ddl_aborts_unrelated_transactions = function(cg)
     cg.server:exec(function(engine)
         local fiber = require('fiber')
         box.schema.create_space('test1', {engine = engine})
@@ -38,8 +38,10 @@ g.test_ddl_does_not_abort_unrelated_transactions = function(cg)
         end)
         f:set_joinable(true)
         t.assert_equals({f:join()}, {true})
-        t.assert_equals({pcall(box.commit)}, {true})
-        t.assert_equals(box.space.test1:select(), {{1, 10}})
+        -- A snapshot can span spaces, including one not yet accessed.
+        t.assert_error_covers({code = box.error.TRANSACTION_CONFLICT},
+                              box.commit)
+        t.assert_equals(box.space.test1:select(), {})
     end, {cg.params.engine})
 end
 

@@ -3,7 +3,7 @@ local server = require('luatest.server')
 
 local g = t.group('ddl_and_concurrent_transactions', t.helpers.matrix{
     engine = {'memtx', 'vinyl'},
-    -- Whether DDL should abort the main operation.
+    -- Whether DDL changes the space accessed by the main operation.
     conflicting_ddl = {true, false},
     -- Whether DDL should do a DML statement as well.
     ddl_with_dml = {true, false},
@@ -18,10 +18,8 @@ local function tx_abort_on_ddl_test_prepare(cg)
     cg.server:start()
     cg.server:exec(function(params)
         local fiber = require('fiber')
-        -- A function that accepts an operation and checks if it is aborted
-        -- by related DDL and not aborted by unrelated one. Note that the DDL
-        -- can call the operation as well in order to check if it doesn't abort
-        -- itself.
+        -- Schema publication invalidates active MVCC transactions across
+        -- spaces, but must not abort the publishing DDL transaction itself.
         rawset(_G, 'check_case', function(op)
             -- Open a transaction and do the operation on the first space.
             box.begin()
@@ -46,15 +44,10 @@ local function tx_abort_on_ddl_test_prepare(cg)
             f:set_joinable(true)
             t.assert_equals({f:join()}, {true})
 
-            -- Check if commit behaves as expected.
-            if params.conflicting_ddl then
-                t.assert_error_covers({
-                    type = 'ClientError',
-                    code = box.error.TRANSACTION_CONFLICT,
-                }, box.commit)
-            else
-                t.assert_equals({pcall(box.commit)}, {true})
-            end
+            t.assert_error_covers({
+                type = 'ClientError',
+                code = box.error.TRANSACTION_CONFLICT,
+            }, box.commit)
         end)
     end, {cg.params})
 end

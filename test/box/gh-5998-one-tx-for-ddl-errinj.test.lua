@@ -9,43 +9,53 @@ s2 = box.schema.space.create('s2')
 _ = s1:create_index('pk')
 _ = s2:create_index('pk')
 
--- Insert into the second space a bit more tuples in oder to make
--- secondary index build of the first space faster.
---
+-- Both index builds must yield before either can finish.
 for i = 0, 10 do s1:replace{i} end
 for i = 0, 100 do s2:replace{i} end
 
 errinj = box.error.injection
 fiber = require('fiber')
-channel1 = fiber.channel(1)
-channel2 = fiber.channel(1)
 
--- Let's build two indexes in parallel
+-- Start two independent DDL transactions and pause their index builds.
 _ = test_run:cmd("setopt delimiter ';'")
-function create_sk_in_tx(space, name, channel)
+function create_sk_in_tx(space, name)
     box.begin()
-    errinj.set('ERRINJ_BUILD_INDEX_DELAY', true)
     space:create_index(name)
-    _ = pcall(box.commit)
-    assert(channel:is_full() == false)
-    channel:put(true)
-end
-_ = test_run:cmd("setopt delimiter ''");
+    box.commit()
+end;
 
-f1 = fiber.create(create_sk_in_tx, box.space.s1, "sk1", channel1)
-f2 = fiber.create(create_sk_in_tx, box.space.s2, "sk2", channel2)
+errinj.set('ERRINJ_BUILD_INDEX_DELAY', true);
+f1 = fiber.create(create_sk_in_tx, s1, 'sk1');
+f1:set_joinable(true);
+f2 = fiber.create(create_sk_in_tx, s2, 'sk2');
+f2:set_joinable(true);
 
+-- Both original DDL transactions are active. Publishing either index
+-- aborts the other active DDL transaction.
 errinj.set('ERRINJ_BUILD_INDEX_DELAY', false);
-channel1:get()
-channel2:get()
+ok1, err1 = f1:join();
+ok2, err2 = f2:join();
+assert(ok1 ~= ok2);
+err = ok1 and err2 or err1;
+assert(err.code == box.error.TRANSACTION_CONFLICT);
+assert((s1.index.sk1 ~= nil) == ok1);
+assert((s2.index.sk2 ~= nil) == ok2);
 
-assert(s1.index[1] ~= nil and s2.index[1] ~= nil)
+-- The aborted DDL must release its build state so a new transaction can
+-- create the missing index. Both indexes must then contain every source row.
+if not ok1 then s1:create_index('sk1') else s2:create_index('sk2') end;
+assert(s1.index.pk:count() == 11 and s1.index.sk1:count() == 11);
+assert(s2.index.pk:count() == 101 and s2.index.sk2:count() == 101);
+for i = 0, 10 do
+    assert(s1:get{i}[1] == i and s1.index.sk1:get{i}[1] == i)
+end;
+for i = 0, 100 do
+    assert(s2:get{i}[1] == i and s2.index.sk2:get{i}[1] == i)
+end;
+_ = test_run:cmd("setopt delimiter ''");
 
 box.space.s1:drop()
 box.space.s2:drop()
-
-channel1:close()
-channel2:close()
 
 test_run:cmd("switch default")
 test_run:cmd("stop server tx_man")
