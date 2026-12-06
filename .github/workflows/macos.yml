@@ -55,7 +55,8 @@ jobs:
             --force                            \
             --retries 3                        \
             --exclude http_client_test         \
-            app-luatest/ unit/
+            app-luatest/ unit/                 \
+            app-tap/pwd.test.lua
 
       - name: Upload failed test artifacts
         if: failure()
