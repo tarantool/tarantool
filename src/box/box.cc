@@ -906,6 +906,20 @@ wal_stream_apply_dml_row(struct wal_stream *stream, struct xrow_header *row)
 		return -1;
 	}
 	/*
+	 * Build progress orders live batches in WAL, but cannot resume a
+	 * hidden index after restart. Preserve the transaction boundaries
+	 * and LSN while discarding its transient cursor.
+	 */
+	struct xrow_header nop_row;
+	if (request.space_id == BOX_INDEX_LOCAL_ID) {
+		nop_row = *row;
+		nop_row.type = IPROTO_NOP;
+		nop_row.bodycnt = 0;
+		memset(&request, 0, sizeof(request));
+		request.type = IPROTO_NOP;
+		request.header = &nop_row;
+	}
+	/*
 	 * Note that all the information which came from the log is validated
 	 * and the errors are handled. Not asserted or paniced. That is for the
 	 * sake of force recovery, which must be able to recover just everything

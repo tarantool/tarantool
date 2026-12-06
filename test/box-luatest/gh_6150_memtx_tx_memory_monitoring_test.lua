@@ -5,7 +5,7 @@ local g = t.group()
 
 -- Sizes of objects from transaction manager.
 -- Please update them, if you changed the relevant structures.
-local SIZE_OF_STMT = 136
+local SIZE_OF_STMT = 152
 -- Size of story with one link (for spaces with 1 index).
 local SIZE_OF_STORY = 216
 -- Size of the links of each additional index in a story.

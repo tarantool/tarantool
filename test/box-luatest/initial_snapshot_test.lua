@@ -146,6 +146,7 @@ g.test_space = function(cg)
         [380] = '_session_settings',
         [388] = '_gc_consumers',
         [396] = '_recovery_point',
+        [404] = '_index_local',
     })
 
     -- Next assertions verify _space entries one by one.
@@ -556,6 +557,20 @@ g.test_space = function(cg)
         },
     })
 
+    t.assert_equals(find_entry('_index_local'), {
+        --[[ id ]] 404,
+        --[[ owner ]] 1,
+        --[[ name ]] '_index_local',
+        --[[ engine ]] 'memtx',
+        --[[ field_count ]] 0,
+        --[[ flags ]] {group_id = 1},
+        --[[ format ]] {
+            {type = 'unsigned', name = 'space_id'},
+            {type = 'unsigned', name = 'index_id'},
+            {type = 'array', name = 'cursor'},
+        },
+    })
+
     -- Self-check: ensure that all the _space entries were checked.
     t.assert_equals(find_entry_calls, space_id_to_name())
 end
@@ -915,6 +930,18 @@ g.test_index = function(cg)
                 {field = 1, type = 'unsigned'},
                 {field = 2, type = 'unsigned'},
             },
+        },
+    })
+
+    -- Indexes of _index_local system space.
+    t.assert_equals(find_entries(404), {
+        {
+            --[[ id ]] 404,
+            --[[ iid ]] 0,
+            --[[ name ]] 'primary',
+            --[[ type ]] 'tree',
+            --[[ opts ]] {unique = true},
+            --[[ parts ]] {{0, 'unsigned'}, {1, 'unsigned'}},
         },
     })
 

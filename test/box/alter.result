@@ -240,6 +240,7 @@ _index:select{}
   - [388, 0, 'primary', 'tree', {'unique': true}, [[0, 'string']]]
   - [396, 0, 'primary', 'tree', {'unique': true}, [{'field': 0, 'type': 'unsigned'},
       {'field': 1, 'type': 'unsigned'}, {'field': 2, 'type': 'unsigned'}]]
+  - [404, 0, 'primary', 'tree', {'unique': true}, [[0, 'unsigned'], [1, 'unsigned']]]
 ...
 -- modify indexes of a system space
 _index:delete{_index.id, 0}
