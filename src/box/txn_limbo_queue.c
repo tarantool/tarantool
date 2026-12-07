@@ -595,13 +595,16 @@ txn_limbo_queue_get_lsn_range(struct txn_limbo_queue *queue, int64_t *first_lsn,
 	assert(!txn_limbo_queue_is_empty(queue));
 	struct txn_limbo_entry *first = txn_limbo_queue_first_entry(queue);
 	assert(first->lsn > 0);
+	assert(!txn_is_fully_local(first->txn));
 	*first_lsn = first->lsn;
 
 	struct txn_limbo_entry *last = txn_limbo_queue_last_entry(queue);
+	/* Local LSNs belong to vclock[0], outside the owner's component. */
 	while (last != first) {
-		if (last->lsn > 0)
+		bool is_local = txn_is_fully_local(last->txn);
+		if (last->lsn > 0 && !is_local)
 			break;
-		assert(last->state == TXN_LIMBO_ENTRY_VOLATILE);
+		assert(is_local || last->state == TXN_LIMBO_ENTRY_VOLATILE);
 		last = rlist_prev_entry(last, in_queue);
 	}
 	assert(last->state != TXN_LIMBO_ENTRY_VOLATILE);
