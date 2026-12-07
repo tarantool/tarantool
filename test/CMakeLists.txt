@@ -104,6 +104,7 @@ add_subdirectory(metrics-luatest)
 add_subdirectory(replication-luatest)
 add_subdirectory(sql-tap)
 add_subdirectory(sql-luatest)
+add_subdirectory(tool-luatest)
 add_subdirectory(vinyl-luatest)
 if(ENABLE_FUZZER)
     add_subdirectory(fuzz)
@@ -196,6 +197,7 @@ list(APPEND EXECUTED_WITHOUT_TEST_RUN
     replication-luatest
     sql-luatest
     sql-tap
+    tool-luatest
     vinyl-luatest
 )
 
