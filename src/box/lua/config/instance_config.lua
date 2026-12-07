@@ -2014,6 +2014,12 @@ return schema.new('instance_config', schema.record({
                 type = 'string',
                 default = 'local7',
             })),
+            format = enterprise_edition(schema.enum({
+                'rfc3164',
+                'rfc5424',
+            }, {
+                default = 'rfc3164',
+            })),
             server = enterprise_edition(schema.scalar({
                 type = 'string',
                 -- The logger tries /dev/log and then

@@ -420,6 +420,7 @@ g.test_defaults = function()
             pipe = box.NULL,
             syslog = {
                 facility = "local7",
+                format = "rfc3164",
                 identity = "tarantool",
                 server = box.NULL
             },
