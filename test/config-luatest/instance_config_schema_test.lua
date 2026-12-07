@@ -1869,6 +1869,7 @@ g.test_audit_available = function()
             syslog = {
                 identity = 'three',
                 facility = 'four',
+                format = 'rfc5424',
                 server = 'five',
             },
             nonblock = true,
@@ -1888,6 +1889,7 @@ g.test_audit_available = function()
         pipe = box.NULL,
         syslog = {
             facility = "local7",
+            format = "rfc3164",
             identity = "tarantool",
             server = box.NULL
         },

@@ -281,6 +281,16 @@ I['audit_log.syslog.facility'] = format_text([[
     To enable syslog logging, set `audit_log.to` to `syslog`.
 ]])
 
+I['audit_log.syslog.format'] = format_text([[
+    Set a syslog message format. This option accepts one of the following
+    values:
+
+    - `rfc3164`: use format described in RFC3164.
+    - `rfc5424`: use format described in RFC5424.
+
+    To enable syslog logging, set `audit_log.to` to `syslog`.
+]])
+
 I['audit_log.syslog.identity'] = format_text([[
     Specify an application name to show in logs. You can enable logging
     to a system logger using the `audit_log.to` option.
