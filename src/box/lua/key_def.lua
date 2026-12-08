@@ -68,9 +68,9 @@ ffi.metatype(key_def_t, {
 ---`#key_def` returns the number of parts in the key definition.
 ---
 ---@operator len: integer
----@field extract_key fun(self: key_def_object, tuple: table):
----    ffi.cdata* Return a tuple containing only the fields of the
----    key_def object.
+---@field extract_key fun(self: key_def_object,
+---    tuple: box.tuple_object|table): box.tuple_object Return a tuple
+---    containing only the fields of the key_def object.
 ---
 ---**Example #1:**
 ---
