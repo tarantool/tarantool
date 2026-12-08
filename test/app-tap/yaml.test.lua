@@ -139,9 +139,8 @@ local function test_tagged(test, s)
 end
 
 local function test_api(test, s)
-    local encode_usage = 'Usage: encode(object, {tag_prefix = <string>, ' ..
-        'tag_handle = <string>})'
-    local decode_usage = 'Usage: yaml.decode(document, [{tag_only = boolean}])'
+    local encode_usage = 'Usage: encode(object, [opts])'
+    local decode_usage = 'Usage: yaml.decode(document, [opts])'
 
     local cases = {
         {
@@ -171,9 +170,18 @@ local function test_api(test, s)
         {
             'encode: nil opts',
             func = s.encode,
-            args = {{}, nil},
+            args = {'a', nil},
             args_len = 2,
             exp_err = nil,
+            exp_res = '--- a\n...\n',
+        },
+        {
+            'encode: nil third argument',
+            func = s.encode,
+            args = {'a', {}, nil},
+            args_len = 3,
+            exp_err = nil,
+            exp_res = '--- a\n...\n',
         },
         {
             'decode: no args',
@@ -199,6 +207,15 @@ local function test_api(test, s)
             args = {'', nil},
             args_len = 2,
             exp_err = nil,
+            exp_res = nil,
+        },
+        {
+            'decode: nil third argument',
+            func = s.decode,
+            args = {'a', {}, nil},
+            args_len = 3,
+            exp_err = nil,
+            exp_res = 'a',
         },
     }
 
@@ -208,11 +225,49 @@ local function test_api(test, s)
         local args_len = case.args_len or table.maxn(case.args)
         local ok, err = pcall(case.func, unpack(case.args, 1, args_len))
         if case.exp_err == nil then
-            test:ok(ok, case[1])
+            test:is_deeply({ok, err}, {true, case.exp_res}, case[1])
         else
             test:is_deeply({ok, err}, {false, case.exp_err}, case[1])
         end
     end
+end
+
+local function test_options(test, serializer)
+    -- Check the possibility of using options in `encode()` and
+    -- `decode()`.
+    test:plan(9)
+
+    local orig_encode_invalid_numbers = serializer.cfg.encode_invalid_numbers
+    local nan = 0/0
+    serializer.cfg({encode_invalid_numbers = false})
+    test:ok(not pcall(serializer.encode, nan),
+            'expected error with NaN encoding with .cfg')
+    serializer.cfg({encode_invalid_numbers = orig_encode_invalid_numbers})
+    test:ok(not pcall(serializer.encode, nan, {encode_invalid_numbers = false}),
+            'expected error with NaN encoding with .encode')
+    test:is(serializer.cfg.encode_invalid_numbers, orig_encode_invalid_numbers,
+            'global option remains unchanged')
+
+    local orig_encode_number_precision = serializer.cfg.encode_number_precision
+    local number = 0.12345
+    serializer.cfg({encode_number_precision = 3})
+    test:is(serializer.encode(number), '--- 0.123\n...\n', 'precision is 3')
+    serializer.cfg({encode_number_precision = orig_encode_number_precision})
+    test:is(serializer.encode(number, {encode_number_precision = 4}),
+            '--- 0.1235\n...\n', 'precision is 4')
+    test:is(serializer.cfg.encode_number_precision,
+            orig_encode_number_precision, 'global option remains unchanged')
+
+    local orig_decode_invalid_numbers = serializer.cfg.decode_invalid_numbers
+    serializer.cfg({decode_invalid_numbers = false})
+    test:ok(not pcall(serializer.decode, 'inf'),
+            'expected error with inf decoding with .cfg')
+    serializer.cfg({decode_invalid_numbers = orig_decode_invalid_numbers})
+    test:ok(not pcall(serializer.decode, 'inf',
+                      {decode_invalid_numbers = false}),
+            'expected error with inf decoding with .decode')
+    test:is(serializer.cfg.decode_invalid_numbers, orig_decode_invalid_numbers,
+            'global option remains unchanged')
 end
 
 local test = tap.test("yaml")
@@ -220,7 +275,7 @@ local test = tap.test("yaml")
 test:plan(1)
 test:test("yaml", function(test)
     local serializer = require('yaml')
-    test:plan(12)
+    test:plan(13)
     test:test("unsigned", common.test_unsigned, serializer)
     test:test("signed", common.test_signed, serializer)
     test:test("double", common.test_double, serializer)
@@ -233,6 +288,7 @@ test:test("yaml", function(test)
     test:test("output", test_output, serializer)
     test:test("tagged", test_tagged, serializer)
     test:test("api", test_api, serializer)
+    test:test("options", test_options, serializer)
 end)
 
 os.exit(test:check() == true and 0 or 1)

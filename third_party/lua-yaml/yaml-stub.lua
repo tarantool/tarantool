@@ -2,36 +2,19 @@
 ---@diagnostic disable: missing-return
 
 ---@class yaml
----@field cfg yaml.cfg the module configuration.
+---@field cfg yaml.cfg_object the module configuration.
 ---@field NULL ffi.cdata* a value comparable to Lua "nil".
 ---@field encode yaml.encode_fn
 ---@field decode yaml.decode_fn
 ---@field new fun(): yaml
 
----@alias yaml.encode_options yaml.tag_pair | yaml.no_tags
-
----@class yaml.no_tags
----@field tag_handle? nil
----@field tag_prefix? nil
-
----@class yaml.tag_pair
----@field tag_prefix string the tag prefix.
----@field tag_handle string the tag handle.
-
 ---@alias yaml.encode_fn fun(value: any,
----    options?: yaml.encode_options): string?, string?
+---    options?: yaml.cfg_options): string?, string?
 ---@alias yaml.decode_fn (fun(document: string,
----    options: yaml.decode_tag_options): string?, string?)
----    & (fun(document: string, options?: yaml.decode_options): any...)
+---    options?: yaml.cfg_options): any)
 
----@class yaml.decode_tag_options
----@field tag_only true return the tag handle and prefix instead of the
----    decoded documents.
-
----@class yaml.decode_options
----@field tag_only? boolean return the tag handle and prefix instead of the
----    decoded documents.
-
+---Options for `yaml.encode()` and `yaml.decode()`.
+---
 ---@class yaml.cfg_options
 ---@field encode_invalid_numbers? boolean a flag saying whether to enable
 ---    encoding of NaN and Inf numbers. Default: true.
@@ -55,30 +38,29 @@
 ---@field decode_save_metatables? boolean a flag saying whether to set
 ---    metatables for all arrays and maps. Default: true.
 
----@class yaml.cfg: yaml.cfg_options
+---The configuration of a `yaml` serializer. Call the object with a table
+---of options to update the configuration.
+---@class yaml.cfg_object: yaml.cfg_options
 ---@operator call(yaml.cfg_options): void
 
 ---Convert a Lua object to a YAML string.
 ---@param value any either a scalar value or a Lua table value.
----@param options? yaml.encode_options tag options.
----@return string? result The YAML string, or nil for an invalid tag directive.
----@return string? err Tag error message on failure. Other errors may raise.
+---@param options? yaml.cfg_options options.
+---@return string? result The YAML string.
 local function encode(value, options) end
 
 ---Convert a YAML string to a Lua object.
 ---@param document string a string formatted as YAML.
----@param options? yaml.decode_options decoding options.
+---@param options? yaml.cfg_options decoding options.
 ---@return any... documents one value per document; none for an
 ---    empty stream.
----@overload fun(document: string, options: yaml.decode_tag_options):
----    string?, string?
 local function decode(document, options) end
 
 ---Create a new YAML serializer with the default configuration.
 ---@return yaml result a new YAML serializer.
 local function new() end
 
----@type yaml.cfg
+---@type yaml.cfg_object
 local cfg = {}
 
 ---@type ffi.cdata*
@@ -225,7 +207,6 @@ local yaml = {
     ---
     ---`'seq'` or `'map'` also enable the flow (compact) mode for the YAML
     ---serializer (`flow="[1,2,3]"` vs `block=" - 1\n - 2\n - 3\n"`).
-    ---If the tag directive is invalid, return `nil` and an error message.
     encode = encode,
     ---Convert a YAML string to a Lua object.
     ---
@@ -264,8 +245,6 @@ local yaml = {
     ---  ...
     ---...
     ---```
-    ---With `tag_only = true`, return the handle and prefix for one tag,
-    ---nil for no tag, or nil and an error message for multiple tags.
     decode = decode,
     ---Create a new YAML serializer with the default configuration.
     new = new,
