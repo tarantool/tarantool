@@ -172,3 +172,66 @@ g.test_txn_during_promote_write = function(cg)
         t.assert_equals(box.space.s:select(), {{1}})
     end, {lsn, cg.node2:get_instance_id()})
 end
+
+--
+-- An asynchronous transaction can be parked on the full queue too, behind the
+-- synchronous ones. It is not in the journal when the ownership is transferred,
+-- so the new owner's PROMOTE can't cover it. It has to be rolled back like the
+-- rest of the uncovered queue. Otherwise the old owner would write it after
+-- the PROMOTE, and the other nodes would turn it into a NOP as a transaction
+-- of an old term.
+--
+g.test_parked_async_txn_during_promote_confirm = function(cg)
+    local node2_id = cg.node2:get_instance_id()
+    cg.node1:exec(function()
+        box.schema.space.create('a'):create_index('p')
+    end)
+    -- Freeze the CONFIRM writing on node 1, so the first transaction stays in
+    -- the queue even after gathering the quorum. It is written to the WAL of
+    -- both nodes and fills the queue up to its max size.
+    local lsn = cg.node1:exec(function()
+        box.error.injection.set('ERRINJ_TXN_LIMBO_WORKER_DELAY', true)
+        local f = _G.fiber.create(function() box.space.s:replace{1} end)
+        f:set_joinable(true)
+        rawset(_G, 'txn1_fiber', f)
+        box.ctl.wal_sync()
+        t.assert_equals(box.info.synchro.queue.len, 1)
+        return box.info.lsn
+    end)
+    cg.node2:wait_for_vclock_of(cg.node1)
+    -- Transaction 2 is asynchronous. The queue is not empty, so it has to go
+    -- through the queue. And the queue is full, so it parks. It has no WAL row
+    -- and is not accounted in the queue.
+    cg.node1:exec(function(lsn)
+        local f = _G.fiber.create(function() box.space.a:replace{2} end)
+        f:set_joinable(true)
+        rawset(_G, 'txn2_fiber', f)
+        box.ctl.wal_sync()
+        t.assert_equals(box.info.lsn, lsn)
+        t.assert_equals(box.info.synchro.queue.len, 1)
+    end, {lsn})
+    -- Node 2 takes the queue over. Its PROMOTE covers the first transaction.
+    cg.node2:exec(function()
+        box.ctl.promote()
+    end)
+    cg.node1:wait_for_vclock_of(cg.node2)
+    -- The first transaction is committed. The second one is rolled back, and
+    -- never gets into the journal.
+    cg.node1:exec(function(lsn, node2_id)
+        local ok, err = rawget(_G, 'txn1_fiber'):join(60)
+        t.assert_equals(err, nil)
+        t.assert(ok)
+        ok, err = rawget(_G, 'txn2_fiber'):join(60)
+        t.assert_not(ok)
+        t.assert_equals(err.code, box.error.SYNC_ROLLBACK)
+        t.assert_equals(box.info.lsn, lsn)
+        t.assert_equals(box.info.synchro.queue.len, 0)
+        t.assert_equals(box.info.synchro.queue.owner, node2_id)
+        t.assert_equals(box.space.s:select(), {{1}})
+        t.assert_equals(box.space.a:select(), {})
+    end, {lsn, node2_id})
+    cg.node2:exec(function()
+        t.assert_equals(box.space.s:select(), {{1}})
+        t.assert_equals(box.space.a:select(), {})
+    end)
+end
