@@ -63,6 +63,7 @@
 
 #include <assert.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <math.h>
 #include <string.h>
@@ -77,7 +78,41 @@
 
 #ifndef MH_TYPEDEFS
 #define MH_TYPEDEFS 1
+
+#ifndef NDEBUG
+
+/**
+ * Insertion or deletion may trigger resizing so a position in a hash table
+ * must not be accessed after any hash table modification except _mh(del_safe),
+ * which was introduced specially for this case. To catch such a misuse early,
+ * we embed the hash table modification counter (version) into each returned
+ * position and check it on the next use.
+ */
+typedef uint64_t mh_int_t;
+
+#define mh_bumpversion(h) ({					\
+	(h)->version++;						\
+})
+#define mh_wrappos(h, i) ({					\
+	assert((i) <= UINT32_MAX);				\
+	(i) | ((h)->version << 32);				\
+})
+#define mh_unwrappos(h, i) ({					\
+	assert(((i) >> 32) == (h)->version &&			\
+	       "mhash position was invalidated");		\
+	(i) & UINT32_MAX;					\
+})
+
+#else /* NDEBUG */
+
 typedef uint32_t mh_int_t;
+
+#define mh_bumpversion(h)	({})
+#define mh_wrappos(h, i)	(i)
+#define mh_unwrappos(h, i)	(i)
+
+#endif /* NDEBUG */
+
 #endif /* MH_TYPEDEFS */
 
 #ifndef MH_HEADER
@@ -94,6 +129,9 @@ struct _mh(t) {
 #else
 	uint8_t *b;
 #endif
+	/* Bumped on every modification that may lead to resize. */
+	mh_int_t version;
+
 	mh_int_t n_buckets;
 	mh_int_t n_dirty;
 	mh_int_t size;
@@ -129,27 +167,29 @@ struct _mh(t) {
 #define mh_node(h, i)		((const mh_node_t *) &((h)->p[(i)]))
 #define mh_size(h)		({ (h)->size;		})
 #define mh_capacity(h)		({ (h)->n_buckets;	})
-#define mh_begin(h)		({ 0;			})
-#define mh_end(h)		({ (h)->n_buckets;	})
 
 #define mh_first(h) ({						\
 	mh_int_t i;						\
-	for (i = 0; i < mh_end(h); i++) {			\
+	for (i = 0; i < (h)->n_buckets; i++) {			\
 		if (mh_exist(h, i))				\
 			break;					\
 	}							\
-	i;							\
+	mh_wrappos(h, i);					\
 })
 
 #define mh_next(h, i) ({					\
-	mh_int_t n = i;						\
-	if (n < mh_end(h)) {					\
-		for (n = i + 1; n < mh_end(h); n++) {		\
+	mh_int_t n = mh_unwrappos(h, i);			\
+	if (n < (h)->n_buckets) {				\
+		for (n = n + 1; n < (h)->n_buckets; n++) {	\
 			if (mh_exist(h, n))			\
 				break;				\
 		}						\
 	}							\
-	n;							\
+	mh_wrappos(h, n);					\
+})
+
+#define mh_end(h) ({						\
+	mh_wrappos(h, (h)->n_buckets);				\
 })
 
 #define mh_foreach(h, i) \
@@ -160,12 +200,12 @@ struct _mh(t) {
 struct _mh(t) * _mh(new)();
 void _mh(clear)(struct _mh(t) *h);
 void _mh(delete)(struct _mh(t) *h);
-void _mh(resize)(struct _mh(t) *h, mh_arg_t arg);
+void _mh(resize)(struct _mh(t) *h, bool may_resize, mh_arg_t arg);
 void _mh(start_resize)(struct _mh(t) *h, mh_int_t buckets, mh_int_t batch,
 		       mh_arg_t arg);
 void _mh(reserve)(struct _mh(t) *h, mh_int_t size, mh_arg_t arg);
-void NOINLINE _mh(del_resize)(struct _mh(t) *h, mh_int_t x,
-					       mh_arg_t arg);
+void NOINLINE _mh(del_resize)(struct _mh(t) *h, mh_int_t x, bool may_resize,
+			      mh_arg_t arg);
 size_t _mh(memsize)(struct _mh(t) *h);
 void _mh(dump)(struct _mh(t) *h);
 
@@ -175,7 +215,7 @@ void _mh(dump)(struct _mh(t) *h);
 static inline const mh_node_t *
 _mh(node)(struct _mh(t) *h, mh_int_t x)
 {
-	return (const mh_node_t *)&h->p[x];
+	return (const mh_node_t *)&h->p[mh_unwrappos(h, x)];
 }
 
 
@@ -204,10 +244,10 @@ _mh(find)(struct _mh(t) *h, mh_key_t key, mh_arg_t arg)
 	for (;;) {
 		if ((mh_mayeq(h, i, hk) &&
 		    !mh_cmp_key(key, mh_node(h, i), arg)))
-			return i;
+			return mh_wrappos(h, i);
 
 		if (!mh_dirty(h, i))
-			return h->n_buckets;
+			return mh_end(h);
 
 		i = _mh(next_slot)(i, inc, h->n_buckets);
 	}
@@ -226,10 +266,10 @@ _mh(get)(struct _mh(t) *h, const mh_node_t *node,
 	mh_int_t inc = 1 + k % (h->n_buckets - 1);
 	for (;;) {
 		if ((mh_mayeq(h, i, hk) && !mh_cmp(node, mh_node(h, i), arg)))
-			return i;
+			return mh_wrappos(h, i);
 
 		if (!mh_dirty(h, i))
-			return h->n_buckets;
+			return mh_end(h);
 
 		i = _mh(next_slot)(i, inc, h->n_buckets);
 	}
@@ -238,7 +278,7 @@ _mh(get)(struct _mh(t) *h, const mh_node_t *node,
 static inline mh_int_t
 _mh(random)(struct _mh(t) *h, mh_int_t rnd)
 {
-	mh_int_t res = mh_next(h, rnd % mh_end(h));
+	mh_int_t res = mh_next(h, mh_wrappos(h, rnd % h->n_buckets));
 	if (res != mh_end(h))
 		return res;
 	return mh_first(h);
@@ -305,14 +345,14 @@ static inline mh_int_t
 _mh(put)(struct _mh(t) *h, const mh_node_t *node, mh_node_t **ret,
 	 mh_arg_t arg)
 {
-	mh_int_t x = mh_end(h);
+	mh_int_t x = h->n_buckets;
 	int exist;
 
 	assert(h->size < h->n_buckets);
 
 #if MH_INCREMENTAL_RESIZE
 	if (mh_unlikely(h->resize_position > 0))
-		_mh(resize)(h, arg);
+		_mh(resize)(h, /*may_resize=*/true, arg);
 	else if (mh_unlikely(h->n_dirty >= h->upper_bound)) {
 		_mh(start_resize)(h, h->n_buckets + 1, 0, arg);
 	}
@@ -333,13 +373,15 @@ _mh(put)(struct _mh(t) *h, const mh_node_t *node, mh_node_t **ret,
 			*ret = NULL;
 	}
 	memcpy(&(h->p[x]), node, sizeof(mh_node_t));
-	return x;
+	mh_bumpversion(h);
+	return mh_wrappos(h, x);
 }
 
 static inline void
-_mh(del)(struct _mh(t) *h, mh_int_t x,
-	 mh_arg_t arg)
+_mh(del_impl)(struct _mh(t) *h, mh_int_t x, bool may_resize,
+	      mh_arg_t arg)
 {
+	x = mh_unwrappos(h, x);
 	if (x != h->n_buckets && mh_exist(h, x)) {
 		mh_setfree(h, x);
 		h->size--;
@@ -347,11 +389,30 @@ _mh(del)(struct _mh(t) *h, mh_int_t x,
 			h->n_dirty--;
 #if MH_INCREMENTAL_RESIZE
 		if (mh_unlikely(h->resize_position))
-			_mh(del_resize)(h, x, arg);
+			_mh(del_resize)(h, x, may_resize, arg);
 #endif
 	}
 }
 #endif
+
+static inline void
+_mh(del)(struct _mh(t) *h, mh_int_t x,
+	 mh_arg_t arg)
+{
+	_mh(del_impl)(h, x, /*may_resize=*/true, arg);
+	mh_bumpversion(h);
+}
+
+/**
+ * Variant of _mh(del) that is guaranteed not to resize the hash table.
+ * Safe to use inside mh_foreach loop.
+ */
+static inline void
+_mh(del_safe)(struct _mh(t) *h, mh_int_t x,
+	      mh_arg_t arg)
+{
+	_mh(del_impl)(h, x, /*may_resize=*/false, arg);
+}
 
 static inline void
 _mh(remove)(struct _mh(t) *h, const mh_node_t *node,
@@ -379,14 +440,14 @@ static const mh_int_t __ac_prime_list[__ac_HASH_PRIME_SIZE] = {
 #endif /* __ac_HASH_PRIME_SIZE */
 
 NOINLINE void
-_mh(del_resize)(struct _mh(t) *h, mh_int_t x,
+_mh(del_resize)(struct _mh(t) *h, mh_int_t x, bool may_resize,
 		mh_arg_t arg)
 {
 	struct _mh(t) *s = h->shadow;
 	mh_int_t y = _mh(get)(s, (const mh_node_t *) &(h->p[x]),
 			      arg);
 	_mh(del)(s, y, arg);
-	_mh(resize)(h, arg);
+	_mh(resize)(h, may_resize, arg);
 }
 
 struct _mh(t) *
@@ -429,6 +490,7 @@ _mh(clear)(struct _mh(t) *h)
 	h->b = b;
 	h->size = 0;
 	h->upper_bound = h->n_buckets * MH_DENSITY;
+	mh_bumpversion(h);
 }
 
 void
@@ -470,7 +532,7 @@ _mh(memsize)(struct _mh(t) *h)
 }
 
 void
-_mh(resize)(struct _mh(t) *h, mh_arg_t arg)
+_mh(resize)(struct _mh(t) *h, bool may_resize, mh_arg_t arg)
 {
 	struct _mh(t) *s = h->shadow;
 	int exist;
@@ -489,6 +551,8 @@ _mh(resize)(struct _mh(t) *h, mh_arg_t arg)
 		mh_int_t n = put_slot(s, mh_node(h, i), &exist, arg);
 		s->p[n] = h->p[i];
 	}
+	if (!may_resize)
+		return;
 	free(h->p);
 	free(h->b);
 	if (s->size != h->size)
@@ -544,7 +608,7 @@ _mh(start_resize)(struct _mh(t) *h, mh_int_t buckets, mh_int_t batch,
 	s->size = 0;
 	s->p = p;
 	s->b = b;
-	_mh(resize)(h, arg);
+	_mh(resize)(h, /*may_resize=*/true, arg);
 }
 
 void
@@ -552,6 +616,7 @@ _mh(reserve)(struct _mh(t) *h, mh_int_t size,
 	     mh_arg_t arg)
 {
 	_mh(start_resize)(h, size/MH_DENSITY, h->size, arg);
+	mh_bumpversion(h);
 }
 
 #ifndef mh_stat

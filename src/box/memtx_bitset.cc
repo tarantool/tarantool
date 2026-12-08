@@ -64,7 +64,6 @@ struct bitset_hash_entry {
 	struct tuple *tuple;
 	uint32_t id;
 };
-#define mh_int_t uint32_t
 #define mh_arg_t int
 
 #if UINTPTR_MAX == 0xffffffff
@@ -117,7 +116,7 @@ memtx_bitset_index_unregister_tuple(struct memtx_bitset_index *index,
 				    struct tuple *tuple)
 {
 
-	uint32_t k = mh_bitset_index_find(index->tuple_to_id, tuple, 0);
+	mh_int_t k = mh_bitset_index_find(index->tuple_to_id, tuple, 0);
 	const struct bitset_hash_entry *e = mh_bitset_index_node(
 						index->tuple_to_id, k);
 	void *mem = matras_get(index->id_to_tuple, e->id);
@@ -134,7 +133,7 @@ static bool
 memtx_bitset_index_tuple_to_value(struct memtx_bitset_index *index,
 				  struct tuple *tuple, uint32_t *value)
 {
-	uint32_t k = mh_bitset_index_find(index->tuple_to_id, tuple, 0);
+	mh_int_t k = mh_bitset_index_find(index->tuple_to_id, tuple, 0);
 	if (k == mh_end(index->tuple_to_id))
 		return false;
 	*value = mh_bitset_index_node(index->tuple_to_id, k)->id;

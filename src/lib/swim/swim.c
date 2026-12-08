@@ -949,7 +949,7 @@ swim_new_member(struct swim *swim, const struct sockaddr_in *addr,
 	}
 
 	say_verbose("SWIM %d: member %s is added, total is %d", swim_fd(swim),
-		    tt_uuid_str(&member->uuid), mh_size(swim->members));
+		    tt_uuid_str(&member->uuid), (int)mh_size(swim->members));
 	return member;
 }
 
