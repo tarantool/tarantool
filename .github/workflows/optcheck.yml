@@ -52,6 +52,7 @@ jobs:
       # c-ares and nghttp2 are needed by `make optcheck` only.
       - name: Install dependencies
         run: |
+          sudo apt-get update
           sudo apt-get install -y \
             libreadline-dev       \
             libc-ares-dev         \
