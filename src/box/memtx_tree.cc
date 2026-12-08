@@ -1182,15 +1182,12 @@ memtx_tree_index_depends_on_pk(struct index *base)
 }
 
 template <bool USE_HINT>
-static ssize_t
-memtx_tree_index_size(struct index *base)
+static size_t
+memtx_tree_index_size_raw(struct index *base)
 {
 	struct memtx_tree_index<USE_HINT> *index =
 		(struct memtx_tree_index<USE_HINT> *)base;
-	struct space *space = space_by_id(base->def->space_id);
-	/* Substract invisible count. */
-	return memtx_tree_size(&index->tree) -
-	       memtx_tx_track_count(in_txn(), space, base, ITER_GE, NULL, 0);
+	return memtx_tree_size(&index->tree);
 }
 
 template <bool USE_HINT>
@@ -1276,7 +1273,7 @@ memtx_tree_index_random(struct index *base, uint32_t rnd, struct tuple **result)
 		(struct memtx_tree_index<USE_HINT> *)base;
 	struct txn *txn = in_txn();
 	struct space *space = space_by_id(base->def->space_id);
-	if (memtx_tree_index_size<USE_HINT>(base) == 0) {
+	if (memtx_index_size(base) == 0) {
 		*result = NULL;
 		memtx_tx_track_gap(txn, space, base, memtx_index_entry_null,
 				   ITER_GE, NULL, 0);
@@ -2824,6 +2821,7 @@ static const struct index_vtab memtx_tree_disabled_index_vtab_base = {
 
 static const struct memtx_index_vtab memtx_tree_disabled_index_vtab = {
 	/* .base = */ memtx_tree_disabled_index_vtab_base,
+	/* .size_raw = */ memtx_tree_index_size_raw<true>,
 	/* .get_internal = */ generic_memtx_index_get_internal,
 	/* .replace_entry = */ memtx_tree_disabled_index_replace,
 	/* .delete_entry = */ memtx_tree_disabled_index_delete,
@@ -2873,7 +2871,7 @@ get_memtx_tree_index_vtab(void)
 		/* .depends_on_pk = */ memtx_tree_index_depends_on_pk,
 		/* .def_change_requires_rebuild = */
 			memtx_index_def_change_requires_rebuild,
-		/* .size = */ memtx_tree_index_size<USE_HINT>,
+		/* .size = */ memtx_index_size,
 		/* .bsize = */ memtx_tree_index_bsize<USE_HINT>,
 		/* .quantile = */ memtx_tree_index_quantile<USE_HINT>,
 		/* .min = */ generic_index_min,
@@ -2895,6 +2893,7 @@ get_memtx_tree_index_vtab(void)
 	};
 	static const struct memtx_index_vtab vtab = {
 		/* .base = */ vtab_base,
+		/* .size_raw = */ memtx_tree_index_size_raw<USE_HINT>,
 		/* .get_internal = */ memtx_tree_index_get_internal<USE_HINT>,
 		/* .replace_entry = */ memtx_tree_index_replace<USE_HINT>,
 		/* .delete_entry = */ memtx_tree_index_delete<USE_HINT>,
