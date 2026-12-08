@@ -730,7 +730,12 @@ txn_limbo_queue_apply_rollback(struct txn_limbo_queue *queue, int64_t lsn,
 	struct txn_limbo_entry *e;
 	struct txn_limbo_entry *last_rollback = NULL;
 	rlist_foreach_entry_reverse(e, &queue->entries, in_queue) {
-		if (!txn_has_flag(e->txn, TXN_WAIT_ACK))
+		/*
+		 * A volatile entry is not in the journal yet, so it is newer
+		 * than any LSN, even when it is asynchronous.
+		 */
+		if (!txn_has_flag(e->txn, TXN_WAIT_ACK) &&
+		    e->state != TXN_LIMBO_ENTRY_VOLATILE)
 			continue;
 		/*
 		 * Entries with no LSN are newer than the ones with it, so they
