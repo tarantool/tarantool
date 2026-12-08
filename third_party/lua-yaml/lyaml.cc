@@ -517,9 +517,9 @@ static void load(struct lua_yaml_loader *loader) {
 }
 
 /**
- * Decode YAML documents onto Lua stack. First value on stack
- * is string with YAML document. Second value is options:
- * {tag_only = boolean}. Options are not required.
+ * Decode YAML documents onto Lua stack. The first value on the
+ * stack is a string with YAML document. The second value is
+ * options. Options are not required.
  * @retval N Pushed document count, if tag_only option is not
  *         specified, or equals to false.
  * @retval 2 If tag_only option is true. Tag handle and prefix
@@ -531,13 +531,17 @@ static int l_load(lua_State *L) {
    struct lua_yaml_loader loader;
    if (! lua_isstring(L, 1)) {
 usage_error:
-      return luaL_error(L, "Usage: yaml.decode(document, "\
-                        "[{tag_only = boolean}])");
+      return luaL_error(L, "Usage: yaml.decode(document, [opts])");
    }
+
+   /* Drop all args except the given value and options. */
+   lua_settop(L, 2);
+
    size_t len;
    const char *document = lua_tolstring(L, 1, &len);
+   struct luaL_serializer *cfg = luaL_checkserializer(L);
    loader.L = L;
-   loader.cfg = luaL_checkserializer(L);
+   loader.cfg = cfg;
    loader.validevent = 0;
    loader.error = 0;
    loader.document_count = 0;
@@ -548,7 +552,22 @@ usage_error:
    if (! lua_isnoneornil(L, 2)) {
       if (! lua_istable(L, 2))
          goto usage_error;
-      lua_getfield(L, 2, "tag_only");
+
+      /*
+       * This is per-call local version of serializer instance
+       * options: it is used if a user passes custom options to
+       * :decode() method within a separate argument. In this
+       * case, it is required to avoid modifying options of the
+       * instance. Life span of this config is restricted by the
+       * scope of :decode() so it is ok to push it onto the Lua
+       * stack to be collected by the garbage collector later.
+       */
+      loader.cfg = luaL_newserializer_config(L);
+      lua_insert(L, 1);
+      luaL_serializer_copy_options(loader.cfg, cfg);
+      luaL_serializer_parse_options(L, loader.cfg);
+
+      lua_getfield(L, 3, "tag_only");
       tag_only = lua_isboolean(L, -1) && lua_toboolean(L, -1);
    } else {
       tag_only = false;
@@ -903,6 +922,7 @@ lua_yaml_encode(lua_State *L, struct luaL_serializer *serializer,
    dumper.error = 0;
    /* create thread to use for YAML buffer */
    dumper.outputL = luaT_newthread(L);
+   /* arg, thread. */
    if (dumper.outputL == NULL) {
       return luaL_error(L, OOM_ERRMSG);
    }
@@ -924,11 +944,13 @@ lua_yaml_encode(lua_State *L, struct luaL_serializer *serializer,
    lua_newtable(L);
    dumper.anchortable_index = lua_gettop(L);
    dumper.anchor_number = 0;
+   /* arg, thread, anchor tab */
 
-   luaT_reftable_new(L, dumper.cfg, 1);
+   luaT_reftable_new(L, dumper.cfg, -3);
    dumper.reftable_index = lua_gettop(L);
+   /* arg, thread, anchor tab, ref tab */
 
-   lua_pushvalue(L, 1); /* push copy of arg we're processing */
+   lua_pushvalue(L, -4); /* push copy of arg we're processing */
    find_references(&dumper);
    dump_document(&dumper);
    if (dumper.error)
@@ -968,8 +990,7 @@ error:
  * Serialize a Lua object as YAML string, taking into account a
  * global tag if specified.
  * @param object Lua object to dump under the global tag.
- * @param options Table with two options: tag prefix and tag
- *        handle.
+ * @param options Table with options.
  * @retval 1 Pushes Lua string with dumped object.
  * @retval 2 Pushes nil and error message.
  */
@@ -977,29 +998,55 @@ static int l_dump(lua_State *L) {
    struct luaL_serializer *serializer = luaL_checkserializer(L);
    if (lua_isnone(L, 1)) {
 usage_error:
-      return luaL_error(L, "Usage: encode(object, {tag_prefix = <string>, "\
-                        "tag_handle = <string>})");
+      return luaL_error(L, "Usage: encode(object, [opts])");
    }
+   /* Drop all args except the given value and options. */
+   lua_settop(L, 2);
+   struct luaL_serializer *user_cfg = serializer;
    const char *prefix = NULL, *handle = NULL;
    if (! lua_isnoneornil(L, 2)) {
       if (! lua_istable(L, 2))
          goto usage_error;
-      lua_getfield(L, 2, "tag_prefix");
+      /*
+       * user_cfg is per-call local version of serializer instance
+       * options: it is used if a user passes custom options to
+       * :encode() method within a separate argument. In this
+       * case, it is required to avoid modifying options of the
+       * instance. Life span of user_cfg is restricted by the
+       * scope of :encode() so it is ok to push it onto the Lua
+       * stack to be collected by the garbage collector later.
+       */
+      struct luaL_serializer *copied_cfg = luaL_newserializer_config(L);
+      user_cfg = copied_cfg;
+      lua_insert(L, 1);
+      luaL_serializer_copy_options(user_cfg, serializer);
+      luaL_serializer_parse_options(L, user_cfg);
+      lua_getfield(L, 3, "tag_prefix");
       if (lua_isstring(L, -1))
          prefix = lua_tostring(L, -1);
       else if (! lua_isnil(L, -1))
          goto usage_error;
+      /* Save prefix value on the stack to avoid dangling ptr. */
+      lua_insert(L, 2);
 
-      lua_getfield(L, 2, "tag_handle");
+      lua_getfield(L, 4, "tag_handle");
       if (lua_isstring(L, -1))
          handle = lua_tostring(L, -1);
       else if (! lua_isnil(L, -1))
          goto usage_error;
+      /* Save handle value on the stack to avoid dangling ptr. */
+      lua_insert(L, 3);
+      /* Pop options table. */
+      lua_pop(L, 1);
 
       if ((prefix == NULL) != (handle == NULL))
          goto usage_error;
+   } else {
+      /* Drop values above first stack slot. */
+      lua_settop(L, 1);
    }
-   return lua_yaml_encode(L, serializer, handle, prefix);
+   /* Value to be encoded on top. */
+   return lua_yaml_encode(L, user_cfg, handle, prefix);
 }
 
 static int
