@@ -428,7 +428,8 @@ txn_limbo_queue_flush(struct txn_limbo_queue *queue)
 		 *
 		 * Including the mentioned waiting async txn and this flush-txn.
 		 */
-		if (txn->limbo_entry != NULL) {
+		struct txn_limbo_entry *entry = txn->limbo_entry;
+		if (entry != NULL) {
 			/*
 			 * The worst part of this code is that the "fake" nop
 			 * txn must be removed from the middle of the limbo. It
@@ -436,8 +437,10 @@ txn_limbo_queue_flush(struct txn_limbo_queue *queue)
 			 * commit nor rollback, but the ability to reuse
 			 * submission for flushing the limbo justifies this.
 			 */
-			assert(txn->limbo_entry != queue->entry_to_confirm);
-			rlist_del_entry(txn->limbo_entry, in_queue);
+			assert(entry != queue->entry_to_confirm);
+			rlist_del_entry(entry, in_queue);
+			assert(entry->state == TXN_LIMBO_ENTRY_SUBMITTED);
+			txn_limbo_queue_on_remove(queue, entry);
 			txn->limbo_entry = NULL;
 		}
 	} else {
