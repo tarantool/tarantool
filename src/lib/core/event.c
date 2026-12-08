@@ -423,7 +423,8 @@ event_free(void)
 		struct event_trigger *trigger, *tmp;
 		rlist_foreach_entry_safe(trigger, &event->triggers, link, tmp)
 			event_trigger_delete(trigger);
-		event_delete(event);
+		TRASH(event);
+		free(event);
 	}
 	mh_strnptr_delete(h);
 	event_registry = NULL;

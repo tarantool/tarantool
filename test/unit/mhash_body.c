@@ -39,7 +39,7 @@ tst(3);
 /* delete non existing entry; note: index must come from get */
 set(4);
 k = get(4);
-del(k);
+del_safe(k);
 del(k);
 del(get(4));
 
@@ -179,5 +179,6 @@ destroy(h);
 #undef get
 #undef put
 #undef del
+#undef del_safe
 #undef key
 #undef val

@@ -362,7 +362,7 @@ box_lua_call_runtime_priv_reset(enum lua_call_runtime_priv_source source)
 			mh_strnstrnptr_node(user_rt_access, i)->val;
 		priv->source_mask &= ~(1U << source);
 		if (priv->source_mask == 0) {
-			mh_strnstrnptr_del(user_rt_access, i, NULL);
+			mh_strnstrnptr_del_safe(user_rt_access, i, NULL);
 			free(priv);
 		}
 	}
