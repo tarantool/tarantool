@@ -377,7 +377,8 @@ g.test_limbo_checkpoint_batch_confirm = function(cg)
         -- The relay must have started the read-view creation. Make a newer txn
         -- which must not end up in the limbo's checkpoint.
         --
-        local old_synchro_queue_max_size = 1000000
+        local old_synchro_queue_max_size =
+            box.cfg.replication_synchro_queue_max_size
         box.cfg{replication_synchro_queue_max_size = 1000000}
         _G.test_f2:wakeup()
         local f3 = _G.make_txn_fiber(3)
@@ -465,5 +466,48 @@ g.test_limbo_checkpoint_confirm_after_wal_sync = function(cg)
     cg.replica:wait_for_vclock_of(cg.server)
     cg.replica:exec(function()
         t.assert(box.space.test:get{2})
+    end)
+end
+
+--
+-- A checkpoint needs the transactions waiting for a free space in the limbo to
+-- reach the journal first. It waits for that in the limbo queue behind them,
+-- and then leaves the queue. It must not stay counted in the queue length
+-- after that.
+--
+g.test_limbo_queue_len_after_checkpoint_flush = function(cg)
+    cg.server:exec(function()
+        local s = box.space.test
+        -- No CONFIRMs are written. The first transaction stays in the queue
+        -- and fills it up to the max size.
+        box.error.injection.set('ERRINJ_TXN_LIMBO_WORKER_DELAY', true)
+        local f1 = _G.fiber.create(function()
+            _G.fiber.self():set_joinable(true)
+            s:insert{1, _G.test_data}
+        end)
+        box.ctl.wal_sync()
+        local lsn = box.info.lsn
+        -- The second transaction is small. It waits for the space and is not
+        -- sent to the journal.
+        local f2 = _G.fiber.create(function()
+            _G.fiber.self():set_joinable(true)
+            s:insert{2}
+        end)
+        box.ctl.wal_sync()
+        t.assert_equals(box.info.lsn, lsn)
+        -- The checkpoint waits in the queue behind the second transaction.
+        local f3 = _G.fiber.create(function()
+            _G.fiber.self():set_joinable(true)
+            box.snapshot()
+        end)
+        t.assert(box.info.gc().checkpoint_is_in_progress)
+        -- The first transaction gets confirmed. The second one takes its place
+        -- and doesn't fill the queue up. So the checkpoint follows it right
+        -- away, while the transaction is still in the queue.
+        box.error.injection.set('ERRINJ_TXN_LIMBO_WORKER_DELAY', false)
+        t.assert((f1:join(_G.test_timeout)))
+        t.assert((f2:join(_G.test_timeout)))
+        t.assert((f3:join(_G.test_timeout)))
+        t.assert_equals(box.info.synchro.queue.len, 0)
     end)
 end
