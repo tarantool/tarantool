@@ -20,6 +20,9 @@
 ---    encoding of NaN and Inf numbers. Default: true.
 ---@field encode_number_precision? integer the precision of floating point
 ---    numbers. Default: 14.
+---@field encode_key_order? any[] Order in which to encode given keys.
+---    The listed keys are encoded first, the rest follow in an
+---    unspecified order.
 ---@field encode_load_metatables? boolean a flag saying whether the
 ---    serializer will follow the `__serialize` metatable field. Default: true.
 ---@field encode_use_tostring? boolean a flag saying whether to use

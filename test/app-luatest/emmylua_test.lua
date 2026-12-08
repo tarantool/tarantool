@@ -457,6 +457,7 @@ local modules = {
                 fields = {
                     encode_invalid_numbers = 'a flag saying whether to enable',
                     encode_number_precision = 'the precision of floating',
+                    encode_key_order = 'Order in which to encode given keys',
                     encode_load_metatables = 'a flag saying whether the',
                     encode_use_tostring = 'a flag saying whether to use',
                     encode_invalid_as_nil = 'a flag saying whether to use NULL',

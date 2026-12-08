@@ -634,8 +634,12 @@ static int dump_table(struct lua_yaml_dumper *dumper, struct luaL_field *field,
        !yaml_emitter_emit(&dumper->emitter, &ev))
          return 0;
 
+   struct luaL_serializer *cfg = dumper->cfg;
+   /* const table */
    lua_pushnil(dumper->L);
-   while (lua_next(dumper->L, -2)) {
+   lua_pushnil(dumper->L);
+   /* const table, key_idx(nil), key(nil) */
+   while (luaL_next_field(dumper->L, cfg) != 0) {
       lua_pushvalue(dumper->L, -2); /* push copy of key on top of stack */
       if (!dump_node(dumper) || dumper->error)
          return 0;
