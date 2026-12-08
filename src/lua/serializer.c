@@ -1114,7 +1114,13 @@ luaT_reftable_new(struct lua_State *L, struct luaL_serializer *cfg, int idx)
 {
 	/*
 	 * Fill the traversal context.
-	 *
+	 */
+
+	if (idx < 0) {
+		idx = lua_gettop(L) + idx + 1;
+	}
+
+	/*
 	 * Create a reference table and a visited objects table.
 	 */
 	struct reftable_new_ctx ctx;

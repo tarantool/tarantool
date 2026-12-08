@@ -452,8 +452,8 @@ local modules = {
         },
         objects = {
             {
-                fixture = 'cfg.lua',
-                type_name = 'yaml.cfg',
+                fixture = 'cfg_options.lua',
+                type_name = 'yaml.cfg_options',
                 fields = {
                     encode_invalid_numbers = 'a flag saying whether to enable',
                     encode_number_precision = 'the precision of floating',
@@ -467,11 +467,13 @@ local modules = {
                     decode_save_metatables = 'a flag saying whether to set',
                 },
             },
-        },
-        signatures = {
-            {fixture = 'cfg.lua', expect = 'yaml.cfg_options'},
-            {fixture = 'encode_options.lua',
-             expect = '(yaml.tag_pair|yaml.no_tags)'},
+            {
+                fixture = 'cfg_object.lua',
+                type_name = 'yaml.cfg_object',
+                fields = {
+                    encode_invalid_numbers = 'a flag saying whether to enable',
+                },
+            },
         },
     },
     {
