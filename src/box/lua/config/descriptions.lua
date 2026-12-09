@@ -675,8 +675,8 @@ I['config.etcd.ssl.ssl_cert'] = 'A path to an SSL certificate file.'
 I['config.etcd.ssl.ssl_key'] = 'A path to a private SSL key file.'
 
 I['config.etcd.ssl.verify_host'] = format_text([[
-    Enable verification of the certificate's name (CN) against
-    the specified host.
+    Enable verification of the host from the URI against the certificate
+    presented by the server.
 ]])
 
 I['config.etcd.ssl.verify_peer'] = format_text([[
