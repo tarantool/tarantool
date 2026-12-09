@@ -36,6 +36,7 @@
 #include "space.h"
 #include "txn.h"
 #include "memtx_index.h"
+#include "memtx_space.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -80,6 +81,8 @@ enum memtx_tx_alloc_object {
 	 * Object of type struct memtx_del_story_link.
 	 */
 	MEMTX_TX_OBJECT_STMT_DEL_STORY_LINK = 3,
+	/** Uncommitted write whose history was discarded by invalidation. */
+	MEMTX_TX_OBJECT_DISCARDED_HISTORY_TRACKER,
 	MEMTX_TX_OBJECT_MAX,
 };
 
@@ -276,12 +279,36 @@ memtx_tx_prepare_finalize(struct txn *txn)
 void
 memtx_tx_history_commit_stmt(struct txn_stmt *stmt);
 
+/** Helper of memtx_tx_check_invalidation_conflict. */
+int
+memtx_tx_check_invalidation_conflict_slow(struct txn *txn, struct space *space);
+
+/**
+ * A read view at P sees only changes with PSN < P. Reading this space
+ * requires that the view include the writes whose history was discarded
+ * by space invalidation.
+ */
+static inline int
+memtx_tx_check_invalidation_conflict(struct txn *txn, struct space *space)
+{
+	if (space == NULL)
+		return 0;
+	assert(space_is_memtx(space));
+	struct memtx_space *memtx_space = (struct memtx_space *)space;
+	if (unlikely(!rlist_empty(&memtx_space->discarded_history_trackers)) ||
+	    (txn != NULL && txn->rv_psn != 0 &&
+	     txn->rv_psn <= memtx_space->discarded_committed_psn))
+		return memtx_tx_check_invalidation_conflict_slow(txn, space);
+	return 0;
+}
+
 /** Helper of memtx_tx_index_entry_clarify. */
-struct tuple *
+int
 memtx_tx_index_entry_clarify_slow(struct txn *txn, struct space *space,
 				  struct index *index,
 				  struct memtx_index_entry entry,
-				  bool force_read_prepared);
+				  bool force_read_prepared,
+				  struct tuple **result);
 
 /** Helper of memtx_tx_track_point */
 void
@@ -296,17 +323,20 @@ memtx_tx_track_point_slow(struct txn *txn, struct index *index,
  *
  * NB: can trigger story garbage collection.
  *
- * @return 0 on success, -1 on memory error.
+ * @return 0 on success, -1 on error.
  */
-static inline void
+static inline int
 memtx_tx_track_point(struct txn *txn, struct space *space,
 		     struct index *index, const char *key)
 {
 	if (!memtx_tx_manager_use_mvcc_engine)
-		return;
+		return 0;
+	if (memtx_tx_check_invalidation_conflict(txn, space) != 0)
+		return -1;
 	if (txn == NULL || space == NULL || space->def->opts.is_ephemeral)
-		return;
+		return 0;
 	memtx_tx_track_point_slow(txn, index, key);
+	return 0;
 }
 
 /**
@@ -327,28 +357,34 @@ memtx_tx_track_gap_slow(struct txn *txn, struct space *space, struct index *inde
  * it's faster to use memtx_tx_track_point).
  *
  * NB: can trigger story garbage collection.
+ *
+ * @return 0 on success, -1 on error.
  */
-static inline void
+static inline int
 memtx_tx_track_gap(struct txn *txn, struct space *space, struct index *index,
 		   struct memtx_index_entry successor, enum iterator_type type,
 		   const char *key, uint32_t part_count)
 {
 	if (!memtx_tx_manager_use_mvcc_engine)
-		return;
+		return 0;
+	if (memtx_tx_check_invalidation_conflict(txn, space) != 0)
+		return -1;
 	if (txn == NULL || space == NULL || space->def->opts.is_ephemeral)
-		return;
+		return 0;
 	memtx_tx_track_gap_slow(txn, space, index, successor,
 				type, key, part_count);
+	return 0;
 }
 
 /**
  * Helper of memtx_tx_track_count.
  */
-uint32_t
+int
 memtx_tx_track_count_until_slow(struct txn *txn, struct space *space,
 				struct index *index, enum iterator_type type,
 				const char *key, uint32_t part_count,
-				struct tuple *until, hint_t until_hint);
+				struct tuple *until, hint_t until_hint,
+				uint32_t *result);
 
 /**
  * Record in TX manager that a transaction @a txn have counted @a index from @a
@@ -357,17 +393,21 @@ memtx_tx_track_count_until_slow(struct txn *txn, struct space *space,
  *
  * NB: can trigger story garbage collection.
  *
- * @return the amount of invisible tuples counted.
+ * @param[out] result The amount of invisible tuples counted.
+ * @return 0 on success, -1 on error.
  */
-static inline uint32_t
+static inline int
 memtx_tx_track_count(struct txn *txn, struct space *space,
 		     struct index *index, enum iterator_type type,
-		     const char *key, uint32_t part_count)
+		     const char *key, uint32_t part_count, uint32_t *result)
 {
-	if (!memtx_tx_manager_use_mvcc_engine)
+	if (!memtx_tx_manager_use_mvcc_engine) {
+		*result = 0;
 		return 0;
+	}
 	return memtx_tx_track_count_until_slow(txn, space, index, type, key,
-					       part_count, NULL, HINT_NONE);
+					       part_count, NULL, HINT_NONE,
+					       result);
 }
 
 /**
@@ -378,20 +418,25 @@ memtx_tx_track_count(struct txn *txn, struct space *space,
  *
  * NB: can trigger story garbage collection.
  *
- * @return the amount of invisible tuples counted.
+ * @param[out] result The amount of invisible tuples counted.
+ * @return 0 on success, -1 on error.
  *
  * @pre The @a until tuple (if not NULL) must be clarified by @a txn.
  */
-static inline uint32_t
+static inline int
 memtx_tx_track_count_until(struct txn *txn, struct space *space,
 			   struct index *index, enum iterator_type type,
 			   const char *key, uint32_t part_count,
-			   struct tuple *until, hint_t until_hint)
+			   struct tuple *until, hint_t until_hint,
+			   uint32_t *result)
 {
-	if (!memtx_tx_manager_use_mvcc_engine)
+	if (!memtx_tx_manager_use_mvcc_engine) {
+		*result = 0;
 		return 0;
+	}
 	return memtx_tx_track_count_until_slow(txn, space, index, type, key,
-					       part_count, until, until_hint);
+					       part_count, until, until_hint,
+					       result);
 }
 
 /**
@@ -408,34 +453,42 @@ memtx_tx_track_full_scan_slow(struct txn *txn, struct index *index);
  *
  * NB: can trigger story garbage collection.
  *
- * @return 0 on success, -1 on memory error.
+ * @return 0 on success, -1 on error.
  */
-static inline void
+static inline int
 memtx_tx_track_full_scan(struct txn *txn, struct space *space,
 			 struct index *index)
 {
 	if (!memtx_tx_manager_use_mvcc_engine)
-		return;
+		return 0;
+	if (memtx_tx_check_invalidation_conflict(txn, space) != 0)
+		return -1;
 	if (txn == NULL || space == NULL || space->def->opts.is_ephemeral)
-		return;
+		return 0;
 	memtx_tx_track_full_scan_slow(txn, index);
+	return 0;
 }
 
 /**
  * Return the visible version of a logical index entry.
  *
  * The complete entry identity is required for multikey and functional indexes.
- * The returned tuple may be NULL if the entry is not visible.
+ * Set result to NULL if the entry is absent or not visible.
+ * Return 0 on success, -1 on error.
  */
-static inline struct tuple *
+static inline int
 memtx_tx_index_entry_clarify(struct txn *txn, struct space *space,
 			     struct index *index,
-			     struct memtx_index_entry entry)
+			     struct memtx_index_entry entry,
+			     struct tuple **result)
 {
-	if (!memtx_tx_manager_use_mvcc_engine)
-		return entry.tuple;
+	if (!memtx_tx_manager_use_mvcc_engine) {
+		*result = entry.tuple;
+		return 0;
+	}
 	return memtx_tx_index_entry_clarify_slow(txn, space, index, entry,
-						 /*force_read_prepared=*/false);
+						 /*force_read_prepared=*/false,
+						 result);
 }
 
 /**
@@ -443,17 +496,22 @@ memtx_tx_index_entry_clarify(struct txn *txn, struct space *space,
  * regardless of the isolation level, it always sees prepared statements.
  *
  * The complete entry identity is required for multikey and functional indexes.
- * The returned tuple may be NULL if the entry is not visible.
+ * Set result to NULL if the entry is absent or not visible.
+ * Return 0 on success, -1 on error.
  */
-static inline struct tuple *
+static inline int
 memtx_tx_index_entry_clarify_rw(struct txn *txn, struct space *space,
 				struct index *index,
-				struct memtx_index_entry entry)
+				struct memtx_index_entry entry,
+				struct tuple **result)
 {
-	if (!memtx_tx_manager_use_mvcc_engine)
-		return entry.tuple;
+	if (!memtx_tx_manager_use_mvcc_engine) {
+		*result = entry.tuple;
+		return 0;
+	}
 	return memtx_tx_index_entry_clarify_slow(txn, space, index, entry,
-						 /*force_read_prepared=*/true);
+						 /*force_read_prepared=*/true,
+						 result);
 }
 
 /**
@@ -463,21 +521,23 @@ memtx_tx_index_entry_clarify_rw(struct txn *txn, struct space *space,
  * indexes, where a tuple uniquely identifies an index entry. Indexes that need
  * key data to preserve entry identity must call
  * memtx_tx_index_entry_clarify().
+ * Return 0 on success, -1 on error. The tuple may become NULL.
  */
-static inline struct tuple *
+static inline int
 memtx_tx_tuple_clarify(struct txn *txn, struct space *space,
-		       struct index *index, struct tuple *tuple)
+		       struct index *index, struct tuple **tuple)
 {
 	assert(!index->def->key_def->is_multikey);
 	assert(!index->def->key_def->for_func_index);
 	if (!memtx_tx_manager_use_mvcc_engine)
-		return tuple;
+		return 0;
 	struct memtx_index_entry entry = {
-		.tuple = tuple,
+		.tuple = *tuple,
 		.key_data = HINT_NONE,
 	};
 	return memtx_tx_index_entry_clarify_slow(txn, space, index, entry,
-						 /*force_read_prepared=*/false);
+						 /*force_read_prepared=*/false,
+						 tuple);
 }
 
 /**
@@ -488,32 +548,33 @@ memtx_tx_tuple_clarify(struct txn *txn, struct space *space,
  * @param space - space in which the tuple was found.
  * @param index - index in which the tuple was found.
  * @param tuple - tuple to clean.
- * @return clean tuple (can be NULL).
+ * @return 0 on success, -1 on error. The tuple may become NULL.
  */
-static inline struct tuple *
+static inline int
 memtx_tx_tuple_clarify_rw(struct txn *txn, struct space *space,
-			  struct index *index, struct tuple *tuple)
+			  struct index *index, struct tuple **tuple)
 {
 	assert(!index->def->key_def->is_multikey);
 	assert(!index->def->key_def->for_func_index);
 	if (!memtx_tx_manager_use_mvcc_engine)
-		return tuple;
+		return 0;
 	struct memtx_index_entry entry = {
-		.tuple = tuple,
+		.tuple = *tuple,
 		.key_data = HINT_NONE,
 	};
 	return memtx_tx_index_entry_clarify_slow(txn, space, index, entry,
-						 /*force_read_prepared=*/true);
+						 /*force_read_prepared=*/true,
+						 tuple);
 }
 
 /**
  * Helper of memtx_tx_index_invisible_count_matching_until.
  */
-uint32_t
+int
 memtx_tx_index_invisible_count_matching_until_slow(
 	struct txn *txn, struct space *space, struct index *index,
 	enum iterator_type type, const char *key, uint32_t part_count,
-	struct tuple *until, hint_t until_hint);
+	struct tuple *until, hint_t until_hint, uint32_t *result);
 
 /**
  * When MVCC engine is enabled, an index can contain temporary non-committed
@@ -528,17 +589,23 @@ memtx_tx_index_invisible_count_matching_until_slow(
  * E. g. for index: [1, 2, 3, 4, 5], given all items in the index are invisible
  * to the transaction, counting matching LE 3 until 1 will give 2 (3 and 2 will
  * be counted, 1 will not since we count everything strictly before 1).
+ *
+ * @param[out] result The amount of invisible tuples counted.
+ * @return 0 on success, -1 on error.
  */
-static inline uint32_t
+static inline int
 memtx_tx_index_invisible_count_matching_until(
 	struct txn *txn, struct space *space, struct index *index,
 	enum iterator_type type, const char *key, uint32_t part_count,
-	struct tuple *until, hint_t until_hint)
+	struct tuple *until, hint_t until_hint, uint32_t *result)
 {
-	if (!memtx_tx_manager_use_mvcc_engine)
+	if (!memtx_tx_manager_use_mvcc_engine) {
+		*result = 0;
 		return 0;
+	}
 	return memtx_tx_index_invisible_count_matching_until_slow(
-		txn, space, index, type, key, part_count, until, until_hint);
+		txn, space, index, type, key, part_count, until, until_hint,
+		result);
 }
 
 /** Helper of memtx_tx_index_entry_is_visible. */
@@ -578,6 +645,18 @@ memtx_tx_clean_txn(struct txn *txn);
  */
 void
 memtx_tx_invalidate_space(struct space *space, struct txn *ddl_owner);
+
+/** Track an uncommitted write whose history was discarded by invalidation. */
+void
+memtx_tx_track_discarded_history(struct space *space, struct txn_stmt *stmt);
+
+/** Detach a deleted space from writers with discarded history. */
+void
+memtx_tx_unlink_discarded_history(struct space *space);
+
+/** Update space history bounds and unlink trackers on commit or rollback. */
+void
+memtx_tx_complete_discarded_history(struct txn *txn);
 
 /**
  * Create a snapshot cleaner.

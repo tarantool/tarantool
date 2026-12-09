@@ -173,7 +173,8 @@ index_rtree_iterator_next(struct iterator *i, struct tuple **ret)
 		if (*ret == NULL)
 			break;
 		struct txn *txn = in_txn();
-		*ret = memtx_tx_tuple_clarify(txn, space, index, *ret);
+		if (memtx_tx_tuple_clarify(txn, space, index, ret) != 0)
+			return -1;
 	} while (*ret == NULL);
 	return 0;
 }
@@ -208,9 +209,11 @@ memtx_rtree_index_size(struct index *base)
 {
 	struct memtx_rtree_index *index = (struct memtx_rtree_index *)base;
 	struct space *space = space_by_id(base->def->space_id);
-	/* Substract invisible count. */
-	return rtree_number_of_records(&index->tree) -
-	       memtx_tx_track_count(in_txn(), space, base, ITER_GE, NULL, 0);
+	uint32_t invisible_count;
+	if (memtx_tx_track_count(in_txn(), space, base, ITER_GE, NULL, 0,
+				 &invisible_count) != 0)
+		return -1;
+	return rtree_number_of_records(&index->tree) - invisible_count;
 }
 
 static ssize_t
@@ -243,24 +246,21 @@ memtx_rtree_index_get_internal(struct index *base, const char *key,
 	if (mp_decode_rect_from_key(&rect, index->dimension, key, part_count))
 		unreachable();
 
-	*result = NULL;
-	if (!rtree_search(&index->tree, &rect, SOP_OVERLAPS, &iterator)) {
-		rtree_iterator_destroy(&iterator);
-		return 0;
-	}
+	rtree_search(&index->tree, &rect, SOP_OVERLAPS, &iterator);
+	struct txn *txn = in_txn();
+	struct space *space = space_by_id(base->def->space_id);
+	int rc;
 	do {
-		struct tuple *tuple = (struct tuple *)
-			rtree_iterator_next(&iterator);
-		if (tuple == NULL)
+		*result = (struct tuple *)rtree_iterator_next(&iterator);
+		bool is_end = *result == NULL;
+		rc = is_rw ?
+			memtx_tx_tuple_clarify_rw(txn, space, base, result) :
+			memtx_tx_tuple_clarify(txn, space, base, result);
+		if (rc != 0 || is_end)
 			break;
-		struct txn *txn = in_txn();
-		struct space *space = space_by_id(base->def->space_id);
-		*result = is_rw ?
-			memtx_tx_tuple_clarify_rw(txn, space, base, tuple) :
-			memtx_tx_tuple_clarify(txn, space, base, tuple);
 	} while (*result == NULL);
 	rtree_iterator_destroy(&iterator);
-	return 0;
+	return rc;
 }
 
 /** Insert a new tuple into the index. */

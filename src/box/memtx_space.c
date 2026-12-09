@@ -69,6 +69,7 @@ enum { MEMTX_DDL_YIELD_LOOPS = 10 };
 static void
 memtx_space_destroy(struct space *space)
 {
+	memtx_tx_unlink_discarded_history(space);
 	TRASH(space);
 	free(space);
 }
@@ -1171,8 +1172,9 @@ memtx_space_check_format(struct space *space, struct tuple_format *format)
 	if (space->index_count == 0)
 		return 0;
 	struct index *pk = space->index[0];
-	if (index_size(pk) == 0)
-		return 0;
+	ssize_t size = index_size(pk);
+	if (size <= 0)
+		return size;
 
 	if (txn_check_singlestatement(txn, "space format check") != 0)
 		return -1;
@@ -1451,8 +1453,9 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 	struct index *pk = index_find(src_space, 0);
 	if (pk == NULL)
 		return -1;
-	if (index_size(pk) == 0)
-		return 0;
+	ssize_t size = index_size(pk);
+	if (size <= 0)
+		return size;
 
 	struct errinj *inj = errinj(ERRINJ_BUILD_INDEX, ERRINJ_INT);
 	if (inj != NULL && inj->iparam == (int)new_index->def->iid) {
@@ -1630,6 +1633,16 @@ memtx_space_finish_alter(struct space *old_space, struct space *new_space)
 	struct memtx_space *old_memtx_space = (struct memtx_space *)old_space;
 	struct memtx_space *new_memtx_space = (struct memtx_space *)new_space;
 
+	if (memtx_tx_manager_use_mvcc_engine) {
+		/*
+		 * TRUNCATE and dropping the primary key discard the data
+		 * itself, even when all its tuple stories were already GC'd.
+		 */
+		struct txn_stmt *stmt = txn_current_stmt(in_txn());
+		if (stmt->space->def->id == BOX_TRUNCATE_ID ||
+		    (old_space->index_count > 0 && new_space->index_count == 0))
+			memtx_tx_track_discarded_history(new_space, stmt);
+	}
 	bool is_empty = new_space->index_count == 0 ||
 			index_size(new_space->index[0]) == 0;
 	if (!is_empty) {
@@ -1694,6 +1707,10 @@ memtx_space_new(struct memtx_engine *memtx,
 			 "malloc", "struct memtx_space");
 		return NULL;
 	}
+
+	memtx_space->last_committed_psn = 0;
+	memtx_space->discarded_committed_psn = 0;
+	rlist_create(&memtx_space->discarded_history_trackers);
 
 	/* Create a format from key and field definitions. */
 	int key_count = 0;

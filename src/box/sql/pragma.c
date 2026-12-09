@@ -137,8 +137,12 @@ sql_pragma_table_stats(struct space *space, void *data)
 	if (pk == NULL)
 		return 0;
 	struct Vdbe *v = sqlGetVdbe(parse);
-	LogEst tuple_count_est = sqlLogEst(index_size(pk));
-	size_t avg_tuple_size_pk = sql_index_tuple_size(space, pk);
+	LogEst tuple_count_est;
+	if (sql_space_tuple_log_count(space, &tuple_count_est) != 0)
+		return -1;
+	size_t avg_tuple_size_pk;
+	if (sql_index_tuple_size(space, pk, &avg_tuple_size_pk) != 0)
+		return -1;
 	parse->nMem = 4;
 	sqlVdbeMultiLoad(v, 1, "ssii", space->def->name, 0,
 			     avg_tuple_size_pk, tuple_count_est);
@@ -146,7 +150,9 @@ sql_pragma_table_stats(struct space *space, void *data)
 	for (uint32_t i = 0; i < space->index_count; ++i) {
 		struct index *idx = space->index[i];
 		assert(idx != NULL);
-		size_t avg_tuple_size_idx = sql_index_tuple_size(space, idx);
+		size_t avg_tuple_size_idx;
+		if (sql_index_tuple_size(space, idx, &avg_tuple_size_idx) != 0)
+			return -1;
 		sqlVdbeMultiLoad(v, 2, "sii", idx->def->name,
 				     avg_tuple_size_idx,
 				     index_field_tuple_est(idx->def, 0));
@@ -298,7 +304,8 @@ sqlPragma(struct Parse *pParse, struct Token *pragma, struct Token *table_name,
 		sql_pragma_table_info(pParse, space);
 		break;
 	case PRAGMA_STATS:
-		space_foreach(sql_pragma_table_stats, (void *) pParse);
+		if (space_foreach(sql_pragma_table_stats, (void *)pParse) != 0)
+			pParse->is_aborted = true;
 		break;
 	case PRAGMA_INDEX_INFO:
 		sql_pragma_index_info(pParse, space, index);

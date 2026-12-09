@@ -222,7 +222,9 @@ bitset_index_iterator_next(struct iterator *iterator, struct tuple **ret)
 		struct tuple *tuple = value_to_tuple(value);
 #endif /* #ifndef OLD_GOOD_BITSET */
 		struct txn *txn = in_txn();
-		*ret = memtx_tx_tuple_clarify(txn, space, index_base, tuple);
+		*ret = tuple;
+		if (memtx_tx_tuple_clarify(txn, space, index_base, ret) != 0)
+			return -1;
 	} while (*ret == NULL);
 
 	return 0;
@@ -246,9 +248,11 @@ memtx_bitset_index_size(struct index *base)
 {
 	struct memtx_bitset_index *index = (struct memtx_bitset_index *)base;
 	struct space *space = space_by_id(base->def->space_id);
-	/* Substract invisible count. */
-	return tt_bitset_index_size(&index->index) -
-	       memtx_tx_track_count(in_txn(), space, base, ITER_GE, NULL, 0);
+	uint32_t invisible_count;
+	if (memtx_tx_track_count(in_txn(), space, base, ITER_GE, NULL, 0,
+				 &invisible_count) != 0)
+		return -1;
+	return tt_bitset_index_size(&index->index) - invisible_count;
 }
 
 static ssize_t

@@ -155,7 +155,8 @@ name(struct iterator *iterator, struct tuple **ret)				\
 		if (rc != 0 || *ret == NULL)					\
 			return rc;						\
 		is_first = false;						\
-		*ret = memtx_tx_tuple_clarify(txn, space, index, *ret);		\
+		if (memtx_tx_tuple_clarify(txn, space, index, ret) != 0) \
+			return -1;					\
 	} while (*ret == NULL);							\
 	return 0;								\
 }										\
@@ -178,8 +179,7 @@ hash_iterator_eq(struct iterator *it, struct tuple **ret)
 	struct space *space;
 	struct index *index;
 	index_weak_ref_get_checked(&it->index_ref, &space, &index);
-	*ret = memtx_tx_tuple_clarify(txn, space, index, *ret);
-	return 0;
+	return memtx_tx_tuple_clarify(txn, space, index, ret);
 }
 
 /* }}} */
@@ -272,9 +272,11 @@ memtx_hash_index_size(struct index *base)
 {
 	struct memtx_hash_index *index = (struct memtx_hash_index *)base;
 	struct space *space = space_by_id(base->def->space_id);
-	/* Substract invisible count. */
-	return light_index_count(&index->hash_table) -
-	       memtx_tx_track_count(in_txn(), space, base, ITER_GE, NULL, 0);
+	uint32_t invisible_count;
+	if (memtx_tx_track_count(in_txn(), space, base, ITER_GE, NULL, 0,
+				 &invisible_count) != 0)
+		return -1;
+	return light_index_count(&index->hash_table) - invisible_count;
 }
 
 static ssize_t
@@ -292,10 +294,12 @@ memtx_hash_index_random(struct index *base, uint32_t rnd, struct tuple **result)
 	struct light_index_core *hash_table = &index->hash_table;
 	struct txn *txn = in_txn();
 	struct space *space = space_by_id(base->def->space_id);
-	if (memtx_hash_index_size(base) == 0) {
+	ssize_t size = memtx_hash_index_size(base);
+	if (size < 0)
+		return -1;
+	if (size == 0) {
 		*result = NULL;
-		memtx_tx_track_full_scan(txn, space, base);
-		return 0;
+		return memtx_tx_track_full_scan(txn, space, base);
 	}
 
 	do {
@@ -307,7 +311,8 @@ memtx_hash_index_random(struct index *base, uint32_t rnd, struct tuple **result)
 		assert(k != light_index_end);
 		*result = light_index_get(hash_table, k);
 		assert(*result != NULL);
-		*result = memtx_tx_tuple_clarify(txn, space, base, *result);
+		if (memtx_tx_tuple_clarify(txn, space, base, result) != 0)
+			return -1;
 	} while (*result == NULL);
 	return memtx_prepare_result_tuple(space, result);
 }
@@ -338,14 +343,13 @@ memtx_hash_index_get_internal(struct index *base, const char *key,
 	uint32_t h = key_hash(key, base->def->key_def);
 	uint32_t k = light_index_find_key(&index->hash_table, h, key);
 	if (k != light_index_end) {
-		struct tuple *tuple = light_index_get(&index->hash_table, k);
-		*result = is_rw ?
-			memtx_tx_tuple_clarify_rw(txn, space, base, tuple) :
-			memtx_tx_tuple_clarify(txn, space, base, tuple);
+		*result = light_index_get(&index->hash_table, k);
+		return is_rw ?
+			memtx_tx_tuple_clarify_rw(txn, space, base, result) :
+			memtx_tx_tuple_clarify(txn, space, base, result);
 	} else {
-		memtx_tx_track_point(txn, space, base, key);
+		return memtx_tx_track_point(txn, space, base, key);
 	}
-	return 0;
 }
 
 /**
@@ -541,22 +545,24 @@ memtx_hash_index_create_iterator(struct index *base, enum iterator_type type,
 			it->base.next_internal = hash_iterator_ge;
 		}
 		/* This iterator needs to be supported as a legacy. */
-		memtx_tx_track_full_scan(in_txn(), space, &index->base);
+		if (memtx_tx_track_full_scan(in_txn(), space, base) != 0)
+			goto fail;
 		break;
 	}
 	case ITER_ALL:
 		light_index_iterator_begin(&index->hash_table, &it->iterator);
 		it->base.next_internal = hash_iterator_ge;
-		memtx_tx_track_full_scan(in_txn(), space, &index->base);
+		if (memtx_tx_track_full_scan(in_txn(), space, base) != 0)
+			goto fail;
 		break;
 	case ITER_EQ:
 		assert(part_count > 0);
 		light_index_iterator_key(&index->hash_table, &it->iterator,
 				key_hash(key, base->def->key_def), key);
 		it->base.next_internal = hash_iterator_eq;
-		if (it->iterator.slotpos == light_index_end)
-			memtx_tx_track_point(in_txn(), space,
-					     &index->base, key);
+		if (it->iterator.slotpos == light_index_end &&
+		    memtx_tx_track_point(in_txn(), space, base, key) != 0)
+			goto fail;
 		break;
 	default:
 		unreachable();
@@ -564,6 +570,9 @@ memtx_hash_index_create_iterator(struct index *base, enum iterator_type type,
 	it->base.next = memtx_iterator_next;
 	it->base.position = generic_iterator_position;
 	return (struct iterator *)it;
+fail:
+	hash_iterator_free(&it->base);
+	return NULL;
 }
 
 /** Read view implementation. */
