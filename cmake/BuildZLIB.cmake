@@ -1,5 +1,5 @@
-set(ZLIB_VERSION 1.3.1)
-set(ZLIB_HASH 9855b6d802d7fe5b7bd5b196a2271655)
+set(ZLIB_VERSION 1.4)
+set(ZLIB_HASH 5fdf67d2dbb1a155593ef68a32197df6)
 set(ZLIB_INSTALL_DIR ${BUNDLED_LIBS_INSTALL_DIR}/zlib-prefix)
 set(ZLIB_INCLUDE_DIR ${ZLIB_INSTALL_DIR}/include)
 set(ZLIB_LIBRARY ${ZLIB_INSTALL_DIR}/lib/libz.a)
@@ -18,7 +18,7 @@ ExternalProject_Add(bundled-zlib-project
     BINARY_DIR ${ZLIB_INSTALL_DIR}/src/zlib-build
     STAMP_DIR ${ZLIB_INSTALL_DIR}/src/zlib-stamp
     URL ${BACKUP_STORAGE}/zlib/zlib-${ZLIB_VERSION}.tar.gz
-    URL_MD5 ${ZLIB_HASH}
+    URL_HASH MD5=${ZLIB_HASH}
     CONFIGURE_COMMAND env
         CC=${CMAKE_C_COMPILER}
         CFLAGS=${ZLIB_CFLAGS}
