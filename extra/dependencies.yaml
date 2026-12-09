@@ -30,7 +30,7 @@ dependencies:
   - name: nghttp2
     version: 1.52.0
   - name: openssl
-    version: 3.2.1
+    version: 3.5.10
   - name: tz
     version: 2022a
   - name: xxHash
