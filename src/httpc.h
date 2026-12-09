@@ -291,7 +291,8 @@ int
 httpc_set_unix_socket(struct httpc_request *req, const char *unix_socket);
 
 /**
- * Enables/disables verification of the certificate's name (CN) against host
+ * Enables/disables verification of the host from the URI against the
+ * certificate presented by the server.
  * @param req request
  * @param verify flag
  * @see https://curl.haxx.se/libcurl/c/CURLOPT_SSL_VERIFYHOST.html
