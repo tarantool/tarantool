@@ -482,8 +482,8 @@ end
 --
 --      unix_socket - a path to Unix domain socket;
 --
---      verify_host - set on/off verification of the certificate's name (CN)
---          against host;
+--      verify_host - set on/off verification of the host from the URI against
+--          the certificate presented by the server;
 --
 --      verify_peer - set on/off verification of the peer's SSL certificate;
 --
