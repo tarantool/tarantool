@@ -384,7 +384,7 @@ replication mode](#replicaset-replication-mode)).
 Cluster users, roles and grants are cluster objects: they are created on the
 chancellor and distributed by the cluster journal like cluster spaces. Their
 identifiers are described below; their configuration and the privilege model are
-out of scope of this document.
+described in [cluster_authentication.md](cluster_authentication.md).
 
 ## Cluster replicated (global) spaces
 
