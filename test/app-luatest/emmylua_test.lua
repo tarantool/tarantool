@@ -892,6 +892,87 @@ local modules = {
             },
         },
     },
+    {
+        name = 'fio',
+        source = 'src/lua/fio.lua',
+        fixtures = 'test/app-luatest/emmylua/fio',
+        type_name = 'fio',
+        stub_module = true,
+        fields = {
+            open = 'Open a file.',
+            basename = 'Given a full path name',
+            listdir = 'List files in a directory.',
+            pathjoin = 'Concatenate partial string',
+            cwd = 'Get the name of the current working directory',
+            stat = 'Get information about a file object',
+            mkdir = 'Create a directory',
+            glob = 'Get files whose names match',
+            tempdir = 'Return the name of a directory',
+            unlink = 'Deletes link or file',
+            chmod = 'Manage rights to and ownership',
+            truncate = 'Reduce the file size',
+            sync = 'Ensure that changes are written to disk',
+            path = 'Table of functions for checking paths',
+            c = 'Table with constants',
+        },
+        objects = {
+            {
+                fixture = 'file.lua',
+                type_name = 'fio.file',
+                fields = {
+                    close = 'Close the file',
+                    pread = 'Perform random-access read',
+                    pwrite = 'Perform random-access write',
+                    read = 'Perform non-random-access read',
+                    write = 'Perform non-random-access write',
+                    truncate = 'Set the file size',
+                    seek = 'Move the position',
+                    stat = 'Get statistics about the open file',
+                    fsync = 'Flush changes to disk',
+                    fdatasync = 'Flush data to disk',
+                },
+            },
+            {
+                fixture = 'path.lua',
+                type_name = 'fio.path',
+                fields = {
+                    exists = 'Check if the path exists',
+                    is_dir = 'Check if the path is a directory',
+                    is_file = 'Check if the path is a file',
+                    is_link = 'Check if the path is a symbolic link',
+                    lexists = 'Check if the path exists or is a broken link',
+                },
+            },
+            {
+                fixture = 'stat.lua',
+                type_name = 'fio.stat',
+                fields = {
+                    inode = 'inode number',
+                    rdev = 'device ID',
+                    size = 'file size in bytes',
+                    atime = 'last access time',
+                    mode = 'file mode',
+                    mtime = 'last modification time',
+                    nlink = 'hard link count',
+                    uid = 'owner user ID',
+                    blksize = 'block size',
+                    gid = 'owner group ID',
+                    ctime = 'last status change time',
+                    dev = 'device ID',
+                    blocks = 'allocated block count',
+                },
+            },
+            {
+                fixture = 'constants.lua',
+                type_name = 'fio.constants',
+                fields = {
+                    seek = 'Constants for the `whence`',
+                    mode = 'Constants for file modes',
+                    flag = 'Constants for the `fio.open()`',
+                },
+            },
+        },
+    },
 }
 
 local function normalize(value)
@@ -1131,6 +1212,39 @@ local function check_object(client, workspace, object)
     end
 end
 
+local function check_module(client, workspace, spec)
+    local module_path, module_text =
+        open_fixture(client, workspace, 'module.lua')
+    local module_uri = emmylua.file_uri(module_path)
+
+    local hover = client:request_until('textDocument/hover', {
+        textDocument = {uri = module_uri},
+        position = emmylua.marker_position(module_text, 'module', -1),
+    }, function(result)
+        local value = hover_text(result)
+        if value == '' or value == 'any' then
+            return false
+        end
+        return has_type_or_fields(value, spec.type_name, spec.fields)
+    end, 30)
+    local module_type = normalize(hover_text(hover))
+    t.assert(module_type ~= 'any',
+        ('%s: module has no inferred type'):format(spec.name))
+    t.assert(has_type_or_fields(module_type, spec.type_name, spec.fields),
+        ('%s: module type is not inferred: %s'):format(
+            spec.name, module_type))
+
+    local module_items = client:request_until(
+        'textDocument/completion', {
+            textDocument = {uri = module_uri},
+            position = emmylua.marker_position(
+                module_text, 'module_fields'),
+        }, function(result)
+            return has_any_label(result, spec.fields)
+        end, 30)
+    assert_fields(client, module_items, spec.fields, spec.name .. ' module')
+end
+
 local function run_module_test(spec)
     local binary = os.getenv('EMMYLUA_LS')
     t.skip_if(binary == nil or binary == '',
@@ -1156,36 +1270,7 @@ local function run_module_test(spec)
             assert_diagnostics(client, spec, workspace)
         end
 
-        local module_path, module_text =
-            open_fixture(client, workspace, 'module.lua')
-        local module_uri = emmylua.file_uri(module_path)
-
-        local hover = client:request_until('textDocument/hover', {
-            textDocument = {uri = module_uri},
-            position = emmylua.marker_position(module_text, 'module', -1),
-        }, function(result)
-            local value = hover_text(result)
-            if value == '' or value == 'any' then
-                return false
-            end
-            return has_type_or_fields(value, spec.type_name, spec.fields)
-        end, 30)
-        local module_type = normalize(hover_text(hover))
-        t.assert(module_type ~= 'any',
-            ('%s: module has no inferred type'):format(spec.name))
-        t.assert(has_type_or_fields(module_type, spec.type_name, spec.fields),
-            ('%s: module type is not inferred: %s'):format(
-                spec.name, module_type))
-
-        local module_items = client:request_until(
-            'textDocument/completion', {
-                textDocument = {uri = module_uri},
-                position = emmylua.marker_position(
-                    module_text, 'module_fields'),
-            }, function(result)
-                return has_any_label(result, spec.fields)
-            end, 30)
-        assert_fields(client, module_items, spec.fields, spec.name .. ' module')
+        check_module(client, workspace, spec)
 
         for _, object in ipairs(spec.objects) do
             check_object(client, workspace, object)
@@ -1195,7 +1280,7 @@ local function run_module_test(spec)
             assert_signature(client, signature, workspace, spec.name)
         end
 
-        if spec.stub_objects ~= nil then
+        if spec.stub_module or spec.stub_objects ~= nil then
             -- Some checks run against the generated stub too, so that
             -- a regression in the stub export is caught as well.
             local stub_workspace = fio.tempdir()
@@ -1211,7 +1296,10 @@ local function run_module_test(spec)
             })
             local stub_ok, stub_err = xpcall(function()
                 stub_client:initialize()
-                for _, fixture in ipairs(spec.stub_objects) do
+                if spec.stub_module then
+                    check_module(stub_client, stub_workspace, spec)
+                end
+                for _, fixture in ipairs(spec.stub_objects or {}) do
                     for _, object in ipairs(spec.objects) do
                         if object.fixture == fixture then
                             check_object(stub_client, stub_workspace,
