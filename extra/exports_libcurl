@@ -4,7 +4,7 @@
 # $ cmake . -DCMAKE_BUILD_TYPE=RelWithDebInfo && make -j
 # $ nm build/curl/dest/lib/libcurl.a | grep -oP 'T \K(curl_.+)$' | sort
 #
-# Last update: 2026-10-23, libcurl from commit curl-8_23_0-114-g2afc2a40b9.
+# Last update: 2026-12-09, libcurl 8.24.0.
 
 curl_easy_cleanup
 curl_easy_duphandle
