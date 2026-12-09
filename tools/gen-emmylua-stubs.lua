@@ -345,12 +345,17 @@ local function emit_class_functions(lines, module_name, names, body)
             end
             table.insert(body, 'function ' .. full_name .. '(' ..
                          table.concat(arguments, ', ') .. ') end')
+        else
+            table.insert(body, '---@type ' .. field.typ)
+            table.insert(body, full_name .. ' = {}')
         end
         table.insert(body, '')
         names[full_name] = true
     end
 
     local current = nil
+    local pending_docs = {}
+    local in_fence = false
     local i = 1
     while i <= #lines do
         local line = lines[i]
@@ -367,10 +372,21 @@ local function emit_class_functions(lines, module_name, names, body)
                 end
             end
             emit_field(current)
-            current = {name = name, typ = typ, docs = {}}
-        elseif current ~= nil and line:sub(1, 3) == '---' and
-                not line:match('^%-%-%-@class%s') then
-            table.insert(current.docs, line)
+            current = {name = name, typ = typ, docs = pending_docs}
+            pending_docs = {}
+        elseif line:sub(1, 3) == '---' and
+                not line:match('^%-%-%-@') then
+            local text = line:sub(4)
+            if text:match('^```') or text:match('^~~~') then
+                in_fence = not in_fence
+                table.insert(pending_docs, line)
+            elseif in_fence then
+                table.insert(pending_docs, line)
+            elseif current ~= nil and line:match('^%-%-%-    ') ~= nil then
+                table.insert(current.docs, line)
+            else
+                table.insert(pending_docs, line)
+            end
         end
         i = i + 1
     end
@@ -637,6 +653,7 @@ local function generate(out_file, files, return_name)
                 if has_dir and not code_only then
                     if visible then
                         local class_name = nil
+                        local module_type_index = nil
                         for k = i, j - 1 do
                             class_name = lines[k]:match(
                                 '^%-%-%-@class%s+([%w_%.]+)')
@@ -647,9 +664,15 @@ local function generate(out_file, files, return_name)
                                 end
                                 if class_name == return_name then
                                     module_class_lines = {}
-                                    for m = i, j - 1 do
+                                    module_type_index = nil
+                                    for m = k, j - 1 do
                                         table.insert(module_class_lines,
                                                      lines[m])
+                                        local typ = lines[m]:match(
+                                            '^%-%-%-@type%s+([%w_%.]+)%s*$')
+                                        if typ == return_name then
+                                            module_type_index = m
+                                        end
                                     end
                                     module_docs = class_docs
                                     if not declared[return_name] and
@@ -663,7 +686,9 @@ local function generate(out_file, files, return_name)
                             end
                         end
                         for k = i, j - 1 do
-                            table.insert(body, lines[k])
+                            if k ~= module_type_index then
+                                table.insert(body, lines[k])
+                            end
                         end
 
                         if statement ~= nil then

@@ -606,3 +606,43 @@ return mod
 
     fio.rmtree(dir)
 end
+
+g.test_class_field_non_function_value = function()
+    local dir = fio.tempdir()
+    local source = fio.pathjoin(dir, 'module.lua')
+    local output = fio.pathjoin(dir, 'module-stub.lua')
+    local fh = assert(io.open(source, 'w'))
+    fh:write([[
+---@class mod
+---@field constants table
+---@field value integer
+
+---@type mod
+local mod = {}
+
+return mod
+]])
+    fh:close()
+
+    local ph = assert(popen.new({
+        arg[-1], TOOL,
+        '--out', output,
+        '--return', 'mod',
+        source,
+    }, {
+        stdout = popen.opts.PIPE,
+        stderr = popen.opts.DEVNULL,
+    }))
+    local out = read_all(ph)
+    local st = ph:wait()
+    ph:close()
+    t.assert_equals(st.exit_code, 0, out)
+
+    local stub = assert(io.open(output, 'r'))
+    local text = stub:read('*a')
+    stub:close()
+    t.assert_str_contains(text, '---@type table')
+    t.assert_str_contains(text, 'mod.constants = {}')
+
+    fio.rmtree(dir)
+end
