@@ -29,8 +29,10 @@
 #include "tuple.h"
 #include "tweaks.h"
 
+#include "box/lua/key_def.h"
 #include "box/lua/misc.h"
 #include "box/lua/tuple.h"
+#include "box/lua/tuple_format.h"
 #include "lua/utils.h"
 
 /** Whether to use FFI for read view methods. */
@@ -125,6 +127,12 @@ lbox_push_index_read_view(struct lua_State *L,
 	lua_setfield(L, -2, "id");
 	lua_pushstring(L, index->def->name);
 	lua_setfield(L, -2, "name");
+	lua_pushstring(L, index_type_strs[index->def->type]);
+	lua_setfield(L, -2, "type");
+	lua_pushboolean(L, index->def->opts.is_unique);
+	lua_setfield(L, -2, "unique");
+	luaT_push_key_def_parts(L, index->def->key_def);
+	lua_setfield(L, -2, "parts");
 
 	*(struct space_read_view_handle **)luaL_pushcdata(
 		L, CTID_STRUCT_SPACE_READ_VIEW_HANDLE) = space;
@@ -155,6 +163,8 @@ lbox_push_space_read_view(struct lua_State *L,
 	lua_setfield(L, -2, "id");
 	lua_pushstring(L, space->ptr->name);
 	lua_setfield(L, -2, "name");
+	luaT_push_tuple_format(L, space->format);
+	lua_setfield(L, -2, "format_object");
 	lua_newtable(L);
 	for (uint32_t i = 0; i <= space->ptr->index_id_max; i++) {
 		struct index_read_view *index =
@@ -192,6 +202,7 @@ lbox_push_space_read_view(struct lua_State *L,
  *         [id] = {
  *             id = <number>,                    -- space id
  *             name = <string>,                  -- space name
+ *             format_object = <tuple_format>,   -- space format
  *
  *             -- Table of space indexes, keyed by space id and name.
  *             index = {
@@ -204,6 +215,9 @@ lbox_push_space_read_view(struct lua_State *L,
  *
  *                     id = <number>,            -- index id
  *                     name = <string>,          -- index name
+ *                     type = <string>,          -- index type
+ *                     unique = <boolean>,       -- whether the index is unique
+ *                     parts = <table>,          -- array of key def parts
  *                 },
  *                 [name] = [id],
  *             },

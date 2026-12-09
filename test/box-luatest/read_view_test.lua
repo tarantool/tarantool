@@ -352,9 +352,14 @@ g.test_serialize = function(cg)
             local yaml = require('yaml')
             return yaml.decode(yaml.encode(x))
         end
-        box.schema.space.create('test')
+        box.schema.space.create('test', {
+            format = {{'a', 'unsigned'}, {'b', 'unsigned'}},
+        })
         box.space.test:create_index('pk')
-        box.space.test:create_index('sk', {parts = {2, 'unsigned'}})
+        box.space.test:create_index('sk', {
+            unique = false,
+            parts = {2, 'unsigned'},
+        })
         local rv = box.read_view.open()
         local actual_pk = serialize(rv.space.test.index.pk)
         local actual_sk = serialize(rv.space.test.index.sk)
@@ -364,14 +369,21 @@ g.test_serialize = function(cg)
         local expected_pk = {
             id = 0,
             name = 'pk',
+            type = 'TREE',
+            unique = true,
+            parts = box.space.test.index.pk.parts,
         }
         local expected_sk = {
             id = 1,
             name = 'sk',
+            type = 'TREE',
+            unique = false,
+            parts = box.space.test.index.sk.parts,
         }
         local expected_space = {
             id = box.space.test.id,
             name = 'test',
+            format_object = box.space.test:format(),
             index = {
                 [0] = expected_pk,
                 [1] = expected_sk,
@@ -396,6 +408,36 @@ g.test_serialize = function(cg)
 end
 
 g.after_test('test_serialize', function(cg)
+    cg.server:exec(function()
+        if box.space.test then
+            box.space.test:drop()
+        end
+    end)
+end)
+
+g.test_space_format = function(cg)
+    cg.server:exec(function()
+        box.schema.space.create('test', {
+            format = {
+                {'a', 'unsigned'},
+                {'b', 'string', is_nullable = true},
+            },
+        })
+        local rv = box.read_view.open()
+        t.assert_error_covers({
+            type = 'ClientError',
+            name = 'UNSUPPORTED',
+            message = 'Read view does not support altering space definition',
+        }, rv.space.test.format, rv.space.test, {})
+        t.assert_equals(rv.space.test:format(), box.space.test:format())
+        t.assert(box.tuple.format.is(rv.space.test.format_object))
+        t.assert_equals(rv.space.test.format_object:totable(),
+                        box.space.test.format_object:totable())
+        rv:close()
+    end)
+end
+
+g.after_test('test_space_format', function(cg)
     cg.server:exec(function()
         if box.space.test then
             box.space.test:drop()

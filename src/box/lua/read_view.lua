@@ -895,6 +895,15 @@ for k, v in pairs(read_view_index_methods_common) do
     read_view_index_methods_ffi[k] = v
 end
 
+function read_view_space_methods:format(format)
+    check_space_arg(self, 'format', 2)
+    if format ~= nil then
+        box.error(box.error.UNSUPPORTED, 'Read view',
+                  'altering space definition', 2)
+    end
+    return self.format_object:totable()
+end
+
 -- Shortcuts: space:foo(...) -> space.index[0]:foo(...)
 local shortcuts = {'get', 'count', 'select', 'pairs', 'offset_of', 'quantile'}
 for _, method in pairs(shortcuts) do
