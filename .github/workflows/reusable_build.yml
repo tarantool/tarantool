@@ -10,12 +10,12 @@ on:
         required: false
         type: string
       os:
-        description: 'The name of the OS to build tarantool packages for'
+        description: 'Affects only artifact name. Kept for compatibility.'
         default: ubuntu
         required: false
         type: string
       dist:
-        description: 'The version of the OS'
+        description: 'Affects only artifact name. Kept for compatibility.'
         default: noble
         required: false
         type: string
@@ -36,14 +36,9 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      OS: ${{ inputs.os }}
-      DIST: ${{ inputs.dist }}
     outputs:
       sha: ${{ steps.get_sha.outputs.sha }}
     steps:
-      - name: Prepare checkout
-        uses: tarantool/actions/prepare-checkout@master
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
@@ -62,16 +57,13 @@ jobs:
         with:
           submodule: ${{ inputs.submodule }}
           revision: ${{ inputs.revision }}
-      - name: 'Build tarantool packages for ${{ env.OS }}(${{ env.DIST }})'
+      - name: 'Build tarantool packages for ${{ inputs.os }}(${{ inputs.dist }})'
         id: run_build
-        env:
-          MAKE_CHECK: false
-          PRESERVE_ENVVARS: 'MAKE_CHECK,${{ env.PRESERVE_ENVVARS }}'
-        run: make -f .pack.mk package
+        run: make -f .pack.mk package-static
       - name: 'Upload build artifacts'
         uses: actions/upload-artifact@v4
         with:
-          name: tarantool-${{ env.OS }}-${{ env.DIST }}-${{ steps.get_sha.outputs.sha }}
+          name: tarantool-${{ inputs.os }}-${{ inputs.dist }}-${{ steps.get_sha.outputs.sha }}
           retention-days: 21
           path: |
             build/tarantool*.deb
@@ -81,7 +73,7 @@ jobs:
         if: failure() && steps.run_build.conclusion == 'failure'
         uses: actions/upload-artifact@v4
         with:
-          name: tarantool-build-log-${{ env.OS }}-${{ env.DIST }}-${{ steps.get_sha.outputs.sha }}
+          name: tarantool-build-log-${{ inputs.os }}-${{ inputs.dist }}-${{ steps.get_sha.outputs.sha }}
           retention-days: 21
           path: build/*build*
           if-no-files-found: error
