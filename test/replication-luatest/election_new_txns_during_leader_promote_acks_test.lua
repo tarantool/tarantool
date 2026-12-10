@@ -1,6 +1,7 @@
 local t = require('luatest')
 local cluster = require('luatest.replica_set')
 local server = require('luatest.server')
+local tools = require('test.replication-luatest.lib.tools')
 
 local g = t.group('cover-box-wait-limbo-acked')
 local wait_timeout = 120
@@ -63,7 +64,6 @@ g.before_each(function(cg)
         replication_timeout = 0.1,
         election_fencing_mode='off',
         election_timeout = 1000,
-        replication_reconnect_timeout = 0.1,
     }
     for _, name in pairs(all_names) do
         table.insert(box_cfg.replication, cg.test_make_uri(name))
@@ -80,21 +80,11 @@ g.before_each(function(cg)
         })
     end
     cg.cluster:start()
-    --
-    -- Restart replication to apply the new timeout. Just setting the timeout
-    -- isn't enough, because some already waiting calls in relay/applier still
-    -- can be waiting on the old timeout. Need to restart all these places.
-    --
-    for _, name in pairs(all_names) do
-        cg[name]:update_box_cfg({
-            election_mode = 'manual',
-            replication_timeout = 1000,
-            replication = {},
-        })
-    end
-    for _, name in pairs(all_names) do
-        cg[name]:update_box_cfg({replication = box_cfg.replication})
-    end
+    tools.reconnect_fullmesh(cg.cluster.servers, {
+        election_mode = 'manual',
+        replication_timeout = 1000,
+        replication_reconnect_timeout = 0.1,
+    })
     wait_full_sync(cg, all_names)
     cg.node1:exec(function()
         box.ctl.promote()
@@ -103,7 +93,6 @@ g.before_each(function(cg)
     end)
     wait_full_sync(cg, all_names)
     cg.test_fullmesh_replication = box_cfg.replication
-    cg.test_all_names = all_names
 end)
 
 g.after_each(function(cg)
@@ -277,9 +266,7 @@ g.test_new_synchronous_transactions_appeared_while_wait_quorum = function(cg)
     --
     -- All replication is restored.
     --
-    for _, name in pairs(cg.test_all_names) do
-        cg[name]:update_box_cfg({replication = cg.test_fullmesh_replication})
-    end
+    tools.connect_fullmesh(cg.cluster.servers)
     --
     -- The node2 must wait for the last txn (txn2) to gain the quorum and write
     -- PROMOTE including this txn. Even though it was received after winning the

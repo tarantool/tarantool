@@ -1,6 +1,7 @@
 local t = require('luatest')
 local server = require('luatest.server')
 local replica_set = require('luatest.replica_set')
+local tools = require('test.replication-luatest.lib.tools')
 
 local g = t.group('gh_9748')
 local delay = 0.1
@@ -31,9 +32,7 @@ g.before_all(function(cg)
 end)
 
 g.before_each(function(cg)
-    for _, s in pairs(cg.replica_set.servers) do
-        s:update_box_cfg{replication = cg.replication}
-    end
+    tools.connect_fullmesh(cg.replica_set.servers)
     cg.server1:wait_for_downstream_to(cg.server2)
     cg.server1:wait_for_downstream_to(cg.server3)
     cg.server2:wait_for_downstream_to(cg.server1)
