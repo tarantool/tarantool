@@ -248,6 +248,23 @@ local modules = {
         objects = {},
     },
     {
+        name = 'package',
+        source = 'src/lua/package_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/package',
+        type_name = 'package',
+        fields = {
+            path = 'File paths used to search for Lua modules',
+            cpath = 'File paths used to search for C modules',
+            loaded = 'Lua or C modules loaded by Tarantool',
+            searchroot = 'Return the current search root',
+            setsearchroot = 'Set the search root',
+        },
+        objects = {},
+        signatures = {
+            {fixture = 'call.lua', expect = 'search_root: string?'},
+        },
+    },
+    {
         name = 'console',
         source = 'src/box/lua/console.lua',
         fixtures = 'test/app-luatest/emmylua/console',
