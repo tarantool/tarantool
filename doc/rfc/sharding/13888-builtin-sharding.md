@@ -84,6 +84,7 @@ Published documents:
 | Document | Purpose |
 | --- | --- |
 | [cluster_replication.md](cluster_replication.md) | Cluster spaces and the distribution of their metadata: definition and restrictions of cluster spaces, cluster journal transactions, API and DDL, global spaces, the cluster journal (chancellery, chancellor, writing and applying cluster journal transactions, lagging replicasets, joining and excluding replicasets, upgrade and downgrade), `box.info.cluster`. Defines the notions all the other documents rely on. |
+| [cluster_triggers.md](cluster_triggers.md) | Triggers of cluster spaces: cluster functions and the new default of `box.schema.func.create()`, binding triggers to spaces, the `trigger` module, triggers of sharded spaces, writes from triggers, privileges, determinism and idempotency. |
 | [subscribe_confirmed.md](subscribe_confirmed.md) | The `IPROTO_SUBSCRIBE_TYPE` key of `IPROTO_SUBSCRIBE` and its `IPROTO_SUBSCRIBE_TYPE_CONFIRMED` type: the relay sends only confirmed transactions, parsing CONFIRM, ROLLBACK and PROMOTE in the WAL of the source. It is used by the subscription to the cluster journal. |
 
 Documents in progress, which will be published later and added to this
@@ -95,7 +96,6 @@ document:
 | Routing map | What a router stores about ranges, a C API to read the routing map from other threads, revisions, hints, range epochs, discovery, the router protocol, Lua API. |
 | Ranges storage | Storage of range metadata, guarantees of discovery and fencing of a range move in synchronous and asynchronous replicasets. |
 | Range references | Protecting a request from a range move, a C API of references, references on replicas and bound to a session, calling a function under a range reference, monitoring of references. |
-| Triggers of cluster spaces | Global triggers through cluster functions, triggers of sharded spaces, writes from triggers, privileges, determinism and idempotency. |
 | Authentication and privileges | Cluster users and replicaset users, their creation and replication, identifiers, cluster and replicaset grants, dropping, owners, configuration, converting a replicaset user into a cluster one. |
 | Privileges for sharding | Privileges on colocation groups and on the public API of shards, the sharding roles, connections between cluster nodes and the sharding user, checking client privileges on the router. |
 | Colocation groups | The object that owns ranges and defines the sharding key and the initial split, its API and lifetime, bootstrap of a group and attaching spaces. |
@@ -112,7 +112,9 @@ document:
    [subscribe_confirmed.md](subscribe_confirmed.md) -- the subscription to
    confirmed transactions only, on which the delivery of the cluster journal
    is based.
-2. The documents in progress, as they are published.
+2. [cluster_triggers.md](cluster_triggers.md) -- triggers of cluster spaces,
+   after cluster_replication.md.
+3. The documents in progress, as they are published.
 
 ## Rationale and alternatives
 

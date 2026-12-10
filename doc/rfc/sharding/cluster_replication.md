@@ -660,10 +660,11 @@ space in it, so the identifiers of these spaces are the same on all
 replicasets, including after an upgrade.
 
 Cluster functions are functions created on the chancellor and distributed by
-the cluster journal, for example to be used as triggers of global spaces.
-Their identifiers are allocated the same way, from a separate default range
-of function identifiers, and the kind of a function is determined by its
-metadata in `_func`.
+the cluster journal, for example to be used as triggers of global spaces (see
+[cluster functions](cluster_triggers.md#cluster-functions)). Their identifiers
+are allocated the same way, from a separate default range of function
+identifiers, and the kind of a function is determined by its metadata in
+`_func`.
 
 Identifiers of cluster users and roles are also allocated from a default
 range, `[2^30, 2^31)`, far from the identifiers of replicaset users, which grow
@@ -1341,7 +1342,9 @@ replicaset (step 4 of writing) can fail, for example:
 
 - due to lack of memory (`memtx_memory`), a WAL write error and so on;
 - due to a name clash of a cluster space with a replicaset space (see
-  [API](#api));
+  [API](#api)) or of a cluster function with a replicaset function or a
+  handler set from Lua (see [cluster
+  functions](cluster_triggers.md#cluster-functions));
 - due to a user trigger that made the state of a global space on the
   replicaset diverge from the chancellor;
 - due to dropping a cluster object (a space, a function, a user, a role)
