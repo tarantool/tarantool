@@ -710,7 +710,12 @@ bit_overlap(const void *a, const void *b, size_t count)
 	const uint8_t *a_bytes = (const uint8_t *)a;
 	const uint8_t *b_bytes = (const uint8_t *)b;
 	size_t size = count / CHAR_BIT;
-	for (size_t i = 0; i < size; i++) {
+	size_t i = 0;
+	for (; size - i >= sizeof(uint64_t); i += sizeof(uint64_t)) {
+		if ((load_u64(a_bytes + i) & load_u64(b_bytes + i)) != 0)
+			return true;
+	}
+	for (; i < size; i++) {
 		if ((a_bytes[i] & b_bytes[i]) != 0)
 			return true;
 	}
