@@ -341,8 +341,10 @@ bit_copy_range(uint8_t *restrict dst, size_t dst_i, const uint8_t *restrict src,
 		return;
 
 	/* Assure the buffers are non-overlapping. */
-	assert(src > dst + (dst_i + count - 1) / CHAR_BIT ||
-	       dst > src + (src_i + count - 1) / CHAR_BIT);
+	assert((uintptr_t)src > (uintptr_t)dst +
+	       (dst_i + count - 1) / CHAR_BIT ||
+	       (uintptr_t)dst > (uintptr_t)src +
+	       (src_i + count - 1) / CHAR_BIT);
 
 	/*
 	 * We can have:
@@ -554,8 +556,9 @@ bit_copy_range_reverse(uint8_t *restrict dst, size_t dst_i,
 	 * Assure the buffers [src, src_i] and [dst, dst_i + count] are
 	 * non-overlapping.
 	 */
-	assert(src > dst + (dst_i + count - 1) / CHAR_BIT ||
-	       dst > src + (src_i) / CHAR_BIT);
+	assert((uintptr_t)src > (uintptr_t)dst +
+	       (dst_i + count - 1) / CHAR_BIT ||
+	       (uintptr_t)dst > (uintptr_t)src + (src_i) / CHAR_BIT);
 
 	/*
 	 * The code structure is same as in the forward copy. Note that
@@ -691,13 +694,33 @@ bit_copy_range_reverse(uint8_t *restrict dst, size_t dst_i,
 }
 
 void
-bit_or(void *dst, const void *src, size_t count)
+bit_or(void *restrict dst, const void *restrict src, size_t count)
 {
+	if (count == 0)
+		return;
+
+	/* Assure the buffers are non-overlapping. */
+	assert((uintptr_t)src > (uintptr_t)dst + (count - 1) / CHAR_BIT ||
+	       (uintptr_t)dst > (uintptr_t)src + (count - 1) / CHAR_BIT);
+
 	uint8_t *dst_bytes = (uint8_t *)dst;
 	const uint8_t *src_bytes = (const uint8_t *)src;
 
 	size_t size = count / CHAR_BIT;
-	for (size_t i = 0; i < size; i++)
+	const size_t end = ROUND_DOWN(size, sizeof(uint64_t));
+	size_t i = 0;
+	for (; i < end; i += sizeof(uint64_t)) {
+		uint64_t word = load_u64(dst_bytes + i) |
+				load_u64(src_bytes + i);
+		/*
+		 * With fortified memcpy, store_u64() can prevent
+		 * vectorization of the outer loop.
+		 */
+		const unsigned char *p = (const unsigned char *)&word;
+		for (size_t j = 0; j < sizeof(word); j++)
+			dst_bytes[i + j] = p[j];
+	}
+	for (; i < size; i++)
 		dst_bytes[i] |= src_bytes[i];
 	uint8_t mask = (1 << (count % CHAR_BIT)) - 1;
 	if (mask != 0)
@@ -710,7 +733,13 @@ bit_overlap(const void *a, const void *b, size_t count)
 	const uint8_t *a_bytes = (const uint8_t *)a;
 	const uint8_t *b_bytes = (const uint8_t *)b;
 	size_t size = count / CHAR_BIT;
-	for (size_t i = 0; i < size; i++) {
+	const size_t end = ROUND_DOWN(size, sizeof(uint64_t));
+	size_t i = 0;
+	for (; i < end; i += sizeof(uint64_t)) {
+		if ((load_u64(a_bytes + i) & load_u64(b_bytes + i)) != 0)
+			return true;
+	}
+	for (; i < size; i++) {
 		if ((a_bytes[i] & b_bytes[i]) != 0)
 			return true;
 	}
