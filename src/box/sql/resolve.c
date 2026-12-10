@@ -1484,8 +1484,12 @@ sqlResolveExprNames(NameContext * pNC,	/* Namespace to resolve expressions in. *
 	w.walkerDepth = 0;
 	w.eCode = 0;
 	w.u.pNC = pNC;
+	int old_height = pExpr->nHeight;
 	sqlWalkExpr(&w, pExpr);
-	pNC->pParse->nHeight -= pExpr->nHeight;
+	pNC->pParse->nHeight -= old_height;
+	if (sqlExprCheckHeight(pNC->pParse,
+			       pExpr->nHeight + pNC->pParse->nHeight))
+		return 1;
 	if (pNC->nErr > 0 || w.pParse->is_aborted) {
 		ExprSetProperty(pExpr, EP_Error);
 	}

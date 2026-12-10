@@ -152,3 +152,20 @@ g.test_nested_subqueries_height = function()
         t.assert_equals(err.message, exp_err)
     end)
 end
+
+--
+-- Make sure that a query exceeding the depth of the AST tree throws an error.
+--
+g.test_13358_check_query_triggered_limit_error = function()
+    g.server:exec(function()
+        box.execute([[SET SESSION "sql_seq_scan"=true;]])
+        local exp_err = 'Number of nodes in expression tree 301 '..
+                        'exceeds the limit (200)'
+        local chain = '1' .. string.rep(' + 0', 150)
+        box.execute('CREATE TABLE t (i INT PRIMARY KEY);')
+        local sql = 'SELECT ' .. chain .. ' AS x FROM t ORDER BY x' ..
+                    string.rep(' + 0', 150) .. ';'
+        local _, err = box.execute(sql)
+        t.assert_equals(tostring(err), exp_err)
+    end)
+end
