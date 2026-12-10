@@ -351,11 +351,16 @@ txn_stmt_destroy(struct txn_stmt *stmt)
 static void
 txn_rollback_one_stmt(struct txn *txn, struct txn_stmt *stmt)
 {
+	/*
+	 * The on_rollback triggers may allocate memory (the index-build
+	 * triggers apply the statement to the index being built), and rollback
+	 * must not fail, so the allocation allowance covers them too.
+	 */
+	txn_set_flags(txn, TXN_STMT_ROLLBACK);
 	if (stmt->has_triggers && trigger_run(&stmt->on_rollback, stmt) != 0) {
 		diag_log();
 		panic("statement rollback trigger failed");
 	}
-	txn_set_flags(txn, TXN_STMT_ROLLBACK);
 	if (stmt->engine != NULL && stmt->space != NULL)
 		engine_rollback_statement(stmt->engine, txn, stmt);
 	txn_clear_flags(txn, TXN_STMT_ROLLBACK);

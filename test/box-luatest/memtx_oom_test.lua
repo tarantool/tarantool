@@ -13,6 +13,9 @@ local after_each = function(cg)
         local errinj = box.error.injection
         errinj.set('ERRINJ_INDEX_OOM_COUNTDOWN', -1)
         errinj.set('ERRINJ_INDEX_OOM', false)
+        errinj.set('ERRINJ_BUILD_INDEX_DELAY', false)
+        errinj.set('ERRINJ_WAL_DELAY', false)
+        errinj.set('ERRINJ_WAL_WRITE', false)
         if box.space.test ~= nil then
             box.space.test:drop()
         end
@@ -393,6 +396,55 @@ g.test_rollback_trigger_failure = function(cg)
             errinj.set('ERRINJ_INDEX_OOM_COUNTDOWN', -1)
             errinj.set('ERRINJ_INDEX_OOM', false)
         end
+    end)
+end
+
+-- The on_rollback triggers run under TXN_STMT_ROLLBACK, so an OOM that the
+-- engine rollback would survive must not fail them either: the index-build
+-- rollback trigger applies the statement to the index being built.
+g.test_rollback_trigger_allows_oom = function(cg)
+    cg.server:exec(function()
+        local fiber = require('fiber')
+        local errinj = box.error.injection
+        local s = box.schema.create_space('test')
+        s:create_index('pk')
+        for i = 1, 2000 do
+            s:replace({i, i})
+        end
+        errinj.set('ERRINJ_BUILD_INDEX_DELAY', true)
+        local builder = fiber.new(function()
+            s:create_index('sk', {parts = {{2, 'unsigned'}}})
+        end)
+        builder:set_joinable(true)
+        -- Let the build pass the first chunk and pause at a yield.
+        fiber.yield()
+        -- Hold an insert below the build cursor at the WAL so the OOM is armed
+        -- only after its on_replace trigger has applied it to the index being
+        -- built.
+        errinj.set('ERRINJ_WAL_DELAY', true)
+        local inserter = fiber.new(function()
+            t.assert_error_covers({
+                type = 'ClientError',
+                name = 'WAL_IO',
+                message = 'Failed to write to disk',
+            }, s.insert, s, {0, 0})
+        end)
+        inserter:set_joinable(true)
+        fiber.yield()
+        errinj.set('ERRINJ_INDEX_OOM', true)
+        errinj.set('ERRINJ_WAL_WRITE', true)
+        errinj.set('ERRINJ_WAL_DELAY', false)
+        local ok, err = inserter:join(30)
+        t.assert(ok, err)
+        errinj.set('ERRINJ_WAL_WRITE', false)
+        -- The rollback trigger must not fail the build with the injection
+        -- still armed.
+        errinj.set('ERRINJ_INDEX_OOM', false)
+        errinj.set('ERRINJ_BUILD_INDEX_DELAY', false)
+        ok, err = builder:join(30)
+        t.assert(ok, err)
+        t.assert_equals(s.index.sk:select(), s.index.pk:select())
+        s:drop()
     end)
 end
 
