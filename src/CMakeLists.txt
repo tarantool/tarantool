@@ -99,6 +99,7 @@ lua_stub(ulid FILES lua/ulid.lua RETURN ulid)
 lua_stub(uuid FILES lua/uuid.lua RETURN uuid)
 lua_stub(varbinary FILES lua/varbinary.lua RETURN varbinary)
 lua_stub(yaml FILES ../third_party/lua-yaml/yaml-stub.lua RETURN yaml)
+lua_stub(errno FILES lua/errno.lua RETURN errno)
 
 # 3rd party lua sources
 lua_source(lua_sources ../third_party/luafun/fun.lua fun_lua)
