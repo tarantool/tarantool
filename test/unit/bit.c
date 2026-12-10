@@ -363,21 +363,24 @@ test_bit_or(void)
 	const size_t data_count = data_size * CHAR_BIT; /* In bits. */
 
 	uint8_t src[data_size + 2];
-	memset(src, 0xff, sizeof(src));
+	for (size_t i = 0; i < sizeof(src); i++)
+		src[i] = (uint8_t)~i;
 	for (size_t count = 0; count <= data_count; count++) {
 		uint8_t dst[data_size + 2];
 		uint8_t ref[data_size + 2];
 
-		memset(dst, 0xA5, sizeof(dst));
-		memset(ref, 0xA5, sizeof(ref));
-		bit_set_range(ref, CHAR_BIT, count, true);
-		bit_or(dst + 1, src + 1, count);
+		memset(dst, 0x81, sizeof(dst));
+		memcpy(ref, dst, sizeof(ref));
+		for (size_t i = 0; i < count; i++) {
+			if (bit_test(src + 2, i))
+				bit_set(ref + 1, i);
+		}
+		bit_or(dst + 1, src + 2, count);
 		fail_if(memcmp(dst, ref, sizeof(dst)) != 0);
 	}
 
-	bit_or(src, src, sizeof(src) * CHAR_BIT);
 	for (size_t i = 0; i < sizeof(src); i++)
-		fail_unless(src[i] == 0xff);
+		fail_unless(src[i] == (uint8_t)~i);
 
 	footer();
 }
