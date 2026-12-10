@@ -332,9 +332,10 @@ bit_copy_range_reverse(uint8_t *restrict dst, size_t dst_i,
  * @param dst - the memory chunk to merge bits into.
  * @param src - the memory chunk to merge bits from.
  * @param count - the amount of bits to merge.
+ * @pre the bit buffers do not overlap.
  */
 void
-bit_or(void *dst, const void *src, size_t count);
+bit_or(void *restrict dst, const void *restrict src, size_t count);
 
 /**
  * Whether two bitmasks of `count` bits overlap - have at least one position
