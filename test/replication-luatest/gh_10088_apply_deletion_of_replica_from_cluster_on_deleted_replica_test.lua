@@ -47,15 +47,8 @@ g_two_member_cluster.test_deletion = function(cg)
     end)
     t.assert_equals(cg.master:grep_log('joining replica'), nil)
     -- Test the behaviour of the deleted replica after recovery.
-    cg.replica:restart(nil, {wait_until_ready = false})
-    local panic_msg = "'replication_anon' cfg didn't work"
+    local box_cfg = table.copy(cg.replica.box_cfg)
     local log = fio.pathjoin(cg.replica.workdir, cg.replica.alias..'.log')
-    -- By default, the deleted replica must panic after recovery, because it is
-    -- bootstrapped, it does not have an instance ID, and it is not configured
-    -- as anonymous.
-    t.helpers.retrying({timeout = 120}, function()
-        t.assert(cg.replica:grep_log(panic_msg, nil, {filename = log}))
-    end)
     cg.replica:restart({box_cfg = {
         replication = cg.master.net_box_uri,
         replication_anon = true,
@@ -68,6 +61,15 @@ g_two_member_cluster.test_deletion = function(cg)
     -- rejects the subscription request.
     t.helpers.retrying({timeout = 120}, function()
         t.assert(cg.replica:grep_log(err_msg, nil, {filename = log}))
+    end)
+    -- A non-anonymous restart registers again using the recovered data.
+    cg.replica:restart({box_cfg = box_cfg})
+    cg.replica:exec(function()
+        t.assert_gt(box.info.id, 0)
+        t.assert_equals(box.info.status, 'running')
+    end)
+    t.helpers.retrying({timeout = 120}, function()
+        cg.replica:assert_follows_upstream(cg.master:get_instance_id())
     end)
 end
 

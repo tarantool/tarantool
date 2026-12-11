@@ -5,6 +5,113 @@ local g1 = t.group('group1')
 
 local wait_timeout = 60
 
+local g_name = t.group('instance_name')
+local name_error = "Incorrect value for option 'instance_name': " ..
+                   "cannot be set for an anonymous replica"
+
+g_name.before_each(function(cg)
+    cg.cluster = cluster:new{}
+    cg.master = cg.cluster:build_and_add_server({alias = 'master'})
+    cg.master:start()
+    cg.replica = cg.cluster:build_and_add_server({
+        alias = 'replica',
+        box_cfg = {
+            replication = {cg.master.net_box_uri},
+            replication_anon = true,
+            read_only = true,
+        },
+    })
+end)
+
+g_name.after_each(function(cg)
+    cg.cluster:drop()
+end)
+
+g_name.test_register_with_pending_cluster_row = function(cg)
+    cg.replica:start()
+    local uuid = cg.replica:get_instance_uuid()
+    cg.master:exec(function(uuid)
+        box.ctl.promote()
+        box.cfg{replication_synchro_quorum = 2,
+                replication_synchro_timeout = 120}
+        -- _cluster already has the requested row, but the replica registry
+        -- will only get the ID once the synchronous transaction commits.
+        box.begin({is_sync = true})
+        box.space._cluster:insert{2, uuid}
+        box.commit({wait = 'submit'})
+        t.assert_equals(box.info.replication[2], nil)
+        -- A matching REGISTER can finish even on a read-only master.
+        box.cfg{read_only = true}
+    end, {uuid})
+    local fiber = require('fiber')
+    local registration = fiber.create(function()
+        fiber.self():set_joinable(true)
+        cg.replica:update_box_cfg{replication_anon = false}
+    end)
+    local msg = ('registering replica ' .. uuid):gsub('%-', '%%-')
+    t.helpers.retrying({timeout = wait_timeout}, function()
+        t.assert(cg.master:grep_log(msg))
+    end)
+    cg.master:update_box_cfg{replication_synchro_quorum = 1}
+    local ok, err = registration:join(wait_timeout)
+    t.assert(ok, tostring(err))
+    t.assert_equals(cg.replica:get_instance_id(), 2)
+end
+
+for _, is_recovery in ipairs({false, true}) do
+    g_name['test_startup_rejects_name_' .. tostring(is_recovery)] = function(cg)
+        if is_recovery then
+            cg.replica:start()
+            cg.replica:stop()
+        end
+        cg.replica.box_cfg.instance_name = 'replica'
+        cg.replica:start({wait_until_ready = false})
+        t.helpers.retrying({timeout = 120}, function()
+            t.assert_not(cg.replica.process:is_alive())
+        end)
+        t.assert(cg.replica:grep_log(name_error))
+        cg.master:exec(function()
+            t.assert_equals(box.space._cluster:count(), 1)
+        end)
+        cg.replica.box_cfg.instance_name = nil
+        cg.replica:restart()
+        cg.replica:exec(function()
+            t.assert_equals(box.info.id, 0)
+            t.assert_equals(box.info.name, nil)
+            t.assert_equals(box.cfg.replication_anon, true)
+        end)
+    end
+end
+
+g_name.test_reload_rejects_name = function(cg)
+    cg.replica:start()
+    cg.replica:exec(function(err)
+        t.assert_error_msg_equals(err, box.cfg, {instance_name = 'replica'})
+        t.assert_equals(box.cfg.instance_name, nil)
+        t.assert_equals(box.info.name, nil)
+        t.assert_equals(box.info.id, 0)
+        t.assert_equals(box.cfg.replication_anon, true)
+    end, {name_error})
+    cg.master:exec(function()
+        t.assert_equals(box.space._cluster:count(), 1)
+    end)
+    cg.replica:restart()
+    cg.replica:exec(function()
+        t.assert_equals(box.info.id, 0)
+        t.assert_equals(box.cfg.replication_anon, true)
+    end)
+    cg.replica:update_box_cfg{replication_anon = false,
+                              instance_name = 'replica'}
+    cg.replica.box_cfg.replication_anon = false
+    cg.replica.box_cfg.instance_name = 'replica'
+    cg.replica:restart()
+    cg.replica:exec(function()
+        t.assert_not_equals(box.info.id, 0)
+        t.assert_equals(box.info.name, 'replica')
+        t.assert_equals(box.cfg.replication_anon, false)
+    end)
+end
+
 g1.before_all(function(lg)
     lg.master = server:new({alias = 'master'})
     lg.master:start()
