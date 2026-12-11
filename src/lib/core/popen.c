@@ -5,10 +5,15 @@
 #include <paths.h>
 #include <signal.h>
 #include <poll.h>
+#include <limits.h>
 
 #include <sys/types.h>
 #include <dirent.h>
 #include <sys/wait.h>
+
+#if defined(__linux__) || defined(__FreeBSD__)
+# include <sys/syscall.h>
+#endif
 
 #include "popen.h"
 #include "trivia/util.h"
@@ -1035,40 +1040,97 @@ get_envp(struct popen_opts *opts)
 }
 
 /**
- * Reset signals to default before executing a program.
- *
- * FIXME: This is a code duplication fomr main.cc. Need to rework
- * signal handing otherwise it will become utter crap very fast.
+ * Set a signal disposition in the vfork() child. Avoid libc locks that
+ * may be held in the address space shared with the parent.
  */
-static void
-signal_reset(void)
+static int
+child_sigaction(int signo, const struct sigaction *sa)
 {
-	struct sigaction sa;
-	sigset_t sigset;
+#if defined(__FreeBSD__)
+	/* libthr's sigaction() takes a per-signal lock. */
+	return syscall(SYS_sigaction, signo, sa, NULL);
+#else
+# if TARGET_OS_LINUX
+	if (signo == SIGABRT) {
+		/* glibc and musl serialize SIGABRT changes with abort(). */
+		assert(sa->sa_handler == SIG_DFL);
+		/*
+		 * A zeroed action represents SIG_DFL in the kernel ABI without
+		 * depending on the field layout. Pass the kernel's signal mask
+		 * size because libc's sigset_t can be larger.
+		 */
+		static const struct sigaction default_action;
+		const size_t mask_size = NSIG / CHAR_BIT;
+		return syscall(SYS_rt_sigaction, signo, &default_action, NULL,
+			       mask_size);
+	}
+# endif
+	return sigaction(signo, sa, NULL);
+#endif
+}
 
-	memset(&sa, 0, sizeof(sa));
-
-	/* Reset all signals to their defaults. */
+/**
+ * Reset most dispositions before clearing the signal mask so unblocking
+ * them cannot invoke the parent's handlers. Keep the inherited SIGXFSZ
+ * disposition while the child can still write to the logger.
+ */
+static int
+signal_reset_early(void)
+{
+	struct sigaction sa = { .sa_handler = SIG_IGN };
 	sigemptyset(&sa.sa_mask);
+	/*
+	 * The parent may have SIGPIPE blocked with SIG_DFL. Ignore it before
+	 * clearing the mask so a broken log pipe cannot kill the child. If
+	 * setting SIG_IGN fails, return without writing to the log.
+	 */
+	if (child_sigaction(SIGPIPE, &sa) != 0)
+		return -1;
 	sa.sa_handler = SIG_DFL;
 
-	if (sigaction(SIGUSR1, &sa, NULL) == -1 ||
-	    sigaction(SIGINT, &sa, NULL) == -1 ||
-	    sigaction(SIGTERM, &sa, NULL) == -1 ||
-	    sigaction(SIGHUP, &sa, NULL) == -1 ||
-	    sigaction(SIGWINCH, &sa, NULL) == -1 ||
-	    sigaction(SIGSEGV, &sa, NULL) == -1 ||
-	    sigaction(SIGFPE, &sa, NULL) == -1) {
-		say_error("child: sigaction failed");
-		_exit(errno);
+#ifdef _SIG_MAXSIG
+	/* FreeBSD's NSIG excludes signals such as SIGRTMIN through SIGRTMAX. */
+	const int max_signo = _SIG_MAXSIG;
+#else
+	const int max_signo = NSIG - 1;
+#endif
+	for (int signo = 1; signo <= max_signo; ++signo) {
+		if (signo == SIGKILL || signo == SIGSTOP ||
+		    signo == SIGPIPE || signo == SIGXFSZ)
+			continue;
+#ifdef __FreeBSD__
+		/* The direct syscall bypasses libthr's SIGTHR reservation. */
+		if (signo == SIGTHR)
+			continue;
+#endif
+		/*
+		 * libc returns EINVAL for reserved signals. An EINVAL from the
+		 * raw SIGABRT syscall is a failure to reset a valid signal.
+		 */
+		if (child_sigaction(signo, &sa) != 0 &&
+		    (errno != EINVAL || signo == SIGABRT))
+			goto error;
 	}
+	if (sigprocmask(SIG_SETMASK, &sa.sa_mask, NULL) == 0)
+		return 0;
+error:
+	say_syserror("child: failed to restore signals");
+	return -1;
+}
 
-	/* Unblock any signals blocked by libev */
-	sigfillset(&sigset);
-	if (pthread_sigmask(SIG_UNBLOCK, &sigset, NULL) == -1) {
-		say_error("child: SIG_UNBLOCK failed");
-		_exit(errno);
-	}
+/**
+ * Restore SIGPIPE and SIGXFSZ after the last setup log write. A write can
+ * raise SIGPIPE if the pipe has no readers, or SIGXFSZ if the log file has
+ * reached the process's file size limit. Ignored dispositions survive execve().
+ */
+static int
+signal_reset_late(void)
+{
+	struct sigaction sa = { .sa_handler = SIG_DFL };
+	sigemptyset(&sa.sa_mask);
+	if (child_sigaction(SIGXFSZ, &sa) != 0)
+		return -1;
+	return child_sigaction(SIGPIPE, &sa);
 }
 
 #if TARGET_OS_DARWIN
@@ -1378,13 +1440,9 @@ popen_new(struct popen_opts *opts)
 		if (log_fd >= 0)
 			log_set_fd(log_fd);
 
-		/*
-		 * Also don't forget to drop signal handlers
-		 * to default inside a child process since we're
-		 * inheriting them from a caller process.
-		 */
-		if (opts->flags & POPEN_FLAG_RESTORE_SIGNALS)
-			signal_reset();
+		if ((opts->flags & POPEN_FLAG_RESTORE_SIGNALS) &&
+		    signal_reset_early() != 0)
+			goto exit_child;
 
 		if (opts->flags & POPEN_FLAG_SETSID) {
 #if !TARGET_OS_DARWIN
@@ -1491,6 +1549,10 @@ popen_new(struct popen_opts *opts)
 		 */
 		if (log_fd >= 0)
 			log_set_fd(old_log_fd);
+
+		if ((opts->flags & POPEN_FLAG_RESTORE_SIGNALS) &&
+		    signal_reset_late() != 0)
+			goto exit_child;
 
 		if (opts->flags & POPEN_FLAG_SHELL)
 			execve(_PATH_BSHELL, opts->argv, envp);
