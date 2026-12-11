@@ -41,7 +41,9 @@
 #include "memtx_tree.h"
 #include "memtx_rtree.h"
 #include "memtx_bitset.h"
+#include "memtx_vector.h"
 #include "memtx_engine.h"
+#include "clock.h"
 #include "column_mask.h"
 #include "sequence.h"
 #include "memtx_space_upgrade.h"
@@ -65,6 +67,9 @@ enum { MEMTX_DDL_YIELD_LOOPS = 1000 };
 #else
 enum { MEMTX_DDL_YIELD_LOOPS = 10 };
 #endif
+
+/** Graph insertion cost varies with the embedding dimensions and graph. */
+static const int64_t vector_build_slice_ns = 1000000;
 
 static void
 memtx_space_destroy(struct space *space)
@@ -881,6 +886,7 @@ static int
 memtx_space_check_index_def(struct space *space, struct index_def *index_def)
 {
 	struct key_def *key_def = index_def->key_def;
+	const struct index_opts *opts = &index_def->opts;
 
 	if (key_def->is_nullable) {
 		if (index_def->iid == 0) {
@@ -918,6 +924,63 @@ memtx_space_check_index_def(struct space *space, struct index_def *index_def)
 		break;
 	case TREE:
 		/* TREE index has no limitations. */
+		break;
+	case VECTOR:
+		if (index_def->iid == 0) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "VECTOR must be a secondary index");
+			return -1;
+		}
+		if (opts->vector_m < 4 || opts->vector_m > 64 ||
+		    opts->vector_ef_construction < opts->vector_m ||
+		    opts->vector_ef_construction > 8192 ||
+		    opts->vector_ef_search < 1 ||
+		    opts->vector_ef_search > 8192) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "HNSW options are outside server bounds");
+			return -1;
+		}
+		if (key_def->part_count != 1) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "Vector index key can not be multipart");
+			return -1;
+		}
+		if (opts->is_unique) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "Vector index can not be unique");
+			return -1;
+		}
+		if (key_def->parts[0].type != FIELD_TYPE_EMBEDDING) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "Vector index field type must be EMBEDDING");
+			return -1;
+		}
+		if (key_def->is_multikey) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "Vector index cannot be multikey");
+			return -1;
+		}
+		if (key_def->for_func_index) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 "Vector index can not use a function");
+			return -1;
+		}
+		if (opts->dimension < 1 ||
+		    opts->dimension > MEMTX_VECTOR_MAX_DIMENSION) {
+			diag_set(ClientError, ER_MODIFY_INDEX,
+				 index_def->name, space_name(space),
+				 tt_sprintf("Vector index dimension must be "
+					    "between 1 and %d",
+					    MEMTX_VECTOR_MAX_DIMENSION));
+			return -1;
+		}
 		break;
 	case RTREE:
 		if (key_def->part_count != 1) {
@@ -1007,7 +1070,8 @@ memtx_space_check_index_def(struct space *space, struct index_def *index_def)
 	}
 
 	/* Only HASH and TREE indexes check parts there. */
-	if (index_def_check_field_types(index_def, space_name(space)) != 0)
+	if (index_def->type != VECTOR &&
+	    index_def_check_field_types(index_def, space_name(space)) != 0)
 		return -1;
 	if (index_def->opts.covered_field_count != 0) {
 		diag_set(ClientError, ER_UNSUPPORTED, "memtx",
@@ -1064,6 +1128,8 @@ memtx_space_create_index(struct space *space, struct index_def *index_def)
 		return memtx_tree_index_new(memtx, index_def);
 	case RTREE:
 		return memtx_rtree_index_new(memtx, index_def);
+	case VECTOR:
+		return memtx_vector_index_new(memtx, index_def);
 	case BITSET:
 		return memtx_bitset_index_new(memtx, index_def);
 	default:
@@ -1294,6 +1360,9 @@ memtx_build_on_replace_rollback(struct trigger *base, void *event)
 	/* The trigger is fired and will be deleted - remove from the state. */
 	rlist_del_entry(trigger, in_state);
 	assert(stmt != NULL);
+	bool is_vector = state->index->def->type == VECTOR;
+	if (is_vector && state->rc != 0)
+		return 0;
 
 	struct memtx_stmt_rollback_info *undo =
 		(typeof(undo))stmt->engine_savepoint;
@@ -1311,8 +1380,17 @@ memtx_build_on_replace_rollback(struct trigger *base, void *event)
 		if (tuple_compare(state->cursor, HINT_NONE, cmp_tuple,
 				  HINT_NONE, state->cmp_def) < 0)
 			continue;
-		/* Old tuple's format is valid if it exists. */
-		assert(old_tuple == NULL ||
+		/*
+		 * The VECTOR cursor may have passed a row that was deleted
+		 * before the build checked it against the new format.
+		 */
+		if (is_vector && old_tuple != NULL &&
+		    memtx_tuple_validate(state->format, old_tuple) != 0) {
+			state->rc = -1;
+			diag_move(diag_get(), &state->diag);
+			return 0;
+		}
+		assert(is_vector || old_tuple == NULL ||
 		       memtx_tuple_validate(state->format, old_tuple) == 0);
 		/*
 		 * Use DUP_REPLACE_OR_INSERT mode because if we tried to
@@ -1363,6 +1441,10 @@ memtx_build_on_replace(struct trigger *trigger, void *event)
 	struct memtx_ddl_state *state = trigger->data;
 	struct txn_stmt *stmt = (struct txn_stmt *)event;
 
+	bool is_vector = state->index->def->type == VECTOR;
+	if (is_vector && state->rc != 0)
+		return 0;
+
 	struct memtx_stmt_rollback_info *undo =
 		(typeof(undo))stmt->engine_savepoint;
 	struct tuple *old_tuple;
@@ -1395,7 +1477,11 @@ memtx_build_on_replace(struct trigger *trigger, void *event)
 			return 0;
 		}
 	});
-	if (!replaced_in_built_range)
+	/*
+	 * A prepared writer can roll back after the VECTOR cursor has passed
+	 * a key that was still ahead of it when the statement ran.
+	 */
+	if (!replaced_in_built_range && !is_vector)
 		return 0;
 	/*
 	 * All tuples stored in a memtx space are
@@ -1429,6 +1515,79 @@ memtx_build_on_replace(struct trigger *trigger, void *event)
 	return 0;
 }
 
+/**
+ * DDL on a fully temporary space can commit while a writer that also
+ * changed a persistent space is waiting for WAL. The writer still needs
+ * the old space to finish its statements, even a no-op DELETE.
+ */
+static int
+memtx_space_check_vector_build(struct space *space, struct index *index)
+{
+	if (index->def->type != VECTOR || !space_is_temporary(space))
+		return 0;
+	struct txn *txn;
+	rlist_foreach_entry(txn, &txns, in_txns) {
+		if (txn == in_txn() || txn_has_flag(txn, TXN_IS_DONE))
+			continue;
+		struct txn_stmt *stmt;
+		stailq_foreach_entry(stmt, &txn->stmts, next) {
+			if (stmt->space == space) {
+				diag_set(ClientError, ER_TRANSACTION_CONFLICT);
+				return -1;
+			}
+		}
+	}
+	return 0;
+}
+
+/** Rollback trigger for a writer prepared before the VECTOR build. */
+struct memtx_build_writer {
+	/** Installed until either the writer or the build finishes. */
+	struct trigger on_rollback;
+	/** Next trigger allocated by the build transaction. */
+	struct memtx_build_writer *next;
+};
+
+static int
+memtx_build_on_writer_rollback(struct trigger *trigger, void *event)
+{
+	(void)event;
+	bool *rolled_back = trigger->data;
+	*rolled_back = true;
+	return 0;
+}
+
+/**
+ * These writes preceded the build's on_replace trigger. A rollback could
+ * therefore restore a tuple behind the cursor without updating the new index.
+ */
+static struct memtx_build_writer *
+memtx_build_watch_writers(struct space *space, bool *rolled_back)
+{
+	struct memtx_build_writer *writers = NULL;
+	struct txn *txn;
+	rlist_foreach_entry(txn, &txns, in_txns) {
+		if (txn->status != TXN_PREPARED)
+			continue;
+		struct txn_stmt *stmt;
+		stailq_foreach_entry(stmt, &txn->stmts, next) {
+			if (stmt->space != space || stmt->engine_savepoint == NULL)
+				continue;
+			struct memtx_build_writer *writer =
+				xregion_alloc_object(&in_txn()->region,
+						     struct memtx_build_writer);
+			trigger_create(&writer->on_rollback,
+				       memtx_build_on_writer_rollback,
+				       rolled_back, NULL);
+			txn_on_rollback(txn, &writer->on_rollback);
+			writer->next = writers;
+			writers = writer;
+			break;
+		}
+	}
+	return writers;
+}
+
 static int
 memtx_space_build_index(struct space *src_space, struct index *new_index,
 			struct tuple_format *new_format,
@@ -1452,7 +1611,7 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 	if (pk == NULL)
 		return -1;
 	if (index_size(pk) == 0)
-		return 0;
+		return memtx_space_check_vector_build(src_space, new_index);
 
 	struct errinj *inj = errinj(ERRINJ_BUILD_INDEX, ERRINJ_INT);
 	if (inj != NULL && inj->iparam == (int)new_index->def->iid) {
@@ -1463,10 +1622,6 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 	if (txn_check_singlestatement(txn, "index build") != 0)
 		return -1;
 
-	/* Now deal with any kind of add index during normal operation. */
-	struct iterator *it = index_create_iterator(pk, ITER_ALL, NULL, 0);
-	if (it == NULL)
-		return -1;
 	/*
 	 * If we insert a tuple during index being built, new tuple will or
 	 * will not be inserted in index depending on result of lexicographical
@@ -1479,10 +1634,20 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 	inj = errinj(ERRINJ_BUILD_INDEX_DISABLE_YIELD, ERRINJ_BOOL);
 	if (inj != NULL && inj->bparam == true)
 		can_yield = false;
-
+	bool is_vector = new_index->def->type == VECTOR;
+	if (is_vector && !can_yield) {
+		diag_set(ClientError, ER_UNSUPPORTED, "VECTOR index",
+			 "building on a populated space without yielding");
+		return -1;
+	}
+	struct iterator *it = index_create_iterator(pk, ITER_ALL, NULL, 0);
+	if (it == NULL)
+		return -1;
 	struct memtx_engine *memtx = (struct memtx_engine *)src_space->engine;
 	struct memtx_ddl_state state;
 	struct trigger on_replace;
+	struct memtx_build_writer *writers = NULL;
+	bool writer_rolled_back = false;
 	/*
 	 * Create trigger and initialize ddl state
 	 * if build in background is enabled.
@@ -1505,8 +1670,12 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 		 * will be invalid in this case since it's allocated on stack
 		 * of this function.
 		 */
-		if (!memtx_tx_manager_use_mvcc_engine)
+		if (!memtx_tx_manager_use_mvcc_engine) {
 			trigger_add(&src_space->on_replace, &on_replace);
+			if (is_vector)
+				writers = memtx_build_watch_writers(
+					src_space, &writer_rolled_back);
+		}
 	}
 
 	/*
@@ -1520,6 +1689,9 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 	int rc;
 	struct tuple *tuple;
 	size_t count = 0;
+	bool online_vector = is_vector && memtx->state == MEMTX_OK;
+	int64_t deadline = online_vector ?
+			   clock_monotonic64() + vector_build_slice_ns : 0;
 	while ((rc = iterator_next_internal(it, &tuple)) == 0 &&
 	       tuple != NULL) {
 		struct key_def *key_def = new_index->def->key_def;
@@ -1563,9 +1735,16 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 		 */
 		state.cursor = tuple;
 		tuple_ref(state.cursor);
-		if (++count % MEMTX_DDL_YIELD_LOOPS == 0 &&
-		    memtx->state == MEMTX_OK)
+		if (online_vector) {
+			if (clock_monotonic64() >= deadline) {
+				fiber_sleep(0);
+				deadline = clock_monotonic64() +
+					   vector_build_slice_ns;
+			}
+		} else if (++count % MEMTX_DDL_YIELD_LOOPS == 0 &&
+			   memtx->state == MEMTX_OK) {
 			fiber_sleep(0);
+		}
 		/*
 		 * Sleep after at least one tuple is inserted to test
 		 * on_replace triggers for index build.
@@ -1586,9 +1765,16 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 			diag_move(&state.diag, diag_get());
 			break;
 		}
+		if (writer_rolled_back) {
+			diag_set(ClientError, ER_TRANSACTION_CONFLICT);
+			rc = -1;
+			break;
+		}
 	}
 	iterator_delete(it);
 	if (can_yield) {
+		for (; writers != NULL; writers = writers->next)
+			trigger_clear(&writers->on_rollback);
 		struct memtx_build_stmt_trigger *trg;
 		rlist_foreach_entry(trg, &state.stmt_triggers, in_state) {
 			trigger_clear(&trg->on_rollback);
@@ -1597,7 +1783,9 @@ memtx_space_build_index(struct space *src_space, struct index *new_index,
 		diag_destroy(&state.diag);
 		trigger_clear(&on_replace);
 	}
-	return rc;
+	if (rc != 0)
+		return rc;
+	return memtx_space_check_vector_build(src_space, new_index);
 }
 
 static int
@@ -1720,6 +1908,7 @@ memtx_space_new(struct memtx_engine *memtx,
 	tuple_format_unref(format);
 
 	memset(&memtx_space->tuple_stat, 0, sizeof(memtx_space->tuple_stat));
+	rlist_create(&memtx_space->readers);
 	memtx_space->rowid = 0;
 	memtx_space->replace = memtx_space_replace_no_keys;
 	return (struct space *)memtx_space;

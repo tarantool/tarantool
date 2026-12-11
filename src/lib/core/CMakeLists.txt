@@ -30,6 +30,7 @@ set(core_sources
     port.c
     decimal.c
     mp_decimal.c
+    mp_embedding.c
     cord_buf.c
     datetime.c
     iostream.c

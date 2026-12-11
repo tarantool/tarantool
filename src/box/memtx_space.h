@@ -62,6 +62,8 @@ struct memtx_space {
 	 */
 	int (*replace)(struct space *, struct tuple *, struct tuple *,
 		       enum dup_replace_mode, struct tuple **);
+	/** Transactions whose reads depend on the entire space. */
+	struct rlist readers;
 };
 
 /**

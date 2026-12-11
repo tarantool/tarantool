@@ -23,6 +23,7 @@
 #include "index.h"
 #include "iterator_type.h"
 #include "msgpuck.h"
+#include "memtx_vector.h"
 #include "port.h"
 #include "salad/grp_alloc.h"
 #include "small/region.h"
@@ -619,16 +620,25 @@ box_index_read_view_select(
 	uint32_t part_count = mp_decode_array(&key);
 	if (iterator_validate(index->def, type, key, part_count) != 0)
 		return -1;
+	bool is_vector = index->def->type == VECTOR;
 	const char *pos, *pos_end;
-	if (box_iterator_position_unpack(*packed_pos, *packed_pos_end,
+	if (!is_vector &&
+	    box_iterator_position_unpack(*packed_pos, *packed_pos_end,
 					 index->def, key, part_count,
 					 type, &pos, &pos_end) != 0)
 		return -1;
 	struct index_read_view_iterator it;
-	if (index_read_view_create_iterator_with_offset(index, type, key,
-							part_count, pos,
-							offset, &it) != 0)
+	if (is_vector) {
+		assert(type == ITER_NEIGHBOR);
+		bool has_pos = packed_pos != NULL && *packed_pos != NULL;
+		bool pagination = offset != 0 || update_pos || has_pos;
+		if (memtx_vector_read_view_select(index, key, limit,
+						  pagination, &it) != 0)
+			return -1;
+	} else if (index_read_view_create_iterator_with_offset(
+		index, type, key, part_count, pos, offset, &it) != 0) {
 		return -1;
+	}
 	int rc = 0;
 	uint32_t found = 0;
 	port_c_create(port);

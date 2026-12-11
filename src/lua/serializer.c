@@ -39,6 +39,7 @@
 #include "trigger.h"
 #include "lib/core/decimal.h" /* decimal_t */
 #include "lib/core/mp_extension_types.h"
+#include "lib/core/mp_embedding.h"
 #include "lua/error.h"
 #include "lua/decimal.h"
 
@@ -900,7 +901,17 @@ luaL_tofield(struct lua_State *L, struct luaL_serializer *cfg, int index,
 				return 0;
 			}
 			field->type = MP_EXT;
-			if (ctypeid == CTID_DECIMAL) {
+			if (ctypeid == CTID_EMBEDDING) {
+				uint32_t len = luaL_cdatavlen(L, index);
+				field->ext_type = MP_EMBEDDING;
+				field->sval.data = cdata;
+				field->sval.len = len;
+				if (mp_validate_embedding(cdata, len) != 0) {
+					diag_set(LuajitError,
+						 "invalid embedding");
+					return -1;
+				}
+			} else if (ctypeid == CTID_DECIMAL) {
 				field->ext_type = MP_DECIMAL;
 				field->decval = (decimal_t *) cdata;
 			} else if (ctypeid == CTID_UUID) {
@@ -960,7 +971,7 @@ luaL_convertfield(struct lua_State *L, struct luaL_serializer *cfg, int idx,
 		idx = lua_gettop(L) + idx + 1;
 	assert(field->type == MP_EXT); /* must be called after tofield() */
 
-	if (cfg->encode_load_metatables) {
+	if (cfg->encode_load_metatables && field->ext_type != MP_EMBEDDING) {
 		int type = lua_type(L, idx);
 		if (type == LUA_TCDATA) {
 			/*
@@ -976,6 +987,22 @@ luaL_convertfield(struct lua_State *L, struct luaL_serializer *cfg, int idx,
 			if (lua_field_inspect_ucdata(L, cfg, idx, field) != 0)
 				return -1;
 		}
+	}
+
+	/* A __serialize method may also return an embedding. */
+	if (field->type == MP_EXT && field->ext_type == MP_EMBEDDING) {
+		const char *data = field->sval.data;
+		uint32_t dimension = field->sval.len / sizeof(float);
+		lua_createtable(L, dimension, 0);
+		for (uint32_t i = 0; i < dimension; ++i) {
+			double v = embedding_f32le_load_double(data, i);
+			lua_pushnumber(L, v);
+			lua_rawseti(L, -2, i + 1);
+		}
+		lua_replace(L, idx);
+		field->type = MP_ARRAY;
+		field->size = dimension;
+		return 0;
 	}
 
 	if (field->type == MP_EXT && field->ext_type == MP_UNKNOWN_EXTENSION &&

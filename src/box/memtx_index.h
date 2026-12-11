@@ -74,6 +74,11 @@ struct memtx_index_vtab {
 			    uint32_t part_count, struct tuple **result,
 			    bool is_rw);
 	/**
+	 * Pass the tuple displaced from the primary index to replace_entry()
+	 * even when MVCC keeps its entry in this secondary index.
+	 */
+	bool needs_previous_tuple;
+	/**
 	 * Insert one physical index entry, replacing a duplicate if allowed.
 	 *
 	 * @param new_entry - its tuple must not be NULL.
@@ -136,6 +141,11 @@ int
 memtx_index_replace(struct index *index, struct tuple *old_tuple,
 		    struct tuple *new_tuple, enum dup_replace_mode mode,
 		    struct rlist *results);
+
+/** Insert a secondary entry without removing the previous MVCC version. */
+int
+memtx_index_replace_mvcc(struct index *index, struct tuple *primary_replaced,
+			 struct tuple *new_tuple, struct rlist *results);
 
 /**
  * Cleanup a replace-result list after a successful `replace`.

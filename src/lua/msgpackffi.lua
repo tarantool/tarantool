@@ -40,6 +40,9 @@ char *
 tnt_mp_encode_interval(char *data, const struct interval *itv);
 uint32_t
 tnt_mp_sizeof_interval(const struct interval *itv);
+uint32_t mp_sizeof_embedding(uint32_t dimension);
+char *mp_encode_embedding(char *data, const char *coordinates,
+                          uint32_t dimension);
 float
 tnt_mp_decode_float(const char **data);
 double
@@ -232,6 +235,16 @@ local function encode_bin(buf, bin)
     ffi.copy(p, bin, len)
 end
 
+local function encode_embedding(buf, value)
+    local len = ffi.sizeof(value)
+    if builtin.mp_validate_embedding(value.data, len) ~= 0 then
+        error('invalid embedding')
+    end
+    local dimension = len / 4
+    local size = builtin.mp_sizeof_embedding(dimension)
+    builtin.mp_encode_embedding(buf:alloc(size), value.data, dimension)
+end
+
 local function encode_array(buf, size)
     if size <= 0xf then
         encode_fix(buf, 0x90, size)
@@ -382,6 +395,7 @@ on_encode(ffi.typeof('bool'), encode_bool_cdata)
 on_encode(ffi.typeof('float'), encode_float)
 on_encode(ffi.typeof('double'), encode_double)
 on_encode(ffi.typeof('struct varbinary'), encode_bin)
+on_encode(ffi.typeof('struct embedding'), encode_embedding)
 on_encode(ffi.typeof('decimal_t'), encode_decimal)
 on_encode(ffi.typeof('struct tt_uuid'), encode_uuid)
 on_encode(ffi.typeof('const struct error &'), encode_error)
@@ -620,6 +634,16 @@ local ext_decoder = {
         local itv = ffi.new("struct interval")
         builtin.tnt_interval_unpack(data, len, itv)
         return itv
+    end,
+    -- MP_EMBEDDING
+    [9] = function(data, len)
+        if builtin.mp_validate_embedding(data[0], len) ~= 0 then
+            error('invalid embedding')
+        end
+        local value = ffi.new('struct embedding', len)
+        ffi.copy(value.data, data[0], len)
+        data[0] = data[0] + len
+        return value
     end,
 }
 

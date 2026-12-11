@@ -394,6 +394,10 @@ memtx_tx_track_count_until(struct txn *txn, struct space *space,
 					       part_count, until, until_hint);
 }
 
+/** Track a read that can conflict with any write to the space. */
+void
+memtx_tx_track_space_read(struct txn *txn, struct space *space);
+
 /**
  * Helper of memtx_tx_track_full_scan.
  */

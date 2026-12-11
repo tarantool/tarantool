@@ -104,9 +104,11 @@ memtx_index_replace_rollback(struct index *index, struct rlist *results)
 	struct memtx_index_replace_result *result;
 	rlist_foreach_entry(result, results, link) {
 		struct tuple *removed;
-		VERIFY(memtx_index_replace_entry(index, result->inserted,
-						 result->replaced,
-						 DUP_INSERT, &removed) == 0);
+		if (memtx_index_replace_entry(index, result->inserted,
+					      result->replaced, DUP_INSERT,
+					      &removed) != 0)
+			panic("failed to roll back index '%s' in space '%s'",
+			      index->def->name, index->def->space_name);
 		if (index->def->key_def->for_func_index) {
 			struct memtx_index_entry replaced = result->replaced;
 			if (replaced.tuple != NULL)
@@ -377,10 +379,10 @@ rollback:
 static int
 memtx_index_replace_regular(struct index *index, struct tuple *old_tuple,
 			    struct tuple *new_tuple, enum dup_replace_mode mode,
-			    struct rlist *results)
+			    struct rlist *results, bool keep_old_tuple)
 {
 	struct memtx_index_entry old_entry = {
-		.tuple = old_tuple == NULL ||
+		.tuple = keep_old_tuple || old_tuple == NULL ||
 			tuple_key_is_excluded(old_tuple, index->def->key_def,
 					      MULTIKEY_NONE) ? NULL : old_tuple,
 		.key_data = HINT_NONE,
@@ -440,12 +442,28 @@ memtx_index_replace(struct index *index, struct tuple *old_tuple,
 					      results);
 	else
 		rc = memtx_index_replace_regular(index, old_tuple, new_tuple,
-						 mode, results);
+						 mode, results, false);
 	if (results == &unused && rc == 0)
 		memtx_index_replace_results_cleanup(index, results);
 	if (results == &unused || rc != 0)
 		region_truncate(&fiber()->gc, region_svp);
 	return rc;
+}
+
+int
+memtx_index_replace_mvcc(struct index *index, struct tuple *primary_replaced,
+			 struct tuple *new_tuple, struct rlist *results)
+{
+	struct memtx_index_vtab *vtab = (struct memtx_index_vtab *)index->vtab;
+	if (!vtab->needs_previous_tuple)
+		return memtx_index_replace(index, NULL, new_tuple,
+					   DUP_REPLACE_OR_INSERT, results);
+	assert(!index->def->key_def->is_multikey);
+	assert(!index->def->key_def->for_func_index);
+	rlist_create(results);
+	return memtx_index_replace_regular(index, primary_replaced, new_tuple,
+					   DUP_REPLACE_OR_INSERT, results,
+					   true);
 }
 
 int

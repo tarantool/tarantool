@@ -447,6 +447,7 @@ static const struct index_vtab memtx_rtree_index_vtab_base = {
 static const struct memtx_index_vtab memtx_rtree_index_vtab = {
 	/* .base = */ memtx_rtree_index_vtab_base,
 	/* .get_internal = */ memtx_rtree_index_get_internal,
+	/* .needs_previous_tuple = */ false,
 	/* .replace_entry = */ memtx_rtree_index_replace,
 	/* .delete_entry = */ memtx_rtree_index_delete,
 	/* .begin_build = */ generic_memtx_index_begin_build,

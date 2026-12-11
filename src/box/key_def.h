@@ -848,6 +848,20 @@ key_def_has_desc_parts(struct key_def *key_def)
 }
 
 /**
+ * FIXME(gh-13991): Remove this check once compare_keys() and merger.new()
+ * reject all incomparable field types.
+ */
+static inline bool
+key_def_has_embedding(const struct key_def *key_def)
+{
+	for (uint32_t i = 0; i < key_def->part_count; ++i) {
+		if (key_def->parts[i].type == FIELD_TYPE_EMBEDDING)
+			return true;
+	}
+	return false;
+}
+
+/**
  * Return the first field type which can't be compared if @a key_def
  * has such. Otherwise return field_type_MAX value.
  */
@@ -857,7 +871,8 @@ key_def_incomparable_type(const struct key_def *key_def)
 	for (uint32_t i = 0; i < key_def->part_count; ++i) {
 		if (key_def->parts[i].type == FIELD_TYPE_ANY ||
 		    key_def->parts[i].type == FIELD_TYPE_ARRAY ||
-		    key_def->parts[i].type == FIELD_TYPE_MAP) {
+		    key_def->parts[i].type == FIELD_TYPE_MAP ||
+		    key_def->parts[i].type == FIELD_TYPE_EMBEDDING) {
 			/* Tuple comparators don't support these types. */
 			return key_def->parts[i].type;
 		}

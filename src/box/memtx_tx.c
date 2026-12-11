@@ -284,9 +284,8 @@ enum gap_item_type {
 	 */
 	GAP_COUNT,
 	/**
-	 * A transaction completed a full scan of unordered index. After that
-	 * any consequent write to any new place of the index must lead to
-	 * conflict. Such an item will be store in index->read_gaps.
+	 * An unordered index scan conflicts with inserts at new positions.
+	 * A space read conflicts with any write at prepare time.
 	 */
 	GAP_FULL_SCAN,
 };
@@ -299,7 +298,7 @@ enum gap_item_type {
 struct gap_item_base {
 	/** Type of gap record. */
 	enum gap_item_type type;
-	/** A link in memtx_story_link::read_gaps OR index::read_gaps. */
+	/** Link in a story or index gap list, or in memtx_space::readers. */
 	struct rlist in_read_gaps;
 	/** Link in txn->gap_list. */
 	struct rlist in_gap_list;
@@ -2947,12 +2946,16 @@ memtx_tx_add_stmt(struct space *space, struct tuple *old_tuple,
 	 */
 	for (i++; i < space->index_count; i++) {
 		struct index *index = space->index[i];
-		if (memtx_index_replace(index,
-					use_mvcc ? NULL : primary_replaced,
-					new_tuple,
-					use_mvcc ? DUP_REPLACE_OR_INSERT
-						: DUP_INSERT,
-					&direct_results[i]) != 0)
+		int rc;
+		if (use_mvcc)
+			rc = memtx_index_replace_mvcc(index, primary_replaced,
+						      new_tuple,
+						      &direct_results[i]);
+		else
+			rc = memtx_index_replace(index, primary_replaced,
+						 new_tuple, DUP_INSERT,
+						 &direct_results[i]);
+		if (rc != 0)
 			goto rollback;
 	}
 
@@ -2987,6 +2990,8 @@ rollback:
 	/*
 	 * Rollback index changes.
 	 */
+	if (!space->def->opts.is_ephemeral)
+		txn_set_flags(in_txn(), TXN_STMT_ROLLBACK);
 	for (; i > 0; i--)
 		memtx_index_replace_rollback(space->index[i - 1],
 					     &direct_results[i - 1]);
@@ -3654,6 +3659,21 @@ memtx_tx_history_prepare_delete_stmt(struct txn_stmt *stmt)
 	}
 }
 
+/**
+ * Check at prepare so a write also conflicts with transactions that read
+ * the space after the statement ran.
+ */
+static void
+memtx_tx_handle_space_readers(struct txn_stmt *stmt)
+{
+	struct memtx_space *space = (struct memtx_space *)stmt->space;
+	struct gap_item_base *item, *tmp;
+	rlist_foreach_entry_safe(item, &space->readers, in_read_gaps, tmp) {
+		if (item->txn != stmt->txn)
+			txn_send_to_read_view(item->txn, stmt->txn->psn);
+	}
+}
+
 void
 memtx_tx_history_prepare_stmt(struct txn_stmt *stmt)
 {
@@ -3669,6 +3689,8 @@ memtx_tx_history_prepare_stmt(struct txn_stmt *stmt)
 	 * * It's a deletion from space by key that was not found in the space.
 	 * In all these cases nothing must be done in MVCC engine.
 	 */
+	if (stmt->add_story != NULL || stmt->del_stories != NULL)
+		memtx_tx_handle_space_readers(stmt);
 	if (stmt->add_story != NULL)
 		memtx_tx_history_prepare_insert_stmt(stmt);
 	else if (stmt->del_stories != NULL)
@@ -4048,6 +4070,14 @@ memtx_tx_invalidate_space(struct space *space, struct txn *ddl_owner)
 	 * needed to provide them with transactional isolation.
 	 */
 	memtx_tx_abort_space_schema_readers(space, ddl_owner);
+	struct memtx_space *memtx_space = (struct memtx_space *)space;
+	struct gap_item_base *item, *tmp;
+	rlist_foreach_entry_safe(item, &memtx_space->readers,
+				 in_read_gaps, tmp) {
+		if (item->txn != ddl_owner)
+			txn_abort_with_conflict(item->txn);
+		memtx_tx_delete_gap(item);
+	}
 
 	struct memtx_story *story;
 	/*
@@ -4625,6 +4655,18 @@ memtx_tx_track_count_until_slow(struct txn *txn, struct space *space,
 	});
 
 	return invisible_count;
+}
+
+void
+memtx_tx_track_space_read(struct txn *txn, struct space *space)
+{
+	if (!memtx_tx_manager_use_mvcc_engine || txn == NULL ||
+	    txn->status != TXN_INPROGRESS || space == NULL ||
+	    space->def->opts.is_ephemeral)
+		return;
+	struct memtx_space *memtx_space = (struct memtx_space *)space;
+	struct full_scan_gap_item *item = memtx_tx_full_scan_gap_item_new(txn);
+	rlist_add(&memtx_space->readers, &item->base.in_read_gaps);
 }
 
 /**
