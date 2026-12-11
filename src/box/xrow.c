@@ -1423,7 +1423,7 @@ xrow_decode_synchro_confirm(struct synchro_request *req, const char *d)
 			mp_next(&d);
 			continue;
 		}
-		uint8_t key = mp_decode_uint(&d);
+		uint64_t key = mp_decode_uint(&d);
 		if (key < iproto_key_MAX &&
 		    iproto_key_type[key] != mp_typeof(*d))
 			return -1;
@@ -1454,7 +1454,7 @@ xrow_decode_synchro_rollback(struct synchro_request *req, const char *d)
 			mp_next(&d);
 			continue;
 		}
-		uint8_t key = mp_decode_uint(&d);
+		uint64_t key = mp_decode_uint(&d);
 		if (key < iproto_key_MAX &&
 		    iproto_key_type[key] != mp_typeof(*d))
 			return -1;
@@ -1487,7 +1487,7 @@ xrow_decode_synchro_promote(struct synchro_request *req, const char *d)
 			mp_next(&d);
 			continue;
 		}
-		uint8_t key = mp_decode_uint(&d);
+		uint64_t key = mp_decode_uint(&d);
 		if (key < iproto_key_MAX &&
 		    iproto_key_type[key] != mp_typeof(*d))
 			return -1;
@@ -1944,7 +1944,7 @@ xrow_decode_error(const struct xrow_header *row)
 			mp_next(&pos); /* value */
 			continue;
 		}
-		uint8_t key = mp_decode_uint(&pos);
+		uint64_t key = mp_decode_uint(&pos);
 		if (key == IPROTO_ERROR_24 && mp_typeof(*pos) == MP_STR) {
 			/*
 			 * Obsolete way of sending error responses.
@@ -2133,7 +2133,7 @@ mp_decode_ballot(const char *data, const char *end,
 			mp_next(&data); /* value */
 			continue;
 		}
-		uint32_t key = mp_decode_uint(&data);
+		uint64_t key = mp_decode_uint(&data);
 		switch (key) {
 		case IPROTO_BALLOT_REPLICATION_MODE: {
 			if (mp_typeof(*data) != MP_UINT)
@@ -2382,7 +2382,7 @@ xrow_decode_replication_request(const struct xrow_header *row,
 			mp_next(&d); /* value */
 			continue;
 		}
-		uint8_t key = mp_decode_uint(&d);
+		uint64_t key = mp_decode_uint(&d);
 		switch (key) {
 		case IPROTO_REPLICASET_UUID:
 			if (req->replicaset_uuid == NULL)
