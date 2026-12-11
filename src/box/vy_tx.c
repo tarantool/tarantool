@@ -1006,7 +1006,8 @@ vy_tx_set_entry(struct vy_tx *tx, struct vy_lsm *lsm, struct vy_entry entry)
 		 * statement so as to generate a DELETE for the tuple
 		 * overwritten by this transaction.
 		 */
-		if (vy_stmt_flags(old->entry.stmt) & VY_STMT_DEFERRED_DELETE) {
+		if (!old->is_first_insert &&
+		    vy_stmt_flags(old->entry.stmt) & VY_STMT_DEFERRED_DELETE) {
 			uint8_t flags = vy_stmt_flags(entry.stmt);
 			vy_stmt_set_flags(entry.stmt, flags |
 					  VY_STMT_DEFERRED_DELETE);
