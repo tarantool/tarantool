@@ -59,7 +59,7 @@ jobs:
           revision: ${{ inputs.revision }}
       - name: 'Build tarantool packages for ${{ inputs.os }}(${{ inputs.dist }})'
         id: run_build
-        run: make -f .pack.mk package-static
+        run: make -f .pack.mk package
       - name: 'Upload build artifacts'
         uses: actions/upload-artifact@v4
         with:

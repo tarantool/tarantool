@@ -72,8 +72,8 @@ jobs:
 
       - uses: ./.github/actions/environment
 
-      - name: Make static build packages
-        run: make -f .pack.mk package-static
+      - name: Make packages
+        run: make -f .pack.mk package
 
       - name: Pack libraries for testing
         run: >
@@ -245,10 +245,10 @@ jobs:
         run: |
           case ${{ github.ref }} in
             refs/tags/*-alpha*|refs/tags/*-beta*|refs/tags/*-rc*)
-              REPO_TYPE=pre-release make -f .pack.mk deploy-static
+              REPO_TYPE=pre-release make -f .pack.mk deploy
               ;;
             refs/tags/*)
-              REPO_TYPE=release make -f .pack.mk deploy-static
+              REPO_TYPE=release make -f .pack.mk deploy
               ;;
           esac
         env:
