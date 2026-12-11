@@ -42,9 +42,10 @@ local json = {}
 ---    numbers. The default is true.
 ---@field encode_number_precision? integer Precision of floating point
 ---    numbers. The default is 14.
----@field encode_key_order? string[] Order in which to encode named keys.
----    The listed keys are encoded first, the rest follow in an
----    unspecified order.
+---@field encode_key_order? any[] | function Order in which to encode given
+---    keys. The listed keys are encoded first, the rest follow in an
+---    unspecified order. If set to the function, this function is used to
+---    sort the keys of the processed table.
 ---@field encode_load_metatables? boolean Follow the `__serialize`
 ---    metatable field. The default is true.
 ---@field encode_use_tostring? boolean Use `tostring()` for unknown
@@ -154,7 +155,7 @@ local json = {}
 ---
 ---@overload fun(lua_value: any): string
 ---@param lua_value any either a scalar value or a Lua table value.
----@param configuration json.cfg_options Omit for defaults; do not pass nil.
+---@param? configuration json.cfg_options Omit for defaults; do not pass nil.
 ---@return string result the original value reformatted as a JSON string.
 function json.encode(lua_value, configuration) end
 
@@ -182,7 +183,7 @@ function json.encode(lua_value, configuration) end
 ---
 ---@overload fun(string: string): any
 ---@param string string a string formatted as JSON.
----@param configuration json.cfg_options Omit for defaults; do not pass nil.
+---@param? configuration json.cfg_options Omit for defaults; do not pass nil.
 ---@return any result the original contents formatted as a Lua object.
 function json.decode(string, configuration) end
 

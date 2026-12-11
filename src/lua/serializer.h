@@ -143,8 +143,11 @@ struct luaL_serializer {
 	int encode_invalid_as_nil;
 	/** Encode error object as MP_ERROR extension (MsgPack only). */
 	int encode_error_as_ext;
-	/** Array of keys to sort map serialization. */
-	char **encode_key_order;
+	/**
+	 * Index in registry table for the array of keys to sort
+	 * map serialization.
+	 */
+	int encode_key_order;
 
 	/** Enables decoding NaN and Inf numbers */
 	int decode_invalid_numbers;
@@ -200,11 +203,12 @@ luaL_newserializer(struct lua_State *L, const char *modname,
  * Other fields, such as triggers, are not touched.
  *
  * This will try to free memory allocated for the options in @a dst. If @a dst
- * has been just allocated, it should be initialized with 0s.
+ * has been just allocated, it should be initialized with 0s, encode_key_order
+ * option should be set to LUA_NOREF.
  *
- * This may allocate memory on heap for some of the options, your @a dst
- * is created in C code, don't forget to call luaL_serializer_options_delete
- * when the serializer object is not needed anymore to prevent memory leaks.
+ * If your @a dst is created in C code, don't forget to call
+ * luaL_serializer_options_delete when the serializer object is not needed
+ * anymore to prevent memory leaks.
  * Or you can use luaL_newserializer_config function to create a new serializer
  * configuration on Lua stack. It will be garbage collected automatically.
  *
@@ -220,10 +224,12 @@ luaL_serializer_copy_options(struct luaL_serializer *dst,
 
 /**
  * Delete the serializer options and free the memory allocated for them.
+ * @param L Lua stack.
  * @param cfg Serializer.
  */
 void
-luaL_serializer_options_delete(struct luaL_serializer *cfg);
+luaL_serializer_options_delete(struct lua_State *L,
+			       struct luaL_serializer *cfg);
 
 static inline struct luaL_serializer *
 luaL_checkserializer(struct lua_State *L)
@@ -305,8 +311,10 @@ struct luaL_field {
  *
  * A typical traversal looks like this:
  *
- * // cfg->encode_key_order is an array with the order of the keys
- * // table is on the top of the stack
+ * // cfg->encode_key_order is the reference of the array-like table
+ * // with the order of the keys (or the function that is used for sorting
+ * // the keys of the table to serialize). The table to serialize is on the
+ * // top of the stack.
  * lua_pushnil(L);  // first key index
  * lua_pushnil(L);  // first key
  * while (luaL_next_field(l, cfg) != 0) {

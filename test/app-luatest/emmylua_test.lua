@@ -414,7 +414,7 @@ local modules = {
                     encode_deep_as_nil = 'Crop tables with a nesting level',
                     encode_invalid_numbers = 'Enable encoding of NaN and Inf',
                     encode_number_precision = 'Precision of floating point',
-                    encode_key_order = 'Order in which to encode named keys',
+                    encode_key_order = 'Order in which to encode given keys',
                     encode_load_metatables = 'Follow the',
                     encode_use_tostring = 'for unknown types',
                     encode_invalid_as_nil = 'Use null for non-recognized',
@@ -452,11 +452,12 @@ local modules = {
         },
         objects = {
             {
-                fixture = 'cfg.lua',
-                type_name = 'yaml.cfg',
+                fixture = 'cfg_options.lua',
+                type_name = 'yaml.cfg_options',
                 fields = {
                     encode_invalid_numbers = 'a flag saying whether to enable',
                     encode_number_precision = 'the precision of floating',
+                    encode_key_order = 'Order in which to encode given keys',
                     encode_load_metatables = 'a flag saying whether the',
                     encode_use_tostring = 'a flag saying whether to use',
                     encode_invalid_as_nil = 'a flag saying whether to use NULL',
@@ -467,11 +468,13 @@ local modules = {
                     decode_save_metatables = 'a flag saying whether to set',
                 },
             },
-        },
-        signatures = {
-            {fixture = 'cfg.lua', expect = 'yaml.cfg_options'},
-            {fixture = 'encode_options.lua',
-             expect = '(yaml.tag_pair|yaml.no_tags)'},
+            {
+                fixture = 'cfg_object.lua',
+                type_name = 'yaml.cfg_object',
+                fields = {
+                    encode_invalid_numbers = 'a flag saying whether to enable',
+                },
+            },
         },
     },
     {
