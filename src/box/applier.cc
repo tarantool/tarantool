@@ -2551,12 +2551,14 @@ applier_subscribe(struct applier *applier)
 	 */
 	while (true) {
 		ERROR_INJECT_YIELD(ERRINJ_APPLIER_SUBSCRIBE_DELAY);
-		if (applier->pending_msg_cnt == 0) {
-			fiber_cond_wait(&applier->msg_cond);
-		}
 		fiber_testcancel();
-		struct applier_msg *msg = applier_thread_msg_take(applier);
-		msg->f(&msg->base);
+		if (applier->pending_msg_cnt > 0) {
+			struct applier_msg *msg;
+			msg = applier_thread_msg_take(applier);
+			msg->f(&msg->base);
+			continue;
+		}
+		fiber_cond_wait(&applier->msg_cond);
 	}
 	unreachable();
 }
