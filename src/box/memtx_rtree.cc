@@ -203,14 +203,11 @@ memtx_rtree_index_def_change_requires_rebuild(struct index *index,
 
 }
 
-static ssize_t
-memtx_rtree_index_size(struct index *base)
+static size_t
+memtx_rtree_index_size_raw(struct index *base)
 {
 	struct memtx_rtree_index *index = (struct memtx_rtree_index *)base;
-	struct space *space = space_by_id(base->def->space_id);
-	/* Substract invisible count. */
-	return rtree_number_of_records(&index->tree) -
-	       memtx_tx_track_count(in_txn(), space, base, ITER_GE, NULL, 0);
+	return rtree_number_of_records(&index->tree);
 }
 
 static ssize_t
@@ -225,7 +222,7 @@ memtx_rtree_index_count(struct index *base, enum iterator_type type,
 			const char *key, uint32_t part_count)
 {
 	if (type == ITER_ALL)
-		return memtx_rtree_index_size(base); /* optimization */
+		return memtx_index_size(base); /* optimization */
 
 	return generic_index_count(base, type, key, part_count);
 }
@@ -425,7 +422,7 @@ static const struct index_vtab memtx_rtree_index_vtab_base = {
 	/* .depends_on_pk = */ generic_index_depends_on_pk,
 	/* .def_change_requires_rebuild = */
 		memtx_rtree_index_def_change_requires_rebuild,
-	/* .size = */ memtx_rtree_index_size,
+	/* .size = */ memtx_index_size,
 	/* .bsize = */ memtx_rtree_index_bsize,
 	/* .quantile = */ generic_index_quantile,
 	/* .min = */ generic_index_min,
@@ -446,6 +443,7 @@ static const struct index_vtab memtx_rtree_index_vtab_base = {
 
 static const struct memtx_index_vtab memtx_rtree_index_vtab = {
 	/* .base = */ memtx_rtree_index_vtab_base,
+	/* .size_raw = */ memtx_rtree_index_size_raw,
 	/* .get_internal = */ memtx_rtree_index_get_internal,
 	/* .replace_entry = */ memtx_rtree_index_replace,
 	/* .delete_entry = */ memtx_rtree_index_delete,

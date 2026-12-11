@@ -8,7 +8,16 @@
 #include "key_list.h"
 #include "memtx_engine.h"
 #include "memtx_tx.h"
+#include "space_cache.h"
 #include "tuple.h"
+
+ssize_t
+memtx_index_size(struct index *index)
+{
+	struct space *space = space_by_id(index->def->space_id);
+	return memtx_index_size_raw(index) -
+	       memtx_tx_track_count(in_txn(), space, index, ITER_GE, NULL, 0);
+}
 
 /** Wrapper around `replace_entry`. */
 static int
