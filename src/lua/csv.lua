@@ -124,11 +124,11 @@ local module = {}
 ---
 ---**Example:**
 ---
----`csv.iterate` is the low level of
----`csv.load` and `csv.dump`.
+---[`csv.iterate`] is the low level of
+---[`csv.load`] and [`csv.dump`].
 ---
 ---To illustrate that, here is a function which is the same as the
----`csv.load` function, as seen in the Tarantool
+---[`csv.load`] function, as seen in the Tarantool
 ---source code.
 ---
 --- ```tarantoolsession
@@ -243,7 +243,7 @@ end
 --- ```
 ---
 ---Readable file `./file.csv` contains two CSV records. Explanation of
----`fio` is in section `fio`. Source CSV file and example
+---`fio` is in section [`fio`]. Source CSV file and example
 ---respectively:
 ---
 --- ```tarantoolsession
@@ -289,8 +289,8 @@ end
 ---Usually `opts` is not specified.
 ---
 ---Usually `writable`, if specified, is a file opened for writing.
----`csv.dump` is the reverse of
----`csv.load`.
+---[`csv.dump`] is the reverse of
+---[`csv.load`].
 ---
 ---**Example:**
 ---
