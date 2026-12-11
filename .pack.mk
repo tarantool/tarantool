@@ -23,35 +23,7 @@ prepare:
 	rm -rf build packpack
 	git clone https://github.com/packpack/packpack.git
 
-package: prepare
-	if [ "${OS}" = "alpine" ]; then \
-		if [ -n "${GIT_TAG}" ]; then \
-			export VERSION="$$(echo ${GIT_TAG} | sed 's/-/_/' | sed 's/entrypoint/alpha0/')"; \
-		elif [ "$(words $(subst -, ,${GIT_DESCRIBE}))" = 3 ]; then \
-			export VERSION="$$(echo ${GIT_DESCRIBE} | sed ${SED_REPLACE_VERSION_REGEX})_alpha"; \
-		else \
-			RELEASE="$(word 1, $(subst -, ,${GIT_DESCRIBE}))"; \
-			TYPE="$(word 2, $(subst -, ,${GIT_DESCRIBE}))"; \
-			PATCH="$(word 3, $(subst -, ,${GIT_DESCRIBE}))"; \
-			if [ "$${TYPE}" = "entrypoint" ]; then \
-				TYPE="alpha0"; \
-			fi; \
-			export VERSION="$${RELEASE}_$${TYPE}_p$${PATCH}"; \
-		fi; \
-	else \
-		if [ -n "${GIT_TAG}" ]; then \
-			export VERSION="$$(echo ${GIT_TAG} | sed 's/-/~/')"; \
-		else \
-			export VERSION="$$(echo ${GIT_DESCRIBE} | sed ${SED_REPLACE_VERSION_REGEX} | sed 's/-/~/').dev"; \
-		fi; \
-	fi; \
-	echo VERSION=$${VERSION}; \
-	PACKPACK_EXTRA_DOCKER_RUN_PARAMS="--network=host --volume ${VARDIR}:${VARDIR} ${PACKPACK_EXTRA_DOCKER_RUN_PARAMS}" \
-	TARBALL_EXTRA_ARGS="--exclude=*.exe --exclude=*.dll" \
-	PRESERVE_ENVVARS="CMAKE_BUILD_TYPE,TARBALL_EXTRA_ARGS,${PRESERVE_ENVVARS}" \
-	./packpack/packpack
-
-package-static:
+package:
 	if [ -n "${GIT_TAG}" ]; then \
 		export VERSION="$$(echo ${GIT_TAG} | sed 's/-/~/')"; \
 	else \
@@ -63,34 +35,6 @@ package-static:
 	./static-build/make_packages.sh
 
 deploy:
-	if [ -z "${REPO_TYPE}" ]; then \
-		echo "Env variable 'REPO_TYPE' must be defined!"; \
-		exit 1; \
-	fi
-
-	# Use different repos for vanilla and GC64 version.
-	if [ "${GC64}" = "true" ]; then \
-		RWS_ENDPOINT=${RWS_BASE_URL}/${REPO_TYPE}/${TARANTOOL_SERIES}-gc64/${OS}/${DIST}; \
-	else \
-		RWS_ENDPOINT=${RWS_BASE_URL}/${REPO_TYPE}/${TARANTOOL_SERIES}/${OS}/${DIST}; \
-	fi; \
-	CURL_CMD="curl \
-		--location \
-		--fail \
-		--silent \
-		--show-error \
-		--retry 5 \
-		--retry-delay 5 \
-		--request PUT $${RWS_ENDPOINT} \
-		--user $${RWS_AUTH} \
-		--form product=${PRODUCT_NAME}"; \
-	for f in $$(ls -I '*build*' -I '*.changes' ./build); do \
-		CURL_CMD="$${CURL_CMD} --form $$(basename $${f})=@./build/$${f}"; \
-	done; \
-	echo $${CURL_CMD}; \
-	$${CURL_CMD}
-
-deploy-static:
 	if [ -z "${REPO_TYPE}" ]; then \
 		echo "Env variable 'REPO_TYPE' must be defined!"; \
 		exit 1; \
