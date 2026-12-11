@@ -201,6 +201,7 @@ local function digest_new(digest)
         error('Can\'t create digest ctx: ' .. openssl_err_str())
     end
     ffi.gc(ctx, digest_gc)
+    ---@type crypto.digest
     local self = setmetatable({
         ctx = ctx,
         digest = digest,
@@ -295,6 +296,7 @@ local function hmac_new(class, digest, key)
         error('Can\'t create HMAC ctx: ' .. openssl_err_str())
     end
     ffi.gc(ctx, hmac_gc)
+    ---@type crypto.hmac
     local self = setmetatable({
         ctx = ctx,
         class = class,
@@ -394,6 +396,7 @@ local function crypto_stream_new(algo, mode, key, iv, direction)
         box.error()
     end
     ffi.gc(ctx, crypto_stream_gc)
+    ---@type crypto.cipher
     local self = setmetatable({
         ctx = ctx,
         buf = buffer.ibuf(),

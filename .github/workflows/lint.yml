@@ -103,6 +103,8 @@ jobs:
           fetch-depth: 0
           submodules: recursive
       - uses: ./.github/actions/setup-emmylua-analyzer
+        with:
+          rev: 2d2374facd9a6cdad073a32e8b9beb376dac7f58
       - name: Run emmylua_check
         run: emmylua_check --warnings-as-errors --config .emmyrc.json .
 

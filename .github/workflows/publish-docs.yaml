@@ -64,7 +64,7 @@ jobs:
         uses: ./.github/actions/setup-emmylua-analyzer
         with:
           doc-cli: "true"
-          doc-cli-rev: 70dbcf4db9a240a970dab317b56a01e6ac2ff65e
+          rev: 2d2374facd9a6cdad073a32e8b9beb376dac7f58
 
       - name: Setup Doxygen
         run: sudo apt install -y doxygen
