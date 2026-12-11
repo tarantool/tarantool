@@ -117,7 +117,9 @@ local fio = require('fio')
 local yaml = require('yaml')
 local instance_config = require('internal.config.instance_config')
 local cluster_config = require('internal.config.cluster_config')
+local clusterdata = require('internal.config.clusterdata')
 local configdata = require('internal.config.configdata')
+local file_source = require('internal.config.source.file')
 local aboard = require('internal.config.utils.aboard')
 local tarantool = require('tarantool')
 local textutils = require('internal.config.utils.textutils')
@@ -154,6 +156,7 @@ local function load_extras()
 end
 
 local extras
+local prepared_yaml = setmetatable({}, {__mode = 'k'})
 
 -- {{{ Helpers
 
@@ -526,6 +529,12 @@ end
 function methods._collect(self, opts)
     assert(type(opts) == 'table')
     local sync_source = opts.sync_source
+    -- Reuse local source values read to select the failover startup mode.
+    -- These values are only supplied for the initial collection.
+    local initial_values = opts.initial_values or {}
+    if opts.prepared_yaml ~= nil then
+        initial_values = assert(prepared_yaml[opts.prepared_yaml]).values
+    end
 
     local iconfig = {}
     local cconfig = {}
@@ -541,7 +550,7 @@ function methods._collect(self, opts)
         -- argument. The 'config' section of the config may
         -- contain a configuration needed for a source.
         if sync_source == source.name or sync_source == 'all' then
-            source:sync(self, iconfig)
+            source:sync(self, iconfig, initial_values[source.name])
         end
 
         -- Validate configurations gathered from the sources.
@@ -817,6 +826,17 @@ function methods._print_env_list(self)
     io.stdout:write(env_source:_env_list())
 end
 
+local function configdata_by_state(self, state)
+    if state == nil or state == 'applied' then
+        return self._configdata_applied
+    elseif state == 'last' then
+        return self._configdata
+    elseif state == 'applied_or_last' then
+        return self._configdata_applied or self._configdata
+    end
+    error('Expected config state "applied", "last" or "applied_or_last"', 0)
+end
+
 -- Note: There is a difference between missing opts.instance and
 -- opts.instance that is equal to the given instance name. The
 -- former returns an instance configuration taking into account
@@ -827,6 +847,8 @@ end
 -- If opts.env is false, the environment variables are ignored
 -- even when opts.instance is missing. If opts.env is true and
 -- opts.instance is set, an error is raised.
+-- opts.state selects applied (default), last (even if not applied), or
+-- applied_or_last (use last only until the first configuration is applied).
 function methods.get(self, path, opts)
     selfcheck(self, 'get')
     initcheck(self, 'get', 'instance')
@@ -848,6 +870,11 @@ function methods.get(self, path, opts)
               'variables were passed to another instance', 0)
     end
 
+    local data = configdata_by_state(self, opts.state)
+    if data == nil then
+        error('config:get(): no instance config available yet', 0)
+    end
+
     -- At this point, either:
     --  * opts.env == true  => lookup in environment/global scope, instance
     --    must be nil, or
@@ -857,13 +884,26 @@ function methods.get(self, path, opts)
     -- provided.
     local instance = opts.instance
     if opts.env == false then
-        instance = instance or self._configdata_applied:names().instance_name
+        instance = instance or data:names().instance_name
     end
 
-    return self._configdata_applied:get(path, {
+    return data:get(path, {
         instance = instance,
         use_default = true,
     })
+end
+
+-- Use the same configuration states as get(). The name from the startup
+-- arguments can be available even before the topology has been collected.
+function methods.instance_names(self, state)
+    selfcheck(self, 'instance_names')
+    local data = configdata_by_state(self, state)
+    if data == nil then
+        return {instance_name = self._instance_name}
+    end
+    local names = data:names()
+    return {instance_name = names.instance_name, group_name = names.group_name,
+            replicaset_name = names.replicaset_name}
 end
 
 function methods._reload_noexc(self, opts)
@@ -1148,20 +1188,15 @@ function methods.instances(self)
     return res
 end
 
-function methods.instance_uri(self, uri_type, opts)
-    selfcheck(self, 'instance_uri')
-    initcheck(self, 'instance_uri', 'cluster')
+local function check_uri_type(uri_type)
     uri_type = uri_type == nil and 'peer' or uri_type
     if uri_type ~= 'peer' and uri_type ~= 'sharding' then
         error(('Expected "peer" or "sharding", got %q'):format(uri_type), 0)
     end
-    opts = opts == nil and {} or opts
-    if type(opts) ~= 'table' then
-        error(('Expected table, got %s'):format(type(opts)), 0)
-    end
-    if opts.instance ~= nil and type(opts.instance) ~= 'string' then
-        error(('Expected string, got %s'):format(type(opts.instance)), 0)
-    end
+    return uri_type
+end
+
+local function check_uri_credentials(opts)
     if opts.login ~= nil and type(opts.login) ~= 'string' then
         error(('Expected string, got %s'):format(type(opts.login)), 0)
     end
@@ -1174,6 +1209,20 @@ function methods.instance_uri(self, uri_type, opts)
     if opts.password ~= nil and opts.login == nil then
         error('Password cannot be set without setting login', 0)
     end
+end
+
+function methods.instance_uri(self, uri_type, opts)
+    selfcheck(self, 'instance_uri')
+    initcheck(self, 'instance_uri', 'cluster')
+    uri_type = check_uri_type(uri_type)
+    opts = opts == nil and {} or opts
+    if type(opts) ~= 'table' then
+        error(('Expected table, got %s'):format(type(opts)), 0)
+    end
+    if opts.instance ~= nil and type(opts.instance) ~= 'string' then
+        error(('Expected string, got %s'):format(type(opts.instance)), 0)
+    end
+    check_uri_credentials(opts)
 
     local uri_opts = {
         instance = opts.instance,
@@ -1185,6 +1234,219 @@ function methods.instance_uri(self, uri_type, opts)
     return self._configdata_applied:_instance_uri(uri_type, uri_opts)
 end
 
+-- {{{ Detached YAML inspection
+
+local cluster_methods = {}
+local cluster_mt = {__index = cluster_methods}
+local instance_methods = {}
+local instance_mt = {__index = instance_methods}
+
+-- Keep configuration data out of the public objects, including when
+-- the objects are serialized. A view retains its data independently
+-- of the lifetime of the cluster object.
+local yaml_clusters = setmetatable({}, {__mode = 'k'})
+local yaml_instances = setmetatable({}, {__mode = 'k'})
+
+function cluster_methods.instances(self)
+    return yaml_clusters[self]:instances()
+end
+
+function cluster_methods.get(self, path, opts)
+    opts = opts == nil and {} or opts
+    if type(opts) ~= 'table' then
+        error(('Expected table, got %s'):format(type(opts)), 0)
+    end
+    if opts.instance ~= nil and type(opts.instance) ~= 'string' then
+        error(('Expected string, got %s'):format(type(opts.instance)), 0)
+    end
+    if opts.use_default ~= nil and type(opts.use_default) ~= 'boolean' then
+        error(('Expected boolean, got %s'):format(type(opts.use_default)), 0)
+    end
+    return yaml_clusters[self]:get(path, opts)
+end
+
+function cluster_methods.instance(self, name)
+    if type(name) ~= 'string' then
+        error(('Expected string, got %s'):format(type(name)), 0)
+    end
+    local data = yaml_clusters[self]
+    data:check_instance(name)
+    local view = setmetatable({}, instance_mt)
+    yaml_instances[view] = {data = data, instance = name}
+    return view
+end
+
+function instance_methods.get(self, path)
+    local view = yaml_instances[self]
+    return view.data:get(path, view)
+end
+
+function instance_methods.instance_uri(self, uri_type, opts)
+    uri_type = check_uri_type(uri_type)
+    opts = opts == nil and {} or opts
+    if type(opts) ~= 'table' then
+        error(('Expected table, got %s'):format(type(opts)), 0)
+    end
+    check_uri_credentials(opts)
+    local view = yaml_instances[self]
+    return view.data:instance_uri(uri_type, {
+        instance = view.instance,
+        login = opts.login,
+        password = opts.password,
+        params = opts.params,
+    })
+end
+
+local function has_sharding_role(self, name)
+    local roles = instance_methods.get(self, 'sharding.roles')
+    if roles == nil then
+        return false
+    end
+    for _, role in ipairs(roles) do
+        if role == name then
+            return true
+        end
+    end
+    return false
+end
+
+function instance_methods.is_router(self)
+    return has_sharding_role(self, 'router')
+end
+
+function instance_methods.is_storage(self)
+    return has_sharding_role(self, 'storage')
+end
+
+local function inspect_yaml(cconfig, profile)
+    local cluster = setmetatable({}, cluster_mt)
+    yaml_clusters[cluster] = clusterdata.new(cconfig, profile)
+    return cluster
+end
+
+function methods._inspect_yaml(self, cconfig)
+    selfcheck(self, '_inspect_yaml')
+    return inspect_yaml(cconfig)
+end
+
+local function check_yaml_path(path)
+    if type(path) ~= 'string' or path == '' or path:find('\0', 1, true) then
+        error('Expected a non-empty file path', 0)
+    end
+end
+
+local function with_yaml_diagnostic(path, func, ...)
+    if path == nil then
+        return func(...)
+    end
+    local ok, result = pcall(func, ...)
+    if not ok then
+        error(('Unable to load YAML configuration %q: %s'):format(path,
+            tostring(result)), 0)
+    end
+    return result
+end
+
+local prepared_methods = {}
+local prepared_mt = {__index = prepared_methods}
+
+function prepared_methods.get(self, path)
+    local data = assert(prepared_yaml[self])
+    return table.deepcopy(instance_config:get(data.bootstrap, path))
+end
+
+-- Prepare local startup inputs without validating the complete topology.
+-- get() on the result sees the settings available to bootstrap a remote
+-- source: explicit TT_* overrides and file globals, but not TT_*_DEFAULT.
+function methods.prepare_yaml(self, path)
+    selfcheck(self, 'prepare_yaml')
+    local env = require('internal.config.source.env').new()
+    env:sync()
+    local values = {env = env:get()}
+    instance_config:validate(values.env)
+    local root
+    if path ~= nil then
+        check_yaml_path(path)
+        root = fio.abspath(path)
+        values.file = with_yaml_diagnostic(root, file_source.read, path)
+    end
+    local globals = cluster_config:instantiate(values.file or {})
+    local input = setmetatable({}, prepared_mt)
+    prepared_yaml[input] = {
+        path = path,
+        root = root,
+        values = values,
+        bootstrap = instance_config:merge(globals, values.env),
+    }
+    return input
+end
+
+-- Collect cluster sources for a standalone process without applying them.
+-- Pass prepared local inputs for the first collection, then omit the input
+-- to refresh the same sources and reread the file and environment.
+function methods.collect_cluster(self, input)
+    selfcheck(self, 'collect_cluster')
+    if input ~= nil then
+        local data = prepared_yaml[input]
+        if data == nil then
+            error('Expected prepared YAML input', 0)
+        end
+        if #self._sources ~= 0 or self._instance_name ~= nil then
+            error('Configuration sources are already initialized', 0)
+        end
+        self._config_file = data.path
+        self:_initialize()
+        self._cluster_collection = true
+    elseif not self._cluster_collection then
+        error('Cluster collection requires prepared YAML input first', 0)
+    end
+
+    local _, cconfig = self:_collect({
+        sync_source = 'all', prepared_yaml = input,
+    })
+    if next(cconfig) == nil then
+        error('An empty config is received, exiting...', 0)
+    end
+    local cluster = setmetatable({}, cluster_mt)
+    yaml_clusters[cluster] = clusterdata.new_collected(cconfig)
+    return cluster
+end
+
+local function load_yaml_path(path)
+    return inspect_yaml(file_source.read(path))
+end
+
+-- The failover profile checks coordinator settings and the replica sets
+-- explicitly configured for supervised failover. It can't validate the
+-- runtime replication settings of other replica sets from YAML alone.
+-- Prepared inputs are inspected from YAML only, like a path-based load.
+function methods.load_yaml(self, input, opts)
+    selfcheck(self, 'load_yaml')
+    if opts ~= nil and type(opts) ~= 'table' then
+        error('Expected an options table', 0)
+    end
+    local profile = opts and opts.profile
+    if profile ~= nil and profile ~= 'failover' then
+        error('Expected the "failover" validation profile or nil', 0)
+    end
+    local data = prepared_yaml[input]
+    if data ~= nil then
+        local cconfig = data.values.file or {}
+        if profile == 'failover' and next(cconfig) == nil then
+            error('An empty config is received, exiting...', 0)
+        end
+        return with_yaml_diagnostic(data.root, inspect_yaml, cconfig, profile)
+    end
+    check_yaml_path(input)
+    if profile ~= nil then
+        error('A validation profile requires prepared YAML input', 0)
+    end
+    local path = fio.abspath(input)
+    return with_yaml_diagnostic(path, load_yaml_path, path)
+end
+
+-- }}} Detached YAML inspection
+
 function methods.jsonschema(self)
     selfcheck(self, 'jsonschema')
 
@@ -1195,6 +1457,12 @@ function methods.new_alerts_namespace(self, name)
     selfcheck(self, 'new_alerts_namespace')
 
     return self._aboard:new_namespace(name)
+end
+
+-- A standalone board does not report alerts through the instance config.
+function methods.new_alert_board(self, opts)
+    selfcheck(self, 'new_alert_board')
+    return aboard.new(opts)
 end
 
 -- The object is a singleton. The constructor should be called
