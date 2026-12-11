@@ -625,7 +625,7 @@ local module_mt = {
 ---authentication codes, and to encrypt or decrypt strings. Tarantool's
 ---`crypto` module supports AES, DES, DSS, MD4, MD5, MDC2, RIPEMD, SHA-1
 ---and SHA-2 algorithms. Some of the crypto functionality is also present
----in the `digest` module.
+---in the [`digest`] module.
 ---
 ---**Digest example:**
 ---
@@ -686,8 +686,8 @@ local module_mt = {
 ---
 ---**Getting the same results from the digest and crypto modules:**
 ---
----The following functions are equivalent. For example, the `digest`
----function and the `crypto` function produce the same result.
+---The following functions are equivalent. For example, the [`digest`]
+---function and the [`crypto`] function produce the same result.
 ---
 ---```lua
 ---crypto.cipher.aes256.cbc.encrypt('x', b32, b16) ==

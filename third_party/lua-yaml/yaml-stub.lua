@@ -326,7 +326,7 @@ local yaml = {
     ---...
     ---```
     ---
-    ---**`yaml.cfg` example 2:**
+    ---**[`yaml.cfg`] example 2:**
     ---
     ---To avoid generating errors on attempts to encode unknown data types as
     ---userdata/cdata, you can use this code:

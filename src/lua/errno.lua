@@ -7,7 +7,7 @@ ffi.cdef[[
 
 ---The errno module is typically used within a function or within a Lua
 ---program, in association with a module whose functions can return
----operating-system errors, such as `fio`.
+---operating-system errors, such as [`fio`].
 ---
 ---**Example:**
 ---
