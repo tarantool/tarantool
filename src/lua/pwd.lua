@@ -105,10 +105,17 @@ end
 
 -- {{{ Call passwd / group database
 
+local function is_valid_id(id)
+    return id >= 0 and id <= 0xffffffff and id % 1 == 0
+end
+
 local function _getpw(uid)
     local pw = nil
     errno(0)
     if type(uid) == 'number' then
+        if not is_valid_id(uid) then
+            return nil
+        end
         pw = ffi.C.getpwuid(uid)
     elseif type(uid) == 'string' then
         pw = ffi.C.getpwnam(uid)
@@ -123,6 +130,9 @@ local function _getgr(gid)
     local gr = nil
     errno(0)
     if type(gid) == 'number' then
+        if not is_valid_id(gid) then
+            return nil
+        end
         gr = ffi.C.getgrgid(gid)
     elseif type(gid) == 'string' then
         gr = ffi.C.getgrnam(gid)
