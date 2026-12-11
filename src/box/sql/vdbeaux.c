@@ -67,6 +67,7 @@ sqlVdbeCreate(Parse * pParse)
 	p->magic = VDBE_MAGIC_INIT;
 	p->pParse = pParse;
 	p->schema_ver = box_schema_version();
+	p->bind_vars_mixed = pParse->bind_vars_mixed;
 	assert(pParse->aLabel == 0);
 	assert(pParse->nLabel == 0);
 	assert(pParse->nOpAlloc == 0);

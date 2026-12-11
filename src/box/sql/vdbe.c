@@ -57,6 +57,7 @@
 #include "box/space.h"
 #include "box/sequence.h"
 #include "box/session_settings.h"
+#include "box/session.h"
 
 #ifdef SQL_DEBUG
 
@@ -862,14 +863,26 @@ case OP_Blob: {                /* out2 */
  */
 case OP_Variable: {            /* out2 */
 	assert(pOp->p1 >= 0);
+	if ((current_session()->sql_flags & SQL_MixedAnonVars) == 0 &&
+	    p->bind_vars_mixed) {
+		diag_set(ClientError, ER_SQL_BIND_MIXED);
+		goto abort_due_to_error;
+	}
 	pOut = vdbe_prepare_null_out(p, pOp->p2);
 	uint32_t pos = 0;
 	if (pOp->p4.z != NULL) {
-		pos = sql_bind_lookup(p->bind, p->bind_count, pOp->p4.z);
-		if (pos == 0)
-			break;
+		if (sql_bind_lookup(p->bind, p->bind_count, pOp->p4.z, &pos) !=
+		    0) {
+			diag_set(ClientError,
+				 ER_SQL_BIND_NO_VALUE,
+				 pOp->p4.z);
+			goto abort_due_to_error;
+		}
+	if (pos == 0)
+		break;
+	} else {
+		pos += pOp->p1;
 	}
-	pos += pOp->p1;
 	if (pos > p->bind_count)
 		break;
 	mem_set_bind(pOut, &p->bind[pos - 1]);
