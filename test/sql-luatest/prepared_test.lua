@@ -532,7 +532,9 @@ g.test_4825_make_sure_values_not_appear_next = function(cg)
             },
             rows = {{1, 2, nil}},
         }
+        _G.execute([[SET SESSION "sql_named_var_default_null" = true;]])
         res = _G.execute(s.stmt_id, {{[':a'] = 1}, {[':b'] = 2}});
+        _G.execute([[SET SESSION "sql_named_var_default_null" = false;]])
         t.assert_equals(res, exp)
         exp = {
             metadata = {
@@ -551,7 +553,9 @@ g.test_4825_make_sure_values_not_appear_next = function(cg)
             },
             rows = {{nil, nil, nil}},
         }
+        _G.execute([[SET SESSION "sql_named_var_default_null" = true;]])
         t.assert_equals(_G.execute(s.stmt_id), exp)
+        _G.execute([[SET SESSION "sql_named_var_default_null" = false;]])
         _G.unprepare(s.stmt_id)
 
         if remote then

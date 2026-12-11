@@ -4347,9 +4347,7 @@ case OP_Init: {          /* jump */
 	 * received from the parent.
 	 */
 	if (p->pFrame == NULL && sql_vdbe_prepare(p) != 0) {
-		sql_xfree(p);
-		rc = -1;
-		break;
+		goto abort_due_to_error;
 	}
 
 #ifdef SQL_DEBUG

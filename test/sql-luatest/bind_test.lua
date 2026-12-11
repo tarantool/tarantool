@@ -159,7 +159,9 @@ g.test_12733_bind_variables = function()
         res = box.execute([[SELECT $1, $2;]], {1, {['$1'] = 2}})
         t.assert_equals(res.rows, {{1, 2}})
 
+        box.execute([[SET SESSION "sql_named_var_default_null" = true;]])
         res = box.execute([[SELECT :a, $2, ?;]], {1})
+        box.execute([[SET SESSION "sql_named_var_default_null" = false;]])
         t.assert_equals(res.rows, {{nil, nil, nil}})
 
         res = box.execute([[SELECT @a, ?, @a, ?;]], {{['@a'] = 1}, 2})
@@ -204,7 +206,9 @@ g.test_12733_bind_variables = function()
             },
         }
         t.assert_equals(s.params, exp)
+        box.execute([[SET SESSION "sql_named_var_default_null" = true;]])
         res = box.execute(s.stmt_id, {1, 2})
+        box.execute([[SET SESSION "sql_named_var_default_null" = false;]])
         t.assert_equals(res.rows, {{1, 2, nil, nil}})
 
         -- The next asymmetry represents, in part, incorrect behavior.
@@ -248,6 +252,38 @@ g.test_12733_bind_variables = function()
         t.assert_equals(res.rows, {{101, 2, 201}, {102, 2, 202}})
 
         box.execute([[DROP TABLE t;]])
+    end)
+end
+
+g.test_sql_named_var_default_null = function()
+    g.server:exec(function()
+        local exp_err = {
+            name = 'SQL_BIND_NO_VALUE',
+            parameter = ':a',
+            message = "No value for parameter",
+        }
+        local _, err = box.execute([[SELECT :a;]], {1})
+        t.assert_covers(err:unpack(), exp_err)
+
+        local res = box.execute([[SELECT :a;]], {{[':a'] = 1}})
+        t.assert_equals(res.rows, {{1}})
+
+        res = box.execute([[SELECT ?;]], {1})
+        t.assert_equals(res.rows, {{1}})
+
+        res = box.execute([[SELECT $1;]], {1})
+        t.assert_equals(res.rows, {{1}})
+
+        box.execute([[SET SESSION "sql_named_var_default_null" = true;]])
+
+        res = box.execute([[SELECT :a;]], {1})
+        t.assert_equals(res.rows, {{nil}})
+
+        local s = box.prepare([[SELECT :a;]])
+        box.execute([[SET SESSION "sql_named_var_default_null" = false;]])
+
+        _, err = box.execute(s.stmt_id, {1})
+        t.assert_covers(err:unpack(), exp_err)
     end)
 end
 
