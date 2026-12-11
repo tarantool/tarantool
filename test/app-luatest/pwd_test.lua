@@ -41,3 +41,35 @@ g.test_nobody_gid = function(cg)
     t.assert_equals(pwd.getgr(cg.gid), group)
     t.assert_equals(pwd.getpw('nobody').group, group)
 end
+
+g.test_invalid_ids = function()
+    for _, id in ipairs({-2, 0.9, 2^32, math.huge, -math.huge, 0 / 0}) do
+        t.assert_is(pwd.getpw(id), nil, ('UID %s'):format(id))
+        t.assert_is(pwd.getgr(id), nil, ('GID %s'):format(id))
+    end
+end
+
+local id_boundaries = t.group('id_boundaries', {
+    {id = 0},
+    {id = 2^32 - 1},
+})
+
+local function check_id_boundary(entries, id, lookup)
+    for _, entry in ipairs(entries) do
+        if entry.id == id then
+            local found = lookup(id)
+            t.assert(found)
+            t.assert_equals(found.id, id)
+            return
+        end
+    end
+    t.skip('no entry with ID ' .. id)
+end
+
+id_boundaries.test_uid = function(cg)
+    check_id_boundary(pwd.getpwall(), cg.params.id, pwd.getpw)
+end
+
+id_boundaries.test_gid = function(cg)
+    check_id_boundary(pwd.getgrall(), cg.params.id, pwd.getgr)
+end
