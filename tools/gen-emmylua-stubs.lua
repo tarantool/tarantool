@@ -673,7 +673,7 @@ local function generate(out_file, files, return_name)
                                     class_name ~= nil and
                                     class_name == return_name and
                                     statement:match('^local%s+' ..
-                                        return_name .. '%s*=%s*{') ~= nil
+                                        return_name .. '%s*=') ~= nil
                                 if is_module_value then
                                     emit_class_functions(module_class_lines,
                                                          return_name,
