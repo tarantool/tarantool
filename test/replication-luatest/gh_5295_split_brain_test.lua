@@ -161,10 +161,6 @@ g.test_bad_confirm_old_term = function(cg)
     reconnect_and_check_split_brain(cg)
 end
 
-g.before_test('test_good_confirm_old_term', function(cg)
-    cg.main:update_box_cfg{replication_synchro_timeout = 1000}
-end)
-
 -- Obsolete sync transaction confirmation might be fine when it doesn't
 -- contradict local history.
 g.test_good_confirm_old_term = function(cg)
@@ -191,10 +187,6 @@ g.test_good_confirm_old_term = function(cg)
     reconnect_and_check_no_split_brain(cg)
 end
 
-g.after_test('test_good_confirm_old_term', function(cg)
-    cg.main:update_box_cfg{replication_synchro_timeout = 0.01}
-end)
-
 -- A conflicting sync transaction rollback from an obsolete term means a
 -- split-brain.
 g.test_bad_rollback_old_term = function(cg)
@@ -203,7 +195,12 @@ g.test_bad_rollback_old_term = function(cg)
     -- into new leader's PROMOTE, but the old leader writes a ROLLBACK for it.
     cg.main:exec(function()
         local lsn = box.info.lsn
-        box.cfg{replication_synchro_quorum = 31}
+        -- The quorum is unreachable and the timeout is short, so the
+        -- transaction is rolled back right after it is written.
+        box.cfg{
+            replication_synchro_quorum = 31,
+            replication_synchro_timeout = 0.01,
+        }
         box.error.injection.set('ERRINJ_WAL_DELAY_COUNTDOWN', 1)
         require('fiber').new(function() box.space.sync:replace{1} end)
         t.helpers.retrying({}, function()
@@ -218,7 +215,10 @@ g.test_bad_rollback_old_term = function(cg)
         t.helpers.retrying({}, function()
             t.assert_equals(box.info.lsn, lsn + 1)
         end)
-        box.cfg{replication_synchro_quorum = 1}
+        box.cfg{
+            replication_synchro_quorum = 1,
+            replication_synchro_timeout = 1000,
+        }
     end)
     reconnect_and_check_split_brain(cg)
 end
@@ -229,9 +229,17 @@ g.test_good_rollback_old_term = function(cg)
     partition_replica(cg)
     cg.split_replica:exec(write_promote)
     cg.main:exec(function()
-        box.cfg{replication_synchro_quorum = 31}
+        -- The quorum is unreachable and the timeout is short, so the
+        -- transaction is rolled back right after it is written.
+        box.cfg{
+            replication_synchro_quorum = 31,
+            replication_synchro_timeout = 0.01,
+        }
         pcall(box.space.sync.replace, box.space.sync, {1})
-        box.cfg{replication_synchro_quorum = 1}
+        box.cfg{
+            replication_synchro_quorum = 1,
+            replication_synchro_timeout = 1000,
+        }
     end)
     reconnect_and_check_no_split_brain(cg)
 end
@@ -263,21 +271,26 @@ g.test_promote_new_term_small_lsn = function(cg)
     reconnect_and_check_split_brain(cg)
 end
 
+-- Write a synchronous transaction which can't gather its quorum, and wait
+-- until it is in the WAL. The state is observable, which means the transaction
+-- is in the instance's vclock already.
 local function fill_queue_and_write(server)
-    local wal_write_count = server:exec(function()
+    server:exec(function()
         local fiber = require('fiber')
         box.cfg{
             replication_synchro_quorum = 31,
             replication_synchro_timeout = 1000,
         }
-        local write_cnt = box.error.injection.get('ERRINJ_WAL_WRITE_COUNT')
+        local queue_len = box.info.synchro.queue.len
+        local lsn = box.info.vclock[box.info.id]
         fiber.new(box.space.sync.replace, box.space.sync, {1})
-        return write_cnt
+        t.helpers.retrying({timeout = 60}, function()
+            t.assert_equals(box.info.synchro.queue.len, queue_len + 1,
+                            'the transaction is in the queue')
+            t.assert_gt(box.info.vclock[box.info.id], lsn,
+                        'the transaction is written')
+        end)
     end)
-    t.helpers.retrying({}, server.exec, server, function(cnt)
-        local new_cnt = box.error.injection.get('ERRINJ_WAL_WRITE_COUNT')
-        t.assert(new_cnt > cnt, 'WAL write succeeded')
-    end, {wal_write_count})
 end
 
 local function perform_rollback(server)
@@ -339,6 +352,40 @@ g_very_old_term.before_each(function(cg)
         local s = box.schema.space.create('sync', {is_sync = true})
         s:create_index('pk')
     end)
+    for i = 2, 3 do
+        cg.servers[i]:wait_for_vclock_of(cg.servers[1])
+    end
+    -- The test blocks the WAL of server1 and expects the other servers to
+    -- receive a row from it meanwhile. A relay can't start while the WAL is
+    -- blocked. So if the connections broke on the replication timeout shortly
+    -- before that, they wouldn't be restored, and the row wouldn't be
+    -- delivered. Hence the timeout must be too long to ever fire.
+    --
+    -- It can't be set from the start. A long replication timeout makes the
+    -- reconnect pause equally long by default, and the first attempts to
+    -- connect during the bootstrap are expected to fail and be retried.
+    --
+    -- It can't be raised on the live connections either. A read in flight
+    -- keeps the timeout it started with, while the heartbeats of the peer
+    -- already come at the new pace. And a relay started under the old
+    -- timeout for a peer already having the new one dies on its first wait
+    -- for an ack. So the connections are closed everywhere, then the timeout
+    -- is raised everywhere, and only then the connections are made anew. The
+    -- reconnect pause stays short: a subscribe racing with the exit of the
+    -- old relay is refused as a duplicate connection and is retried.
+    for _, server in ipairs(cg.servers) do
+        server:update_box_cfg{replication = {}}
+    end
+    for _, server in ipairs(cg.servers) do
+        server:update_box_cfg{
+            replication_timeout = 1000,
+            replication_reconnect_timeout = 0.1,
+        }
+    end
+    for _, server in ipairs(cg.servers) do
+        server:update_box_cfg{replication = cg.box_cfg.replication}
+    end
+    cg.cluster:wait_for_fullmesh()
 end)
 
 g_very_old_term.after_each(function(cg)
