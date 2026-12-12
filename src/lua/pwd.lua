@@ -6,8 +6,8 @@ local errno = require('errno')
 -- GID_T, UID_T and TIME_T are, essentially, `integer types`.
 -- http://pubs.opengroup.org/onlinepubs/009695399/basedefs/sys/types.h.html
 ffi.cdef[[
-    typedef int uid_t;
-    typedef int gid_t;
+    typedef uint32_t uid_t;
+    typedef uint32_t gid_t;
     typedef long time_t;
 ]]
 
@@ -57,8 +57,8 @@ else
         struct passwd {
             char *pw_name;   /* username */
             char *pw_passwd; /* user password */
-            int   pw_uid;    /* user ID */
-            int   pw_gid;    /* group ID */
+            uid_t pw_uid;    /* user ID */
+            gid_t pw_gid;    /* group ID */
             char *pw_gecos;  /* user information */
             char *pw_dir;    /* home directory */
             char *pw_shell;  /* shell program */
@@ -105,10 +105,17 @@ end
 
 -- {{{ Call passwd / group database
 
+local function is_valid_id(id)
+    return id >= 0 and id <= 0xffffffff and id % 1 == 0
+end
+
 local function _getpw(uid)
     local pw = nil
     errno(0)
     if type(uid) == 'number' then
+        if not is_valid_id(uid) then
+            return nil
+        end
         pw = ffi.C.getpwuid(uid)
     elseif type(uid) == 'string' then
         pw = ffi.C.getpwnam(uid)
@@ -123,6 +130,9 @@ local function _getgr(gid)
     local gr = nil
     errno(0)
     if type(gid) == 'number' then
+        if not is_valid_id(gid) then
+            return nil
+        end
         gr = ffi.C.getgrgid(gid)
     elseif type(gid) == 'string' then
         gr = ffi.C.getgrnam(gid)
