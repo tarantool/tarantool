@@ -14,8 +14,8 @@ macro(ares_build)
     list(APPEND ARES_CMAKE_FLAGS "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}")
     list(APPEND ARES_CMAKE_FLAGS "-DCARES_SHARED=OFF")
     list(APPEND ARES_CMAKE_FLAGS "-DCARES_BUILD_TOOLS=OFF")
-    # We build both static and shared versions of curl, so ares
-    # has to be built with -fPIC for the shared version.
+    # Tarantool is built as a position-independent executable (PIE), which
+    # requires static libraries linked into it to be position-independent.
     list(APPEND ARES_CMAKE_FLAGS "-DCARES_STATIC_PIC=ON")
     # Even though we set the external project's install dir
     # below, we still need to pass the corresponding install
