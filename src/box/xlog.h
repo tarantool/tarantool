@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdbool.h>
 #include <sys/stat.h>
+#include "trivia/config.h"
 #include "tt_uuid.h"
 #include "vclock/vclock.h"
 #include "xrow.h"
@@ -75,6 +76,8 @@ struct xlog_opts {
 	 * block writers when an xlog is rotated.
 	 */
 	bool sync_is_async;
+	/** Flush the device write cache after each batch on macOS. */
+	bool sync_on_batch;
 	/**
 	 * If this flag is set, the xlog writer won't use zstd
 	 * compression.
@@ -577,6 +580,30 @@ xlog_tx_rollback(struct xlog *log);
  */
 ssize_t
 xlog_flush(struct xlog *log);
+
+#if TARGET_OS_DARWIN
+/** Perform the synchronous flush requested by xlog_sync_for_write(). */
+int
+xlog_full_sync(struct xlog *log);
+#endif
+
+/**
+ * Sync a file that requests full batch synchronization on macOS. Call when
+ * opening the file for writes to check support, and after writing a batch
+ * before acknowledging it.
+ * Return 0 on success or if disabled, or -1 and set diag on failure.
+ */
+static inline int
+xlog_sync_for_write(struct xlog *log)
+{
+#if TARGET_OS_DARWIN
+	if (log->opts.sync_on_batch)
+		return xlog_full_sync(log);
+#else
+	(void)log;
+#endif
+	return 0;
+}
 
 /**
  * Closes an xlog object.
