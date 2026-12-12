@@ -117,8 +117,9 @@ ffi.cdef[[
                          struct sockaddr *addr, socklen_t *socklen);
     int lbox_socket_nonblock(int fd, int mode);
 
-    int setsockopt(int s, int level, int iname, const void *opt, size_t optlen);
-    int getsockopt(int s, int level, int iname, void *ptr, size_t *optlen);
+    int setsockopt(int s, int level, int iname, const void *opt,
+                   socklen_t optlen);
+    int getsockopt(int s, int level, int iname, void *ptr, socklen_t *optlen);
 
     typedef struct { int active; int timeout; } linger_t;
 
@@ -749,7 +750,7 @@ function socket_methods:getsockopt(level, name)
 
     if info.type == 1 then
         local value = ffi.new('int[1]')
-        local len = ffi.new('size_t[1]', ffi.sizeof('int'))
+        local len = ffi.new('socklen_t[1]', ffi.sizeof('int'))
         local res = ffi.C.getsockopt(fd, level, info.iname, value, len)
 
         if res < 0 then
@@ -766,7 +767,7 @@ function socket_methods:getsockopt(level, name)
     if info.type == 2 then
         local ibuf = cord_ibuf_take()
         local value = ibuf:alloc(256)
-        local len = ffi.new('size_t[1]', 256)
+        local len = ffi.new('socklen_t[1]', 256)
         local res = ffi.C.getsockopt(fd, level, info.iname, value, len)
         if res < 0 then
             self._errno = boxerrno()
@@ -803,7 +804,7 @@ function socket_methods:linger(active, timeout)
     self._errno = nil
     if active == nil then
         local value = ffi.new('linger_t[1]')
-        local len = ffi.new('size_t[1]', ffi.sizeof('linger_t'))
+        local len = ffi.new('socklen_t[1]', ffi.sizeof('linger_t'))
         local res = ffi.C.getsockopt(fd, level, info.iname, value, len)
         if res < 0 then
             self._errno = boxerrno()
@@ -1312,7 +1313,7 @@ function socket.from_fd(fd)
     local level = internal.SOL_SOCKET
     local opt = internal.SO_OPT[level].SO_TYPE.iname
     local value = ffi.new('int[1]')
-    local len = ffi.new('size_t[1]', ffi.sizeof('int'))
+    local len = ffi.new('socklen_t[1]', ffi.sizeof('int'))
     if ffi.C.getsockopt(fd, level, opt, value, len) == 0 and len[0] == 4 then
         itype = tonumber(value[0])
     end
