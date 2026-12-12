@@ -650,6 +650,28 @@ err:
 	diag_raise();
 }
 
+/** Return the name of a replication mode. */
+static const char *
+replication_mode_str(enum replication_mode mode)
+{
+	return mode == REPLICATION_MODE_SYNC ? "sync" :
+		mode == REPLICATION_MODE_ASYNC ? "async" : "legacy";
+}
+
+int
+applier_check_replication_mode(const struct applier *applier)
+{
+	enum replication_mode remote =
+		(enum replication_mode)applier->ballot.replication_mode;
+	if (replication_mode == REPLICATION_MODE_LEGACY ||
+	    remote == REPLICATION_MODE_LEGACY || remote == replication_mode)
+		return 0;
+	diag_set(ClientError, ER_REPLICATION_MODE_MISMATCH,
+		 replication_mode_str(replication_mode),
+		 replication_mode_str(remote));
+	return -1;
+}
+
 /**
  * Connect to a remote host and authenticate the client.
  */
@@ -726,6 +748,8 @@ applier_connect(struct applier *applier)
 	fiber_wakeup(applier->ballot_watcher);
 
 	applier_wait_first_ballot(applier);
+	if (applier_check_replication_mode(applier) != 0)
+		diag_raise();
 
 	applier_set_state(applier, APPLIER_CONNECTED);
 
@@ -1404,9 +1428,30 @@ apply_synchro_req_cb(struct journal_entry *entry)
 	fiber_wakeup(synchro_entry->owner);
 }
 
+/**
+ * A relay may forward another instance's rows. Only the originator's ballot
+ * tells whether dedicated mode checks can be used during a rolling upgrade.
+ */
+static bool
+replica_has_replication_mode(uint32_t replica_id)
+{
+	struct replica *replica = replica_by_id(replica_id);
+	return replica != NULL && replica->applier != NULL &&
+		replica->applier->ballot.replication_mode !=
+		REPLICATION_MODE_LEGACY;
+}
+
 static int
 apply_synchro_req(uint32_t replica_id, struct xrow_header *row, struct synchro_request *req)
 {
+	/* JOIN metadata and local recovery use txn_limbo_process() directly. */
+	if (replication_mode == REPLICATION_MODE_ASYNC &&
+	    row->type == IPROTO_RAFT_PROMOTE &&
+	    replica_has_replication_mode(row->replica_id)) {
+		diag_set(ClientError, ER_UNSUPPORTED, "Replication",
+			 "promotion in async mode");
+		return -1;
+	}
 	struct replica_cb_data rcb_data;
 	struct synchro_entry entry;
 	/*
@@ -1545,7 +1590,7 @@ apply_plain_tx(uint32_t replica_id, struct stailq *rows)
 	 * for the last txn row.
 	 */
 	if ((item->row.flags & IPROTO_FLAG_WAIT_ACK) != 0)
-		box_txn_make_sync();
+		txn_set_xrow_flags(IPROTO_FLAG_WAIT_ACK);
 	size_t size;
 	struct trigger *on_rollback, *on_wal_write;
 	on_rollback = region_alloc_object(&txn->region, typeof(*on_rollback),
@@ -1594,6 +1639,26 @@ applier_synchro_filter_tx(struct stailq *rows)
 		rows, struct applier_tx_row, next)->row;
 	if (!iproto_type_is_dml(row->type))
 		return 0;
+	if (replica_has_replication_mode(row->replica_id)) {
+		if (replication_mode == REPLICATION_MODE_ASYNC &&
+		    (row->wait_sync || row->wait_ack)) {
+			diag_set(ClientError, ER_UNSUPPORTED, "Replication",
+				 "synchronous transaction in async mode");
+			return -1;
+		}
+		if (replication_mode == REPLICATION_MODE_SYNC &&
+		    !row->wait_ack) {
+			struct applier_tx_row *item;
+			stailq_foreach_entry(item, rows, next) {
+				if (item->row.type == IPROTO_NOP)
+					continue;
+				diag_set(ClientError, ER_UNSUPPORTED,
+					 "Replication",
+					 "async transaction in sync mode");
+				return -1;
+			}
+		}
+	}
 
 	txn_limbo_lock(&txn_limbo);
 	auto guard = make_scoped_guard([] {
@@ -2688,6 +2753,8 @@ applier_f(va_list ap)
 				 */
 				applier_next_state = APPLIER_LOADING;
 			} else if (e->errcode() == ER_CFG ||
+				   e->errcode() ==
+				   ER_REPLICATION_MODE_MISMATCH ||
 				   e->errcode() == ER_ACCESS_DENIED ||
 				   e->errcode() == ER_NO_SUCH_USER ||
 				   e->errcode() == ER_CREDS_MISMATCH) {

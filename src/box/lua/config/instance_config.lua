@@ -43,6 +43,14 @@ local enterprise_edition = schema._enterprise_edition
 --   `true` if the option can only be set at first box.cfg() call
 --   and cannot be changed by a subsequent box.cfg() call.
 --
+-- * apply_stage (function)
+--
+--   Currently supported only for compat options. Select the applier stage on
+--   reload: 'stage_1' before box.cfg(), or 'stage_2' after it. The argument is
+--   the desired effective value ('old' or 'new'). Without this annotation,
+--   'stage_1' is used. On startup, all compat options are applied before the
+--   initial box.cfg() regardless of the annotation.
+--
 -- * allowed_values
 --
 --   A list of allowed values.
@@ -338,6 +346,18 @@ end
 
 local function feedback_apply_default_if(_data, _w)
     return box.internal.feedback_daemon ~= nil
+end
+
+--
+-- The coordinator may manage several replicasets. Derive the synchronous
+-- policy from the managed replicaset's configuration.
+--
+local function is_supervised_sync(self, iconfig, replicaset_name)
+    if self:get(iconfig, 'compat.box_cfg_replication_mode') == 'new' then
+        return self:get(iconfig, 'replication.mode') == 'sync'
+    end
+    return self:get(iconfig,
+        {'failover', 'replicasets', replicaset_name, 'synchro_mode'}) == true
 end
 
 return schema.new('instance_config', schema.record({
@@ -1289,6 +1309,11 @@ return schema.new('instance_config', schema.record({
         }),
     }),
     replication = schema.record({
+        mode = schema.enum({'async', 'sync'}, {
+            default = 'async',
+            box_cfg = 'replication_mode',
+            validate = validators['replication.mode'],
+        }),
         failover = schema.enum({
             -- No failover ('off').
             --
@@ -2326,6 +2351,18 @@ return schema.new('instance_config', schema.record({
     }),
     -- Compatibility options.
     compat = schema.record({
+        box_cfg_replication_mode = schema.enum({'old', 'new'}, {
+            default = 'old',
+            validate = validators['compat.box_cfg_replication_mode'],
+            --
+            -- New compat checks mode and election settings, so enable it after
+            -- box.cfg() prepares them. Restore old compat first to allow
+            -- combinations that the new rules would reject.
+            --
+            apply_stage = function(value)
+                return value == 'new' and 'stage_2' or 'stage_1'
+            end,
+        }),
         json_escape_forward_slash = schema.enum({
             'old',
             'new',
@@ -2538,6 +2575,7 @@ return schema.new('instance_config', schema.record({
         base_dir = base_dir,
         prepare_file_path = prepare_file_path,
         enhance_uri_ssl_params = enhance_uri_ssl_params,
+        is_supervised_sync = is_supervised_sync,
     },
     _extra_annotations = {
         descriptions = descriptions.instance_descriptions,

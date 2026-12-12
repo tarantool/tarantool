@@ -32,7 +32,7 @@ local supervised_error_t = textutils.toline([[
     replication.election_mode = %q is set for instance
     "instance-004" of replicaset "replicaset-001" of group
     "group-001", but this option is to be deduced from
-    failover.replicasets.replicaset-001.synchro_mode when
+    failover.replicasets.replicaset-001.synchro_mode and replication.anon when
     replication.failover = "supervised"; the suggestion is to
     leave the replication.election_mode option unset
 ]])
