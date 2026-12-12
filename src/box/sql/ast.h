@@ -847,6 +847,15 @@ ast_expr_new_function(struct region *region, const struct Token *name,
 		      bool is_distinct, struct ast_expr_list *args);
 
 /**
+ * Create a SUBSTRING call expression, desugared into the built-in SUBSTR.
+ * The name is validated; on mismatch the parser is aborted.
+ *
+ * Return NULL on error.
+ */
+struct ast_expr *
+ast_expr_new_substring(struct sql_parser_context *ctx, const struct Token *name,
+		struct ast_expr *str, struct ast_expr *start, struct ast_expr *length);
+/**
  * Create an IN expression. Either the list of values or the subquery is
  * given, or none of them for an empty list of values.
  */

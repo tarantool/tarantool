@@ -1872,6 +1872,7 @@ static struct sql_func_dictionary dictionaries[] = {
 	{"ROW_COUNT", 0, 0, 0, true, 0, NULL},
 	{"SOUNDEX", 1, 1, 0, true, 0, NULL},
 	{"SUBSTR", 2, 3, SQL_FUNC_DERIVEDCOLL, true, 0, NULL},
+	{"SUBSTRING", 2, 3, SQL_FUNC_DERIVEDCOLL, true, 0, NULL},
 	{"SUM", 1, 1, SQL_FUNC_AGG, false, 0, NULL},
 	{"TOTAL", 1, 1, SQL_FUNC_AGG, false, 0, NULL},
 	{"TRIM", 1, 3, SQL_FUNC_DERIVEDCOLL, true, 0, NULL},
@@ -2418,6 +2419,16 @@ sql_built_in_functions_cache_init(void)
 	name = "CHAR_LENGTH";
 	struct sql_func_dictionary *dict_original = built_in_func_get(name,
 								      NULL);
+	dict->count = dict_original->count;
+	dict->functions = dict_original->functions;
+	/*
+ 	* Initialization of SUBSTRING() function, which is actually
+ 	* another name for SUBSTR().
+ 	*/
+	name = "SUBSTRING";
+	dict = built_in_func_get(name, NULL);
+	name = "SUBSTR";
+	dict_original = built_in_func_get(name, NULL);
 	dict->count = dict_original->count;
 	dict->functions = dict_original->functions;
 }
