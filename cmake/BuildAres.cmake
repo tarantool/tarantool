@@ -17,6 +17,21 @@ macro(ares_build)
     # Tarantool is built as a position-independent executable (PIE), which
     # requires static libraries linked into it to be position-independent.
     list(APPEND ARES_CMAKE_FLAGS "-DCARES_STATIC_PIC=ON")
+    # Symbol hiding is for shared libraries; we build a static one.
+    list(APPEND ARES_CMAKE_FLAGS "-DCARES_SYMBOL_HIDING=OFF")
+    # Thread safety: switches the internal mutex primitives from no-ops
+    # to real ones (per-channel locking) and adds pthread to the link.
+    # Redundant for us -- tarantool uses it from a single thread -- but
+    # harmless: without contention lock/unlock takes no syscalls and is
+    # cheap.
+    list(APPEND ARES_CMAKE_FLAGS "-DCARES_THREADS=ON")
+    # We don't need code coverage for the library.
+    list(APPEND ARES_CMAKE_FLAGS "-DCARES_COVERAGE=OFF")
+    # Warnings inside the library are not errors.
+    list(APPEND ARES_CMAKE_FLAGS "-DCARES_WERROR=OFF")
+    # The entropy fallback for platforms without
+    # getrandom()/arc4random_buf()/RtlGenRandom().
+    list(APPEND ARES_CMAKE_FLAGS "-DCARES_RANDOM_FILE=/dev/urandom")
     # Even though we set the external project's install dir
     # below, we still need to pass the corresponding install
     # prefix via cmake arguments.
