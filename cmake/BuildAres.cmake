@@ -28,6 +28,14 @@ macro(ares_build)
     list(APPEND ARES_CMAKE_FLAGS "-DCMAKE_INSTALL_INCLUDEDIR=include")
     list(APPEND ARES_CMAKE_FLAGS "-DCMAKE_INSTALL_BINDIR=bin")
 
+    # Don't build tests: we only need the static library.
+    list(APPEND ARES_CMAKE_FLAGS "-DCARES_BUILD_TESTS=OFF")
+    list(APPEND ARES_CMAKE_FLAGS "-DCARES_BUILD_CONTAINER_TESTS=OFF")
+
+    # Create installation target (we take the library from the installation
+    # path).
+    list(APPEND ARES_CMAKE_FLAGS "-DCARES_INSTALL=ON")
+
     list(APPEND ARES_CMAKE_FLAGS "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}")
     list(APPEND ARES_CMAKE_FLAGS "-DCMAKE_LINKER=${CMAKE_LINKER}")
     list(APPEND ARES_CMAKE_FLAGS "-DCMAKE_AR=${CMAKE_AR}")
