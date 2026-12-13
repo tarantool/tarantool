@@ -2,7 +2,7 @@
 # 1. https://github.com/tarantool/tarantool/wiki/Dependency-Management
 dependencies:
   - name: c-ares
-    version: 1.18.1
+    version: 1.34.9
   - name: c-dt
     version: 753d528649b2cdecf346df71eacd0f14abcc29c5
   - name: decNumber
