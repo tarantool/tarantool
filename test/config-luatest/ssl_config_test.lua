@@ -395,9 +395,12 @@ local function server_set_net_box_opts(server, opts)
     server.net_box_uri = server_net_box_uri_with_opts(server, opts)
 end
 
-local function cluster_zero_net_box(cluster)
-    checks('table')
-    cluster:each(function(server) server.net_box = nil end)
+local function cluster_zero_net_box(cluster, do_reconnect)
+    checks('table', '?boolean')
+    cluster:each(function(server)
+        server.net_box = nil
+        if do_reconnect then server:connect_net_box() end
+    end)
 end
 
 local function cluster_set_net_box_opts(cluster, opts)
@@ -436,17 +439,59 @@ local function cluster_wait_until_ready(cluster, level)
     end
 end
 
-local function cluster_reload(cluster, new_config, net_box_conn_opts)
-    checks('table', '?table', '?table')
-    cluster:reload(new_config)
-    if cluster.test.debug_log_conf then
-        log.info("cluster conf reloaded:\n%s", yaml.encode(new_config))
+-- Returns nil on success, or a table of errors per instance.
+---@return nil | table<string, any>
+local function cluster_reload(cluster, new_config, net_box_conn_opts,
+    reconnect_on_error)
+    checks('table', '?table', '?table', '?boolean')
+    -- Cluster:reload() doesn't support erroneous reloading for all instances
+    -- and can't emulate centralized config storage in such a case.
+    -- Also, Cluster lacks a method to write the config file, so the test
+    -- first tries to write and apply via reload(), then manually reloads
+    -- each instance on error.
+    local ok, _, errors
+    ok, _ = pcall(cluster.reload, cluster, new_config)
+    assert(ok or net_box_conn_opts == nil,
+        'if the test expects the reload to fail,' ..
+        ' it may not pass new connection options')
+    if not ok then
+        -- When an error is raised by the `iproto.listen` option applier,
+        -- the rollback to its old value is executed. After a successful
+        -- rollback, new listen sockets have no clients.
+        -- **The corner case**. The test runs inside Docker on a MacOS
+        -- host with (Ubuntu) Linux. The Unix socket path is on a host
+        -- directory mounted via VirtioFS.
+        -- In this case the unlinking/rebinding of the Unix socket after
+        -- the second failure fails with EOPNOTSUPP 'Operation not supported'.
+        -- A client connection to the socket beforehand avoids this.
+        if reconnect_on_error then cluster_zero_net_box(cluster, true) end
+        -- Reload instances and collect errors.
+        errors = {}
+        cluster:each(function(iserver)
+            local ok2, err2
+            ok2, err2 = iserver:exec(function()
+                local cfg = require('config')
+                local ok3, err3 = pcall(cfg.reload, cfg)
+                return ok3, err3
+            end)
+            if not ok2 then
+                assert(err2 ~= nil)
+                errors[iserver.alias] = err2
+            end
+        end)
     end
+    if cluster.test.debug_log_conf then
+        log.info("cluster conf reloaded:\nerrors:\n%sconfig:\n%s",
+            yaml.encode(errors), yaml.encode(new_config))
+    end
+    -- Reconnect with the new listen URI and wait for readiness
+    -- on a successful reload.
     if net_box_conn_opts ~= nil then
         cluster_zero_net_box(cluster)
         cluster_set_net_box_opts(cluster, net_box_conn_opts)
         cluster_wait_until_ready(cluster, 1)
     end
+    return errors
 end
 
 local function cluster_add_package_path(cl, path)
@@ -1689,3 +1734,123 @@ g.test_second_reload_keeps_term = function()
 end
 
 -- }}} Deferred replication reconnect tests.
+
+-- {{{ Rollback tests.
+
+-- Verify that a failed iproto.listen reload caused by an invalid SSL
+-- certificate is rolled back to the previously working value if the old
+-- and new certificate paths (the old and new URI) differ.
+g.test_rollback_ok_iproto_listen_failed_cert_new = function()
+    local instances = {'i1', 'i2'}
+    local old_ok_param = CERTS.CA1_S1
+    local cfg = cbuilder:new(cluster_config_base({instances = instances}))
+        :set_global_option('iproto.listen', {SSL_SOCK})
+        :set_global_option('iproto.ssl', old_ok_param)
+        :config()
+    local cl = cluster_new(cfg)
+    cl:start({wait_until_ready = false})
+    cluster_set_net_box_opts(cl, CERTS.CA1_C1)
+    cluster_wait_until_ready(cl)
+    cluster_wait_for_fullmesh(cl)
+    -- Collect old URIs.
+    local old_uri = {}
+    cl:each(function(srv)
+        old_uri[srv.alias] = {
+            uri = server_net_box_uri_with_opts(srv, CERTS.CA1_C1),
+            creds = srv.net_box_credentials,
+        }
+    end)
+
+    local bad_new_param = table.deepcopy(old_ok_param)
+    bad_new_param.ssl_cert = bad_new_param.ssl_key
+    local cfg_bad = cbuilder:new(cfg)
+        :set_global_option('iproto.ssl', bad_new_param)
+        :config()
+    local errors = cluster_reload(cl, cfg_bad, nil, true)
+    local error_instances = {}
+    for alias, err in pairs(errors) do
+        table.insert(error_instances, alias)
+        t.assert_equals('SSLError', err.type)
+        t.assert_str_contains(err.message, 'Error loading SSL certificate')
+    end
+    t.assert_items_equals(error_instances, instances,
+        'expect an error on all instances')
+    -- Check the cluster is ready after the erroneous reconfig.
+    cluster_wait_for_fullmesh(cl)
+
+    -- Check connect via old URIs.
+    cl:each(function(srv)
+        local u = old_uri[srv.alias]
+        local conn = netbox.connect(u.uri, u.creds)
+        utils.conn_checkers.assert_conn_active(conn)
+    end)
+
+    cl:drop()
+end
+
+g.after_test('test_rollback_fail_iproto_listen_failed_cert_inplace',
+function(g)
+    if g.inplace_tmp_dir ~= nil then
+        fio.rmtree(g.inplace_tmp_dir)
+        g.inplace_tmp_dir = nil
+    end
+end)
+
+-- Verify that a failed iproto.listen reload caused by an invalid SSL
+-- certificate fails to roll back if the old and new certificate paths
+-- (the old and new URI) are the same.
+-- The cluster instances stop serving.
+g.test_rollback_fail_iproto_listen_failed_cert_inplace = function()
+    -- A temp copy of the server certificate, corrupted in place (the
+    -- same file name). The key file is used as-is and stays valid.
+    g.inplace_tmp_dir = fio.tempdir()
+    local tmp_server_cert = fio.pathjoin(g.inplace_tmp_dir, 'server.crt')
+    t.assert(fio.copyfile(CA1_SERVER1_CERT_FILE, tmp_server_cert))
+
+    local server_ssl = {
+        ca_file = CA1_FILE,
+        ssl_cert = tmp_server_cert,
+        ssl_key = CA1_SERVER1_KEY_FILE,
+    }
+
+    local instances = {'i1', 'i2'}
+    local cfg = cbuilder:new(cluster_config_base({instances = instances}))
+        :set_global_option('iproto.listen', {SSL_SOCK})
+        :set_global_option('iproto.ssl', server_ssl)
+        :config()
+    local cl = cluster_new(cfg, {debug_log_conf = true})
+    cl:start({wait_until_ready = false})
+    cluster_set_net_box_opts(cl, CERTS.CA1_C1)
+    cluster_wait_until_ready(cl)
+    cluster_wait_for_fullmesh(cl)
+    -- Collect old URIs.
+    local old_uri = {}
+    cl:each(function(srv)
+        old_uri[srv.alias] = {
+            uri = server_net_box_uri_with_opts(srv, CERTS.CA1_C1),
+            creds = srv.net_box_credentials,
+        }
+    end)
+
+    t.assert(fio.copyfile(CA1_SERVER1_KEY_FILE, tmp_server_cert))
+    local errors = cluster_reload(cl, cfg, nil, false)
+    local error_instances = {}
+    for alias, err in pairs(errors) do
+        table.insert(error_instances, alias)
+        t.assert_equals('SSLError', err.type)
+        t.assert_str_contains(err.message, 'Error loading SSL certificate')
+    end
+    t.assert_items_equals(error_instances, instances,
+        'expect an error on all instances')
+
+    -- Check connect via old URIs.
+    cl:each(function(srv)
+        local u = old_uri[srv.alias]
+        local conn = netbox.connect(u.uri, u.creds)
+        utils.conn_checkers.assert_conn_error(conn)
+    end)
+
+    cl:drop()
+end
+
+-- }}} Rollback tests.
