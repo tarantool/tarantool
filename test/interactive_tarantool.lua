@@ -358,6 +358,20 @@ function M._new_internal(opts)
         stdout = popen.opts.PIPE,
         stderr = popen.opts.PIPE,
         env = fun.chain({
+            -- popen replaces the child's environment rather than
+            -- extending it; inherited variables are added
+            -- explicitly.
+            --
+            -- ASAN/LSAN options contain leak suppressions and
+            -- other settings. Without them a LeakSanitizer report
+            -- on exit may exceed the stderr pipe buffer, and the
+            -- child blocks writing it.
+            --
+            -- new() starts the stderr reader fiber; new_debugger()
+            -- does not.
+            ASAN_OPTIONS = os.getenv('ASAN_OPTIONS'),
+            LSAN_OPTIONS = os.getenv('LSAN_OPTIONS'),
+        }, {
             -- Don't know why, but without defined TERM environment
             -- variable readline doesn't accept INPUTRC environment
             -- variable.
