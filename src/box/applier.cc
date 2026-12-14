@@ -788,21 +788,15 @@ applier_wait_snapshot(struct applier *applier)
 	 */
 	applier->row_count = 0;
 
-	/**
-	 * Tarantool < 1.7.0: if JOIN is successful, there is no "OK"
-	 * response, but a stream of rows from checkpoint.
-	 */
-	if (applier->version_id >= version_id(1, 7, 0)) {
-		/* Decode JOIN/FETCH_SNAPSHOT response */
-		coio_read_xrow(io, ibuf, &row);
-		if (iproto_type_is_error(row.type)) {
-			xrow_decode_error_xc(&row); /* re-throw error */
-		} else if (row.type != IPROTO_OK) {
-			tnt_raise(ClientError, ER_UNKNOWN_REQUEST_TYPE,
-				  (uint32_t) row.type);
-		}
-		xrow_decode_vclock_ignore0_xc(&row, &vclock);
+	/* Decode JOIN/FETCH_SNAPSHOT response */
+	coio_read_xrow(io, ibuf, &row);
+	if (iproto_type_is_error(row.type)) {
+		xrow_decode_error_xc(&row); /* re-throw error */
+	} else if (row.type != IPROTO_OK) {
+		tnt_raise(ClientError, ER_UNKNOWN_REQUEST_TYPE,
+			  (uint32_t)row.type);
 	}
+	xrow_decode_vclock_ignore0_xc(&row, &vclock);
 
 	coio_read_xrow(io, ibuf, &row);
 	if (row.type == IPROTO_JOIN_META) {
@@ -847,14 +841,6 @@ applier_wait_snapshot(struct applier *applier)
 						     applier->row_count / 1e6);
 			}
 		} else if (row.type == IPROTO_OK) {
-			if (applier->version_id < version_id(1, 7, 0)) {
-				/*
-				 * This is the start vclock if the
-				 * server is 1.6. In 1.7+ this vclock
-				 * is not used.
-				 */
-				xrow_decode_vclock_ignore0_xc(&row, &vclock);
-			}
 			break; /* end of stream */
 		} else if (iproto_type_is_error(row.type)) {
 			xrow_decode_error_xc(&row);  /* rethrow error */
@@ -1048,14 +1034,6 @@ applier_thread_release_arrow(struct applier *applier)
 static void
 applier_wait_register(struct applier *applier)
 {
-	/*
-	 * Tarantool < 1.7.0: there is no "final join" stage.
-	 * Proceed to "subscribe" and do not finish bootstrap
-	 * until replica id is received.
-	 */
-	if (applier->version_id < version_id(1, 7, 0))
-		return;
-
 	uint64_t next_log_cnt =
 		applier->row_count + ROWS_PER_LOG -
 		applier->row_count % ROWS_PER_LOG;
@@ -1138,7 +1116,6 @@ applier_join(struct applier *applier)
 	/* Send JOIN request */
 	struct iostream *io = &applier->io;
 	struct xrow_header row;
-	uint64_t prev_row_count;
 	struct join_request req;
 	memset(&req, 0, sizeof(req));
 	req.instance_uuid = INSTANCE_UUID;
@@ -1156,16 +1133,7 @@ applier_join(struct applier *applier)
 
 	applier_set_state(applier, APPLIER_FINAL_JOIN);
 
-	prev_row_count = applier->row_count;
 	applier_wait_register(applier);
-	if (applier->row_count == prev_row_count) {
-		/*
-		 * We didn't receive any rows during registration.
-		 * Proceed to "subscribe" and do not finish bootstrap
-		 * until replica id is received.
-		 */
-		return;
-	}
 
 	say_info("final data received");
 
@@ -1950,13 +1918,6 @@ applier_process_batch(struct cmsg *base)
 		} else if (applier_apply_tx(applier, &tx->rows) != 0) {
 			diag_raise();
 		}
-		if (applier->state == APPLIER_FINAL_JOIN &&
-		    instance_id != REPLICA_ID_NIL) {
-			say_info("final data received");
-			applier_set_state(applier, APPLIER_JOINED);
-			applier_set_state(applier, APPLIER_READY);
-			applier_set_state(applier, APPLIER_FOLLOW);
-		}
 	}
 
 	/* Return the message to applier thread. */
@@ -2488,26 +2449,17 @@ applier_subscribe(struct applier *applier)
 	 * the binary log.
 	 */
 
-	if (applier->state == APPLIER_READY) {
-		/*
-		 * Tarantool < 1.7.7 does not send periodic heartbeat
-		 * messages so we cannot enable applier synchronization
-		 * for it without risking getting stuck in the 'orphan'
-		 * mode until a DML operation happens on the master.
-		 */
-		if (applier->version_id >= version_id(1, 7, 7))
-			applier_set_state(applier, APPLIER_SYNC);
-		else
-			applier_set_state(applier, APPLIER_FOLLOW);
-	} else {
-		/*
-		 * Tarantool < 1.7.0 sends replica id during
-		 * "subscribe" stage. We can't finish bootstrap
-		 * until it is received.
-		 */
-		assert(applier->state == APPLIER_FINAL_JOIN);
-		assert(applier->version_id < version_id(1, 7, 0));
-	}
+	assert(applier->state == APPLIER_READY);
+	/*
+	 * Tarantool < 1.7.7 does not send periodic heartbeat
+	 * messages so we cannot enable applier synchronization
+	 * for it without risking getting stuck in the 'orphan'
+	 * mode until a DML operation happens on the master.
+	 */
+	if (applier->version_id >= version_id(1, 7, 7))
+		applier_set_state(applier, APPLIER_SYNC);
+	else
+		applier_set_state(applier, APPLIER_FOLLOW);
 
 	/* Re-enable warnings after successful execution of SUBSCRIBE */
 	applier->last_logged_errcode = 0;
