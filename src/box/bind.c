@@ -39,6 +39,7 @@
 #include "mp_datetime.h"
 #include "mp_decimal.h"
 #include "mp_uuid.h"
+#include "box/session.h"
 
 int
 sql_bind(struct Vdbe *stmt, const struct sql_bind *bind, uint32_t bind_count)
@@ -235,15 +236,19 @@ sql_bind_column(struct Vdbe *stmt, const struct sql_bind *p, uint32_t pos)
 	return 0;
 }
 
-uint32_t
+int
 sql_bind_lookup(const struct sql_bind *bind, uint32_t bind_count,
-		const char *name)
+		const char *name, uint32_t *pos)
 {
 	for (uint32_t i = 0; i < bind_count; i++) {
 		uint32_t len = bind[i].name_len;
 		if (bind[i].name != NULL &&
-		    strncmp(name, bind[i].name, len) == 0 && name[len] == 0)
-			return i + 1;
+		    strncmp(name, bind[i].name, len) == 0 && name[len] == 0) {
+			*pos = i + 1;
+			return 0;
+		}
 	}
+	if ((current_session()->sql_flags & SQL_NamedVarDefaultNull) == 0)
+		return -1;
 	return 0;
 }

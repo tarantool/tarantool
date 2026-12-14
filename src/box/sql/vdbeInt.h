@@ -312,6 +312,14 @@ struct Vdbe {
 	 * Each element of array consists of a name and a value.
 	 */
 	const struct sql_bind *bind;
+	/**
+	 * Result of check on mix anonymous bind variables
+	 * with named or nimbered.
+	 * Used during the execute phase,
+	 * provided the `sql_mixed_anon_vars = true` option was set
+	 * during the prepare phase.
+	 */
+	bool bind_vars_mixed;
 };
 
 /*
