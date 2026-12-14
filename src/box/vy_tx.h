@@ -213,7 +213,7 @@ vy_tx_is_prepared_ok(struct vy_tx *tx)
 	case TXN_ISOLATION_LINEARIZABLE:
 		return false;
 	case TXN_ISOLATION_BEST_EFFORT:
-		return !stailq_empty(&tx->txn->stmts);
+		return txn_has_flag(tx->txn, TXN_HAS_STARTED_STMT);
 	default:
 		unreachable();
 	}

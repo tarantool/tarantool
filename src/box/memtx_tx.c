@@ -3869,9 +3869,10 @@ detect_whether_prepared_ok(struct txn *txn, struct space *space)
 	 * transaction is read-only or not. For read only (including autocommit
 	 * select, that is txn == NULL) we should see only confirmed changes,
 	 * ignoring prepared. For read-write transaction we should see prepared
-	 * changes in order to avoid conflicts.
+	 * changes in order to avoid conflicts. Once a write statement has
+	 * started, rolling it back must not change this visibility.
 	 */
-	return !stailq_empty(&txn->stmts);
+	return txn_has_flag(txn, TXN_HAS_STARTED_STMT);
 }
 
 /**

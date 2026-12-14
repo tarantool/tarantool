@@ -132,6 +132,11 @@ enum txn_flag {
 	 * read-only so no writes should be committed.
 	 */
 	TXN_IS_ABORTED_RO_NODE = 0x2000,
+	/**
+	 * Transaction has started a write statement. Stays set after rollback
+	 * to preserve prepared changes visibility with best-effort isolation.
+	 */
+	TXN_HAS_STARTED_STMT = 0x4000,
 };
 
 enum {
