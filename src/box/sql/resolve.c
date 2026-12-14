@@ -1242,7 +1242,6 @@ resolveSelectStep(Walker * pWalker, Select * p)
 		/* Set up the local name-context to pass to sqlResolveExprNames() to
 		 * resolve the result-set expression list.
 		 */
-		bool is_all_select_agg = true;
 		sNC.ncFlags = NC_AllowAgg;
 		sNC.pSrcList = p->pSrc;
 		sNC.pNext = pOuterNC;
@@ -1255,7 +1254,6 @@ resolveSelectStep(Walker * pWalker, Select * p)
 				return WRC_Abort;
 			if ((sNC.ncFlags & NC_HasAgg) == 0 &&
 			    !sqlExprIsConstantOrFunction(item->pExpr)) {
-				is_all_select_agg = false;
 				sNC.ncFlags |= has_agg_flag;
 				break;
 			}
@@ -1266,7 +1264,6 @@ resolveSelectStep(Walker * pWalker, Select * p)
 		 * and do not care about flags anymore.
 		 */
 		for (; i < p->pEList->nExpr; ++i, ++item) {
-			assert(! is_all_select_agg);
 			if (sqlResolveExprNames(&sNC, item->pExpr) != 0)
 				return WRC_Abort;
 		}
@@ -1307,8 +1304,7 @@ resolveSelectStep(Walker * pWalker, Select * p)
 		 */
 		if (p->pHaving != NULL && pGroupBy == NULL) {
 			sNC.ncFlags |= NC_AllowAgg;
-			if (is_all_select_agg &&
-			    sqlResolveExprNames(&sNC, p->pHaving) != 0)
+			if (sqlResolveExprNames(&sNC, p->pHaving) != 0)
 				return WRC_Abort;
 			if ((sNC.ncFlags & NC_HasAgg) == 0 ||
 			    (sNC.ncFlags & NC_HasUnaggregatedId) != 0) {
