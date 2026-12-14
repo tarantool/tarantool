@@ -188,6 +188,12 @@ sql_pragma_index_info(struct Parse *parse, const struct space *space,
 		else
 			c_n = "BINARY";
 		uint32_t fieldno = part->fieldno;
+		if (space->def->field_count == 0) {
+			diag_set(ClientError, ER_WRONG_SPACE_FORMAT,
+				 fieldno, "space without format");
+			parse->is_aborted = true;
+			return;
+		}
 		enum field_type type = space->def->fields[fieldno].type;
 		sqlVdbeMultiLoad(v, 1, "iisiss", i, fieldno,
 				     space->def->fields[fieldno].name,

@@ -154,3 +154,19 @@ g.test_on_conflict = function(cg)
         t.assert_str_contains(err.message, exp_err)
     end)
 end
+
+--
+-- Make sure that PRAGMA index_indo on a space without format
+-- doesn't led to crash.
+--
+g.test_13358_pragma_index_info_on_a_space_without_format = function(cg)
+    cg.server:exec(function()
+        box.schema.space.create('nofmt'):create_index('pk')
+
+        local exp_err = "Wrong space format field 0: space without format"
+        local _, err = box.execute([[PRAGMA index_info(nofmt.pk);]])
+        t.assert_equals(tostring(err), exp_err)
+
+        box.space.nofmt:drop()
+    end)
+end
