@@ -902,14 +902,7 @@ heightOfSelect(Select * p, int *pnHeight)
 	}
 }
 
-/*
- * Set the Expr.nHeight variable in the structure passed as an
- * argument. An expression with no children, Expr.pList or
- * Expr.pSelect member has a height of 1. Any other expression
- * has a height equal to the maximum height of any other
- * referenced Expr plus one.
- */
-static void
+void
 exprSetHeight(Expr * p)
 {
 	int nHeight = 0;

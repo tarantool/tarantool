@@ -75,6 +75,7 @@ walkExpr(Walker * pWalker, Expr * pExpr)
 		if (sqlWalkExprList(pWalker, pExpr->x.pList))
 			return WRC_Abort;
 	}
+	exprSetHeight(pExpr);
 	return WRC_Continue;
 }
 
