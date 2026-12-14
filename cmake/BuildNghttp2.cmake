@@ -25,6 +25,19 @@ macro(nghttp2_build)
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DENABLE_HTTP3:BOOL=OFF")
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DENABLE_DOC:BOOL=OFF")
 
+    # The following CMake options affect only the tools, not the library.
+    #
+    # The WITH_JEMALLOC and WITH_LIBXML2 CMake options are defined and never
+    # read from anywhere. Pass them for completeness.
+    #
+    # NB: The jemalloc/libxml2 autodetection *affects* the tools: don't confuse
+    # HAVE_JEMALLOC and HAVE_LIBXML2 with the WITH_* options.
+    list(APPEND NGHTTP2_CMAKE_FLAGS "-DWITH_JEMALLOC:BOOL=OFF")
+    list(APPEND NGHTTP2_CMAKE_FLAGS "-DWITH_LIBXML2:BOOL=OFF")
+    list(APPEND NGHTTP2_CMAKE_FLAGS "-DWITH_LIBBPF:BOOL=OFF")
+    list(APPEND NGHTTP2_CMAKE_FLAGS "-DWITH_MRUBY:BOOL=OFF")
+    list(APPEND NGHTTP2_CMAKE_FLAGS "-DWITH_NEVERBLEED:BOOL=OFF")
+
     # Even though we set the external project's install dir
     # below, we still need to pass the corresponding install
     # prefix via cmake arguments.
