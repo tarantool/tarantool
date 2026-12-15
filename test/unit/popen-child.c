@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <errno.h>
+#include <signal.h>
 
 static ssize_t
 read_safe(int pfd, char *dest, ssize_t bytes)
@@ -107,6 +108,16 @@ main(int argc, char *argv[])
 			exit(1);
 		}
 
+		exit(0);
+	}
+
+	if (!strcmp(argv[1], "check-sigchld")) {
+		struct sigaction sa;
+		if (sigaction(SIGCHLD, NULL, &sa) != 0 ||
+		    sa.sa_handler != SIG_DFL) {
+			fprintf(stderr, "Expected SIGCHLD to be SIG_DFL\n");
+			exit(1);
+		}
 		exit(0);
 	}
 

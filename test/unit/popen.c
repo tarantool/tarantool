@@ -193,7 +193,8 @@ popen_kill(void)
 	if (handle == NULL)
 		goto out;
 
-	rc = popen_send_signal(handle, SIGTERM);
+	/* The test runner may have passed down an ignored SIGTERM. */
+	rc = popen_send_signal(handle, SIGKILL);
 	ok(rc == 0, "popen_send_signal");
 	if (rc != 0)
 		goto out_kill;
@@ -212,6 +213,18 @@ out_kill:
 out:
 	footer();
 	check_plan();
+}
+
+static void
+popen_expect_success(struct popen_handle *handle)
+{
+	fail_unless(handle != NULL);
+	int state, exit_code;
+	wait_exit(handle, &state, &exit_code);
+	fail_unless(popen_delete(handle) == 0);
+	is(state, POPEN_STATE_EXITED, "child state is %s",
+	   popen_state_str(state));
+	is(exit_code, EXIT_SUCCESS, "child status is %d", exit_code);
 }
 
 static void
@@ -258,13 +271,25 @@ popen_restore_sigpipe_after_setup(void)
 	fail_unless(pthread_sigmask(SIG_SETMASK, &old_mask, NULL) == 0);
 	fail_unless(sigaction(SIGPIPE, &old_sa, NULL) == 0);
 
-	fail_unless(handle != NULL);
-	int state, exit_code;
-	wait_exit(handle, &state, &exit_code);
-	fail_unless(popen_delete(handle) == 0);
-	is(state, POPEN_STATE_EXITED, "child state is %s",
-	   popen_state_str(state));
-	is(exit_code, EXIT_SUCCESS, "child status is %d", exit_code);
+	popen_expect_success(handle);
+
+	footer();
+	check_plan();
+}
+
+static void
+popen_restore_sigchld(void)
+{
+	plan(2);
+	header();
+
+	char *child_argv[] = {popen_child_path, "check-sigchld", NULL};
+	struct popen_opts opts = {
+		.argv = child_argv,
+		.nr_argv = lengthof(child_argv),
+		.flags = POPEN_FLAG_RESTORE_SIGNALS,
+	};
+	popen_expect_success(popen_new(&opts));
 
 	footer();
 	check_plan();
@@ -273,13 +298,14 @@ popen_restore_sigpipe_after_setup(void)
 static int
 main_f(va_list ap)
 {
-	plan(4);
+	plan(5);
 	header();
 
 	popen_write_exit();
 	popen_read_exit();
 	popen_kill();
 	popen_restore_sigpipe_after_setup();
+	popen_restore_sigchld();
 
 	ev_break(loop(), EVBREAK_ALL);
 
@@ -306,6 +332,8 @@ main(int argc, char *argv[])
 			 "%s/test/unit/popen-child", getenv("BUILDDIR"));
 	}
 
+	/* Simulate a launcher that ignores SIGCHLD. */
+	fail_unless(signal(SIGCHLD, SIG_IGN) != SIG_ERR);
 	fiber_init(fiber_c_invoke);
 	popen_init();
 	coio_init();
