@@ -1035,21 +1035,21 @@ get_envp(struct popen_opts *opts)
 }
 
 /**
- * Reset signals to default before executing a program.
- *
- * FIXME: This is a code duplication fomr main.cc. Need to rework
- * signal handing otherwise it will become utter crap very fast.
+ * Reset Tarantool's handlers, but ignore SIGPIPE while the child can still
+ * write to the logger. The parent may have blocked SIGPIPE instead.
  */
-static void
-signal_reset(void)
+static int
+signal_reset_early(void)
 {
 	struct sigaction sa;
 	sigset_t sigset;
 
 	memset(&sa, 0, sizeof(sa));
 
-	/* Reset all signals to their defaults. */
 	sigemptyset(&sa.sa_mask);
+	sa.sa_handler = SIG_IGN;
+	if (sigaction(SIGPIPE, &sa, NULL) != 0)
+		return -1;
 	sa.sa_handler = SIG_DFL;
 
 	if (sigaction(SIGUSR1, &sa, NULL) == -1 ||
@@ -1060,15 +1060,27 @@ signal_reset(void)
 	    sigaction(SIGSEGV, &sa, NULL) == -1 ||
 	    sigaction(SIGFPE, &sa, NULL) == -1) {
 		say_error("child: sigaction failed");
-		_exit(errno);
+		return -1;
 	}
 
 	/* Unblock any signals blocked by libev */
 	sigfillset(&sigset);
 	if (pthread_sigmask(SIG_UNBLOCK, &sigset, NULL) == -1) {
 		say_error("child: SIG_UNBLOCK failed");
-		_exit(errno);
+		return -1;
 	}
+	return 0;
+}
+
+/**
+ * An ignored SIGPIPE survives execve(). Restore it after the last log write.
+ */
+static int
+signal_reset_late(void)
+{
+	struct sigaction sa = { .sa_handler = SIG_DFL };
+	sigemptyset(&sa.sa_mask);
+	return sigaction(SIGPIPE, &sa, NULL);
 }
 
 #if TARGET_OS_DARWIN
@@ -1378,13 +1390,9 @@ popen_new(struct popen_opts *opts)
 		if (log_fd >= 0)
 			log_set_fd(log_fd);
 
-		/*
-		 * Also don't forget to drop signal handlers
-		 * to default inside a child process since we're
-		 * inheriting them from a caller process.
-		 */
-		if (opts->flags & POPEN_FLAG_RESTORE_SIGNALS)
-			signal_reset();
+		if ((opts->flags & POPEN_FLAG_RESTORE_SIGNALS) &&
+		    signal_reset_early() != 0)
+			goto exit_child;
 
 		if (opts->flags & POPEN_FLAG_SETSID) {
 #if !TARGET_OS_DARWIN
@@ -1491,6 +1499,10 @@ popen_new(struct popen_opts *opts)
 		 */
 		if (log_fd >= 0)
 			log_set_fd(old_log_fd);
+
+		if ((opts->flags & POPEN_FLAG_RESTORE_SIGNALS) &&
+		    signal_reset_late() != 0)
+			goto exit_child;
 
 		if (opts->flags & POPEN_FLAG_SHELL)
 			execve(_PATH_BSHELL, opts->argv, envp);

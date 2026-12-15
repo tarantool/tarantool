@@ -11,6 +11,50 @@ ffi.cdef([[
     int pipe(int pipefd[2]);
 ]])
 
+local signal_setup = [[
+    local ffi = require('ffi')
+    local popen = require('popen')
+    ffi.cdef('typedef void (*popen_test_handler_t)(int);')
+    ffi.cdef('popen_test_handler_t signal(int, popen_test_handler_t);')
+    local sig = popen.signal
+    local ignore = ffi.cast('popen_test_handler_t', 1)
+    local function set_signal(signo, handler)
+        local old = ffi.C.signal(signo, handler)
+        assert(old ~= ffi.cast('popen_test_handler_t', -1))
+    end
+]]
+
+local function run_with_startup_signals(setup, script)
+    local launcher = signal_setup .. setup .. ([[
+        local ph = assert(popen.new({arg[-1], '-e', %q}, {
+            restore_signals = false,
+        }))
+        local status = assert(ph:wait())
+        ph:close()
+        assert(status.exit_code == 0, require('json').encode(status))
+    ]]):format(signal_setup .. script)
+    local ph = assert(popen.new({TARANTOOL_PATH, '-e', launcher}))
+    local status, err = ph:wait()
+    ph:close()
+    t.assert_covers(assert(status, err), {state = 'exited', exit_code = 0})
+end
+
+g.test_restore_sigpipe = function()
+    -- Make sure Tarantool itself is the process that ignores SIGPIPE.
+    run_with_startup_signals('set_signal(sig.SIGPIPE, nil)\n', [[
+        local argv = {'/bin/sh', '-c', 'kill -PIPE $$; exit 0'}
+        local ph = assert(popen.new(argv))
+        local status = assert(ph:wait())
+        ph:close()
+        assert(status.signo == sig.SIGPIPE, require('json').encode(status))
+
+        ph = assert(popen.new(argv, {restore_signals = false}))
+        status = assert(ph:wait())
+        ph:close()
+        assert(status.exit_code == 0, require('json').encode(status))
+    ]])
+end
+
 g.test_inherit_fds = function()
     t.assert_error_msg_equals(
         'popen.new: wrong parameter "opts.inherit_fds": ' ..
