@@ -55,6 +55,24 @@ g.test_restore_sigpipe = function()
     ]])
 end
 
+g.test_restore_startup_signal_dispositions = function()
+    run_with_startup_signals([[
+        set_signal(sig.SIGINT, ignore)
+        set_signal(sig.SIGPIPE, ignore)
+        set_signal(sig.SIGVTALRM, nil)
+    ]], [[
+        -- Change both dispositions after startup; restore_signals uses the
+        -- startup dispositions instead. SIGPIPE is restored separately.
+        set_signal(sig.SIGINT, nil)
+        set_signal(sig.SIGVTALRM, ignore)
+        local command = 'kill -INT $$; kill -PIPE $$; kill -VTALRM $$; exit 0'
+        local ph = assert(popen.new({'/bin/sh', '-c', command}))
+        local status = assert(ph:wait())
+        ph:close()
+        assert(status.signo == sig.SIGVTALRM, require('json').encode(status))
+    ]])
+end
+
 g.test_inherit_fds = function()
     t.assert_error_msg_equals(
         'popen.new: wrong parameter "opts.inherit_fds": ' ..

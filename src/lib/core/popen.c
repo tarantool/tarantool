@@ -27,6 +27,16 @@
 
 #define POPEN_WAIT_LEADERSHIP_DELAY 0.01
 
+/* FreeBSD's NSIG does not include real-time signals. */
+#ifdef _SIG_MAXSIG
+#define POPEN_MAX_SIGNAL _SIG_MAXSIG
+#else
+#define POPEN_MAX_SIGNAL (NSIG - 1)
+#endif
+
+/** Dispositions inherited as SIG_IGN when Tarantool started. */
+static bool inherited_ignores[POPEN_MAX_SIGNAL + 1];
+
 /* A mapping to find popens by their pids in a signal handler */
 static struct mh_i32ptr_t *popen_pids_map = NULL;
 
@@ -1035,49 +1045,49 @@ get_envp(struct popen_opts *opts)
 }
 
 /**
- * Reset Tarantool's handlers, but ignore SIGPIPE while the child can still
- * write to the logger. The parent may have blocked SIGPIPE instead.
+ * Restore dispositions before unblocking signals so a pending signal cannot
+ * invoke a handler from the parent. Keep SIGPIPE ignored while the child
+ * can still write to the logger.
  */
 static int
 signal_reset_early(void)
 {
-	struct sigaction sa;
-	sigset_t sigset;
-
-	memset(&sa, 0, sizeof(sa));
-
+	struct sigaction sa = { .sa_handler = SIG_IGN };
 	sigemptyset(&sa.sa_mask);
-	sa.sa_handler = SIG_IGN;
 	if (sigaction(SIGPIPE, &sa, NULL) != 0)
 		return -1;
-	sa.sa_handler = SIG_DFL;
 
-	if (sigaction(SIGUSR1, &sa, NULL) == -1 ||
-	    sigaction(SIGINT, &sa, NULL) == -1 ||
-	    sigaction(SIGTERM, &sa, NULL) == -1 ||
-	    sigaction(SIGHUP, &sa, NULL) == -1 ||
-	    sigaction(SIGWINCH, &sa, NULL) == -1 ||
-	    sigaction(SIGSEGV, &sa, NULL) == -1 ||
-	    sigaction(SIGFPE, &sa, NULL) == -1) {
-		say_error("child: sigaction failed");
-		return -1;
+	for (int signo = 1; signo <= POPEN_MAX_SIGNAL; ++signo) {
+		if (signo == SIGPIPE)
+			continue;
+		sa.sa_handler = inherited_ignores[signo] ? SIG_IGN : SIG_DFL;
+		/* libc rejects signals whose dispositions cannot be changed. */
+		if (sigaction(signo, &sa, NULL) != 0 && errno != EINVAL) {
+			say_syserror("child: cannot restore signal %d", signo);
+			return -1;
+		}
 	}
 
-	/* Unblock any signals blocked by libev */
+	sigset_t sigset;
 	sigfillset(&sigset);
-	if (pthread_sigmask(SIG_UNBLOCK, &sigset, NULL) == -1) {
-		say_error("child: SIG_UNBLOCK failed");
+	int rc = pthread_sigmask(SIG_UNBLOCK, &sigset, NULL);
+	if (rc != 0) {
+		errno = rc;
+		say_syserror("child: cannot unblock signals");
 		return -1;
 	}
 	return 0;
 }
 
 /**
- * An ignored SIGPIPE survives execve(). Restore it after the last log write.
+ * Restore SIGPIPE after the last log write. If it was ignored at startup,
+ * the early reset already installed the disposition that execve() preserves.
  */
 static int
 signal_reset_late(void)
 {
+	if (inherited_ignores[SIGPIPE])
+		return 0;
 	struct sigaction sa = { .sa_handler = SIG_DFL };
 	sigemptyset(&sa.sa_mask);
 	return sigaction(SIGPIPE, &sa, NULL);
@@ -1616,6 +1626,21 @@ out_err:
 
 	errno = saved_errno;
 	return NULL;
+}
+
+void
+popen_save_inherited_ignores(void)
+{
+	for (int signo = 1; signo <= POPEN_MAX_SIGNAL; ++signo) {
+		struct sigaction sa;
+		if (sigaction(signo, NULL, &sa) != 0) {
+			if (errno == EINVAL)
+				continue;
+			panic_syserror("popen: cannot get action for signal %d",
+				       signo);
+		}
+		inherited_ignores[signo] = sa.sa_handler == SIG_IGN;
+	}
 }
 
 /**

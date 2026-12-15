@@ -306,6 +306,7 @@ main(int argc, char *argv[])
 			 "%s/test/unit/popen-child", getenv("BUILDDIR"));
 	}
 
+	popen_save_inherited_ignores();
 	fiber_init(fiber_c_invoke);
 	popen_init();
 	coio_init();
