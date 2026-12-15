@@ -1003,3 +1003,31 @@ g.test_box_session_user = function(cg)
     conn1:close()
     conn2:close()
 end
+
+g.before_test('test_fiber_new_in_gc', function(cg)
+    cg.server2 = server:new({
+        box_cfg = {app_threads = 1},
+        net_box_credentials = {user = 'admin'},
+    })
+    cg.server2:start()
+end)
+
+g.test_fiber_new_in_gc = function(cg)
+    cg.server2:exec(function()
+        local ffi = require('ffi')
+        local fiber = require('fiber')
+        local log = require('log')
+        rawset(_G, 'test_gc', ffi.gc(ffi.new('char[1]'), function()
+            log.info('test_gc_start')
+            fiber.new(log.info, 'test_gc_stop')
+        end))
+    end, {}, {_thread_id = 1})
+    cg.server2:stop()
+    t.assert(cg.server2:grep_log('test_gc_start'))
+    t.assert_not(cg.server2:grep_log('test_gc_stop'))
+end
+
+g.after_test('test_fiber_new_in_gc', function(cg)
+    cg.server2:drop()
+    cg.server2 = nil
+end)
