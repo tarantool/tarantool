@@ -87,6 +87,7 @@ endif()
 
 lua_stub(buffer FILES lua/buffer.lua RETURN buffer)
 lua_stub(clock FILES lua/clock.lua RETURN clock)
+lua_stub(compat FILES lua/compat.lua RETURN compat)
 lua_stub(crypto FILES lua/crypto.lua RETURN crypto)
 lua_stub(csv FILES lua/csv.lua RETURN module)
 lua_stub(datetime FILES lua/datetime.lua RETURN datetime_module)
