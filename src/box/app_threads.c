@@ -27,6 +27,7 @@
 #include "say.h"
 #include "schema_def.h"
 #include "tarantool_ev.h"
+#include "trigger.h"
 #include "trivia/util.h"
 #include "tt_static.h"
 #include "tuple.h"
@@ -42,6 +43,20 @@ __thread int app_thread_id = -1;
 static struct cord *app_thread_cords;
 
 static int
+app_thread_on_destroy_f(struct trigger *trigger, void *event)
+{
+	(void)event;
+	app_thread_lua_free();
+	box_lua_call_runtime_priv_free();
+	tuple_free();
+	event_free();
+	cord_buf_free();
+	trigger_clear(trigger);
+	free(trigger);
+	return 0;
+}
+
+static int
 app_thread_f(va_list ap)
 {
 	app_thread_id = (intptr_t)va_arg(ap, void *);
@@ -51,6 +66,18 @@ app_thread_f(va_list ap)
 	event_init();
 	tuple_init();
 	app_thread_lua_init();
+	/*
+	 * A custom user-defined Lua GC callback may create a new fiber with
+	 * fiber.new() so we shouldn't destroy the Lua state while the event
+	 * loop is still running otherwise the new fiber could start and crash
+	 * Tarantool trying to access it. That's why we destroy the Lua state
+	 * when the main fiber is destroyed, which happens after the event loop
+	 * is stopped.
+	 */
+	struct trigger *on_destroy = xmalloc(sizeof(*on_destroy));
+	trigger_create(on_destroy, app_thread_on_destroy_f, NULL,
+		       (trigger_f0)free);
+	trigger_add(&fiber()->on_destroy, on_destroy);
 	struct fiber_pool fiber_pool;
 	fiber_pool_create(&fiber_pool, cord_name(cord()), INT_MAX,
 			  box_fiber_pool_idle_timeout);
@@ -61,11 +88,6 @@ app_thread_f(va_list ap)
 		panic("cannot gracefully shutdown client fibers");
 	}
 	fiber_pool_shutdown(&fiber_pool);
-	app_thread_lua_free();
-	box_lua_call_runtime_priv_free();
-	tuple_free();
-	event_free();
-	cord_buf_free();
 	return 0;
 }
 
