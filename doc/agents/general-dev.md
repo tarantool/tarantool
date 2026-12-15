@@ -117,6 +117,8 @@ style:
   into one line, then it is just `/*...*/`. Otherwise it is `/*` - line 1,
   ` *` - next lines, `*/` - last line. Comments outside functions are same, but
   start with `/**`.
+- New header files use `#pragma once` (unless they are designed for multiple
+  inclusion).
 
 ## Tests
 
