@@ -66,6 +66,102 @@ The structure of the file:
   findings. Each finding is written exactly like a ready comment (the label, the
   type, the text), and references its file and line.
 
+## Comment types
+
+Most comments are expected to fall into one of the following types.
+
+### Type: typo
+
+Emoji: pencil (U+270F U+FE0F)
+
+Typos of all sorts in any place. You must use common sense and not be overly
+strict. The rule is to allow seemingly intentional shortcuts and various
+simplifications when the sense is still clear.
+
+### Type: nit
+
+Emoji: pinching hand (U+1F90F)
+
+Recommendations which are not obligatory to address. It is only applicable to
+actually insignificant things, when the code is correct and acceptable as is,
+and the suggestion would only make it slightly nicer: a redundant cast or `else`
+after `return`, a name which could be more precise, a variable declared far from
+its first use, using `/*` instead of `/**`, and the like. Bugs, design problems,
+code duplication, significant overcomplication, hot path perf problems and the
+like are never nits.
+
+### Type: crash
+
+Emoji: collision (U+1F4A5)
+
+Crashes: panics, abnormal exits, critical signals, process aborting assertion
+failures, etc.
+
+### Type: bug
+
+Emoji: lady beetle (U+1F41E)
+
+All bugs other than crashes. Logical bugs, undefined behavior, memory issues,
+hangs, unexpected errors, API contract violations, etc.
+
+### Type: optimization
+
+Emoji: high voltage (U+26A1)
+
+Dead code removal, performance issues added or opportunities missed, code
+simplification and reuse, which are too significant to be ignored as a nit.
+
+### Type: doc
+
+Emoji: books (U+1F4DA)
+
+Documentation issue: wrong or confusing comment in the code or in a test; a
+missed documentation request; a missed or wrong changelog; missed or incorrect
+info in the commit messages, and the like.
+
+### Type: style
+
+Emoji: triangular ruler (U+1F4D0)
+
+A serious code style problem which can't be ignored as a nit, such as bad
+alignment, wrong naming style, `//` comments, include guard instead of pragma,
+and similar.
+
+### Type: qa
+
+Emoji: magnifying glass tilted right (U+1F50E)
+
+Problems with the tests and checks themselves: failing and flaky tests, failing
+static checks, uncovered new scenarios, and inefficient tests. The latter are
+tests doing too much work, running too slowly, starting too many instances,
+checking the same things many times, or being too long.
+
+### Type: todo
+
+Emoji: pushpin (U+1F4CC)
+
+A serious problem which existed before the patchset: a behavior bug, a perf
+issue, a potential crash, a missed optimization, a missed important test, a
+large code design problem, etc.
+
+A pre-existing problem is a todo when both of these hold:
+
+- The patchset doesn't depend on it: fixing the problem first wouldn't make the
+  patch simpler.
+- The patchset doesn't make it worse: the problem doesn't become easier to hit
+  and doesn't get any new consequences.
+
+Otherwise it is a regular comment of the matching type, expected to be addressed
+in the patchset. Insignificant pre-existing problems are not reported at all.
+
+The comment clearly states that the problem is pre-existing and doesn't have to
+be fixed in this patchset, and suggests to file a ticket for it or to check if
+one already exists.
+
+Do not hunt for such problems on purpose. Report only the ones noticed in the
+code which the patchset changes or directly uses, unless the user explicitly
+asks for a wider search.
+
 ## Formatting
 
 The first line of every comment must be literally these six characters:
@@ -76,22 +172,17 @@ The backquotes are part of the comment text - they make the label render as
 inline code, so it is clearly visible, and the readers know the comment is
 automatically generated.
 
-When the comment belongs to one of the types below, the label line also carries
-the type's emoji and the type name in backquote quotes (lowercase, one short
-word), and the comment body starts on the next line. The emoji are given here
-by their name and Unicode code instead of literally, to keep this file
-ASCII-only as the general guidelines demand - in the posted comments use the
-actual emoji characters:
+When the comment belongs to one of the types from the "Comment types" section,
+the label line also carries the type's emoji and the type name in backquotes,
+spelled exactly like in the type's heading. The comment body starts on the next
+line.
 
-- `typo`, pencil emoji (U+270F U+FE0F) - typos.
-- `nit`, light bulb emoji (U+1F4A1) - recommendations which are not
-  obligatory to address.
-- `crash`, collision emoji (U+1F4A5) - crashes.
-- `bug`, lady beetle emoji (U+1F41E) - behavior bugs.
-- `optimization`, high voltage emoji (U+26A1) - removal of unused struct
-  members, performance issues anywhere, code simplification.
+The emoji are given for each type by their name and Unicode code instead of
+literally, to keep this file ASCII-only as the general guidelines demand - in
+the posted comments use the actual emoji characters.
 
-All other comments carry no emoji and no type word - just the label.
+All other comments not fitting any type carry no emoji and no type name - just
+the label.
 
 Split the comment body into short paragraphs when it has more than one
 thought in it, instead of posting a single wall of text. The rule applies
