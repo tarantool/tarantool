@@ -11,6 +11,17 @@ macro(nghttp2_build)
         set(NGHTTP2_CFLAGS "${NGHTTP2_CFLAGS} ${CMAKE_C_SYSROOT_FLAG} ${CMAKE_OSX_SYSROOT}")
     endif()
 
+    # GCC 9 reports a sign-conversion warning in nghttp2 1.71.0's
+    # parse_uint() and ENABLE_WERROR=ON turns it into an error.
+    set(NGHTTP2_CFLAGS "${NGHTTP2_CFLAGS} -Wno-error=sign-conversion")
+    # GCC 4.8 reports a missing-braces warning in nghttp2 1.71.0's
+    # hd_map_init() and ENABLE_WERROR=ON turns it into an error.
+    #
+    # NB: GCC 4.8 is used on tarantool 2.11, and we want to keep this build
+    # script the same across maintained branches to simplify further updates.
+    # The flag can be removed once 2.11 support ends.
+    set(NGHTTP2_CFLAGS "${NGHTTP2_CFLAGS} -Wno-error=missing-braces")
+
     set(NGHTTP2_CMAKE_FLAGS "-DENABLE_WERROR:BOOL=ON")
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DENABLE_DEBUG:BOOL=OFF")
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DENABLE_THREADS:BOOL=OFF")
@@ -19,8 +30,8 @@ macro(nghttp2_build)
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DENABLE_EXAMPLES:BOOL=OFF")
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DENABLE_FAILMALLOC:BOOL=ON")
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DENABLE_LIB_ONLY:BOOL=ON")
-    list(APPEND NGHTTP2_CMAKE_FLAGS "-DENABLE_STATIC_LIB:BOOL=ON")
-    list(APPEND NGHTTP2_CMAKE_FLAGS "-DENABLE_SHARED_LIB:BOOL=OFF")
+    list(APPEND NGHTTP2_CMAKE_FLAGS "-DBUILD_STATIC_LIBS:BOOL=ON")
+    list(APPEND NGHTTP2_CMAKE_FLAGS "-DBUILD_SHARED_LIBS:BOOL=OFF")
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DENABLE_STATIC_CRT:BOOL=OFF")
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DENABLE_HTTP3:BOOL=OFF")
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DENABLE_DOC:BOOL=OFF")
@@ -37,6 +48,11 @@ macro(nghttp2_build)
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DWITH_LIBBPF:BOOL=OFF")
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DWITH_MRUBY:BOOL=OFF")
     list(APPEND NGHTTP2_CMAKE_FLAGS "-DWITH_NEVERBLEED:BOOL=OFF")
+    list(APPEND NGHTTP2_CMAKE_FLAGS "-DWITH_WOLFSSL:BOOL=OFF")
+
+    # BUILD_TESTING defaults to ON when BUILD_STATIC_LIBS is ON; the tests need
+    # the tests/munit submodule, which we drop in our nghttp2 fork.
+    list(APPEND NGHTTP2_CMAKE_FLAGS "-DBUILD_TESTING:BOOL=OFF")
 
     # Even though we set the external project's install dir
     # below, we still need to pass the corresponding install
