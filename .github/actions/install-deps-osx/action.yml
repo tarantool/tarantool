@@ -6,9 +6,19 @@ runs:
   using: composite
   steps:
     - shell: bash
+      env: # XXX: Need to update this after version goes up.
+        BREW_DEFAULT_OPENSSL_V: 4
+      # openssl@3 is needed for 'old' libcurl, which is required
+      # for release/2.11 (see gh-13292 for details).
+      # To avoid unexpected openssl unlinking for curl between
+      # different runs, install openssl@3 for master and
+      # release/3.x too.
       run: |
+        # brew's default openssl version is BREW_DEFAULT_OPENSSL_V > 3.
+        brew uninstall --force --ignore-dependencies openssl@$BREW_DEFAULT_OPENSSL_V
+        brew install --force openssl@3
+        brew link --force openssl@3
         brew install --force \
-          openssl \
           readline \
           curl \
           icu4c \
