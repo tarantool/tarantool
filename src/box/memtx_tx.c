@@ -113,6 +113,8 @@ struct memtx_story {
 	 * Link in space::memtx_tx_stories.
 	 */
 	struct rlist in_space_stories;
+	/** Space that owns this story. */
+	struct space *space;
 	/**
 	 * Number of indexes in this space - and the count of link[].
 	 */
@@ -936,6 +938,7 @@ memtx_tx_story_new(struct space *space, struct tuple *tuple)
 	struct mempool *pool = &txm.memtx_tx_story_pool[index_count];
 	struct memtx_story *story = (struct memtx_story *)xmempool_alloc(pool);
 	story->tuple = tuple;
+	story->space = space;
 
 	const struct memtx_story **put_story =
 		(const struct memtx_story **) &story;
