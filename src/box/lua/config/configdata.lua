@@ -1108,6 +1108,17 @@ local function new(iconfig, cconfig, instance_name)
     local failover_config = instance_config:get(iconfig_def, 'failover')
     validate_failover_config(instances, failover_config)
 
+    -- Check the merged config: environment variables may set the
+    -- failover options too.
+    local rs_failover = instance_config:get(iconfig_def,
+        {'failover', 'replicasets', found.replicaset_name}) or {}
+    if failover == 'supervised' and rs_failover.max_data_loss ~= nil and
+       not rs_failover.synchro_mode then
+        error(('failover.replicasets.%s.max_data_loss is set, but it ' ..
+            'works only if failover.replicasets.%s.synchro_mode is ' ..
+            'true'):format(found.replicaset_name, found.replicaset_name), 0)
+    end
+
     local bootstrap_strategy = instance_config:get(iconfig_def,
         'replication.bootstrap_strategy')
     local bootstrap_leader = found.replicaset.bootstrap_leader

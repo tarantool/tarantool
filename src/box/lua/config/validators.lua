@@ -235,6 +235,13 @@ M['failover.metrics.exporters.*.path'] = function(value, w)
     end
 end
 
+M['failover.replicasets.*.max_data_loss'] = function(data, w)
+    -- The negated form also rejects NaN.
+    if not (data > 0 and data < math.huge) then
+        w.error('must be a finite positive duration, got %s', data)
+    end
+end
+
 M['failover.log'] = function(data, w)
     if data.to == 'file' and data.file == nil then
         w.error('log.file must be specified when log.to is "file"')

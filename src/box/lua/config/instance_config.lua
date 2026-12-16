@@ -2232,6 +2232,13 @@ return schema.new('instance_config', schema.record({
                     type = 'integer',
                     default = 1,
                 }),
+                -- How many seconds of confirmed transactions a new
+                -- master may lack.
+                max_data_loss = duration(schema.scalar({
+                    type = 'number',
+                    validate = validators[
+                        'failover.replicasets.*.max_data_loss'],
+                })),
             }),
         }),
         log = schema.record({
