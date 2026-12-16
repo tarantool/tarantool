@@ -664,6 +664,16 @@ local function validate_failover(found, peers, failover, leader)
                     found.replicaset_name, found.group_name,
                     found.replicaset_name), 0)
             end
+
+            local max_data_loss = instance_config:get(peer.iconfig_def, {
+                'failover', 'replicasets', found.replicaset_name,
+                'max_data_loss'})
+            if max_data_loss ~= nil and not synchro_mode then
+                error(('failover.replicasets.%s.max_data_loss is set, ' ..
+                    'but it works only if ' ..
+                    'failover.replicasets.%s.synchro_mode is true'):format(
+                    found.replicaset_name, found.replicaset_name), 0)
+            end
         end
     end
 

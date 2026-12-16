@@ -1281,6 +1281,34 @@ I['failover.replicasets.*.synchro_min_quorum'] = format_text([[
     `true`.
 ]])
 
+I['failover.replicasets.*.max_data_loss'] = format_duration_text([[
+    Sets how many seconds of the latest confirmed transactions the
+    supervised coordinator may lose to keep the replicaset writable.
+    It requires `synchro_mode: true`. The option is unset by default,
+    so no confirmed transactions can be lost.
+
+    By default, the coordinator appoints a leader only if enough
+    instances are alive to be sure that the leader has all the
+    confirmed transactions. With this option the coordinator
+    appoints a leader anyway, so the replicaset stays writable after
+    several failures in a row. The price is that some confirmed
+    transactions may be lost. The coordinator waits for the other
+    instances for one more `failover.lease_interval` before such an
+    appointment. An instance that still has the lost transactions
+    can't follow the new leader until it drops them.
+
+    The coordinator doesn't appoint an instance whose data is older
+    than `max_data_loss` this way. The age is how far the last moment
+    when the instance had all the data of a leader lags behind the
+    same moment of the most up-to-date instance. The coordinator
+    learns it by watching the instances, so right after its start it
+    doesn't appoint an instance it hasn't seen in sync yet. If no
+    instance is recent enough, the replicaset stays read-only until
+    one of them is back or a user switches the leader manually.
+
+    This option is implemented in Tarantool Enterprise Edition.
+]])
+
 I['failover.replicasets.*.synchro_mode'] = format_text([[
     The coordinator supports two leader appoint modes: one suits
     better for asynchronous replication, the other one better
