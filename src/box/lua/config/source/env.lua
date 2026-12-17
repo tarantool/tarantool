@@ -130,7 +130,11 @@ function methods._env_list(self)
 end
 
 -- Gather most actual config values.
-function methods.sync(self, _config_module, _iconfig)
+function methods.sync(self, _config_module, _iconfig, initial_values)
+    if initial_values ~= nil then
+        self._values = initial_values
+        return
+    end
     local values = {}
 
     -- Handle old TT_* box.cfg()'s environment variables such as

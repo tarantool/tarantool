@@ -1,3 +1,4 @@
+local helpers = require('test.config-luatest.helpers')
 local t = require('luatest')
 local server = require('luatest.server')
 local treegen = require('luatest.treegen')
@@ -527,6 +528,44 @@ g.test_include_recursion = function()
         1024, {filename = g.dir .. '/var/log/instance-001/tarantool.log'}
     ))
 end
+
+local g_reader = t.group('file_reader')
+
+g_reader.test_relative_root_in_glob = helpers.run_as_script(function()
+    local file_source = require('internal.config.source.file')
+    local fio = require('fio')
+    local t = require('myluatest')
+    local treegen = require('luatest.treegen')
+
+    treegen.write_file(fio.cwd(), 'root.yaml', [[
+        include: [included.yaml, 'root*.yaml']
+        labels: {source: root}
+    ]])
+    treegen.write_file(fio.cwd(), 'included.yaml', 'labels: {source: include}')
+
+    -- Opening the root again would overwrite the value from included.yaml.
+    t.assert_equals(file_source.read('root.yaml').labels.source, 'include')
+    assert(fio.mkdir('sub'))
+    local cconfig = file_source.read('sub/../root.yaml')
+    t.assert_equals(cconfig.labels.source, 'include')
+    os.exit(0)
+end)
+
+g_reader.test_root_with_symlink_and_parent = helpers.run_as_script(function()
+    local file_source = require('internal.config.source.file')
+    local fio = require('fio')
+    local t = require('myluatest')
+    local treegen = require('luatest.treegen')
+
+    treegen.write_file(fio.cwd(), 'root.yaml', 'labels: {source: cwd}')
+    treegen.write_file(fio.cwd(), 'other/root.yaml', 'labels: {source: other}')
+    assert(fio.mkdir('other/sub'))
+    assert(fio.symlink('other/sub', 'link'))
+
+    local cconfig = file_source.read('link/../root.yaml')
+    t.assert_equals(cconfig.labels.source, 'other')
+    os.exit(0)
+end)
 
 g.test_include_erroneous = function()
     local config = table.deepcopy(common_config)
