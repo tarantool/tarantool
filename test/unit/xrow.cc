@@ -1261,6 +1261,43 @@ test_xrow_decode_synchro_types(void)
 	footer();
 }
 
+/**
+ * Check that an unknown key that doesn't fit in a byte isn't truncated to
+ * a known key overriding its value.
+ */
+static void
+test_xrow_decode_long_unknown_key_gh_13284(void)
+{
+	header();
+	plan(4);
+
+	char buf[128];
+	struct xrow_header header;
+	memset(&header, 0, sizeof(header));
+	header.bodycnt = 1;
+	header.body[0].iov_base = buf;
+
+	header.type = IPROTO_SUBSCRIBE;
+	header.body[0].iov_len = mp_format(buf, sizeof(buf), "{%u%s%u%s}",
+					   IPROTO_INSTANCE_NAME, "replica",
+					   IPROTO_INSTANCE_NAME + 256,
+					   "foobar");
+	struct subscribe_request sub;
+	is(xrow_decode_subscribe(&header, &sub), 0, "xrow_decode_subscribe");
+	is(strcmp(sub.instance_name, "replica"), 0, "instance name is kept");
+
+	header.type = IPROTO_RAFT_CONFIRM;
+	header.body[0].iov_len = mp_format(buf, sizeof(buf), "{%u%u%u%u}",
+					   IPROTO_LSN, 10,
+					   IPROTO_LSN + 256, 20);
+	struct synchro_request synchro;
+	is(xrow_decode_synchro(&header, &synchro), 0, "xrow_decode_synchro");
+	is(synchro.confirm.lsn, 10, "confirm LSN is kept");
+
+	check_plan();
+	footer();
+}
+
 static void
 test_xrow_decode_error_1(void)
 {
@@ -1490,7 +1527,7 @@ main(void)
 	memory_init();
 	fiber_init(fiber_c_invoke);
 	header();
-	plan(15);
+	plan(16);
 
 	random_init();
 
@@ -1510,6 +1547,7 @@ main(void)
 	test_xrow_decode_error_gh_9098();
 	test_xrow_decode_error_gh_9136();
 	test_xrow_decode_synchro_types();
+	test_xrow_decode_long_unknown_key_gh_13284();
 
 	random_free();
 	fiber_free();
