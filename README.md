@@ -89,3 +89,8 @@ Thank you for your interest in Tarantool!
 [issue-tracker]: https://github.com/tarantool/tarantool/issues
 [contributing]: CONTRIBUTING.md
 [awesome-list]: https://github.com/tarantool/awesome-tarantool/
+
+## Lua application protection
+
+Tools for protecting Lua source outside the DB: [Lua Virtualizer](https://www.pelock.com/products/lua-virtualizer).
+
