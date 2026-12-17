@@ -3076,17 +3076,21 @@ vinyl_engine_end_recovery(struct engine *engine)
 		vy_recovery_delete(e->recovery);
 		e->recovery = NULL;
 		/*
-		 * During recovery we skip statements that have
-		 * been dumped to disk - see vy_is_committed() -
-		 * so it may turn out that vy_tx_manager::lsn stays
-		 * behind the instance vclock while we need it
-		 * to be up-to-date once recovery is complete,
-		 * because we use it while building an index to
-		 * skip statements inserted after build began -
-		 * see vinyl_space_build_index() - so we reset
-		 * it upon recovery completion.
+		 * Recovery skips dumped statements, so the transaction manager
+		 * may not have seen their LSNs. New read views must include
+		 * these versions, but exclude pending synchronous transactions:
+		 * they can still commit with their original WAL signatures.
 		 */
-		e->xm->lsn = vclock_sum(e->recovery_vclock);
+		int64_t lsn = vclock_sum(e->recovery_vclock);
+		if (!rlist_empty(&e->xm->prepared)) {
+			struct vy_tx *tx =
+				rlist_first_entry(&e->xm->prepared,
+						  struct vy_tx, in_prepared);
+			assert(tx->txn->signature > 0);
+			lsn = MIN(lsn, tx->txn->signature - 1);
+		}
+		assert(e->xm->lsn <= lsn);
+		e->xm->lsn = lsn;
 		e->recovery_vclock = NULL;
 		break;
 	case VINYL_FINAL_RECOVERY_REMOTE:
