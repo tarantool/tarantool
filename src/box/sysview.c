@@ -437,6 +437,17 @@ vcollation_filter(struct space *source, struct tuple *tuple)
 	return true;
 }
 
+static int
+sysview_space_check_index_def(struct space *space, struct index_def *index_def)
+{
+	if (index_def->type != TREE) {
+		diag_set(ClientError, ER_INDEX_TYPE,
+			 index_def->name, space_name(space));
+		return -1;
+	}
+	return 0;
+}
+
 static struct index *
 sysview_space_create_index(struct space *space, struct index_def *def)
 {
@@ -524,7 +535,7 @@ static const struct space_vtab sysview_space_vtab = {
 	/* .ephemeral_rowid_next = */ generic_space_ephemeral_rowid_next,
 	/* .init_system_space = */ generic_init_system_space,
 	/* .init_ephemeral_space = */ generic_init_ephemeral_space,
-	/* .check_index_def = */ generic_space_check_index_def,
+	/* .check_index_def = */ sysview_space_check_index_def,
 	/* .create_index = */ sysview_space_create_index,
 	/* .add_primary_key = */ generic_space_add_primary_key,
 	/* .drop_primary_key = */ generic_space_drop_primary_key,
