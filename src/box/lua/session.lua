@@ -1,7 +1,548 @@
 -- session.lua
 
+---The `box.session` submodule allows querying the session state, writing to
+---a session-specific temporary Lua table, or sending out-of-band messages,
+---or setting up triggers which will fire when a session starts or ends.
+---
+---A *session* is an object associated with each client connection.
+
+---@alias box.session.type
+---| 'binary' if the connection was done via the binary protocol.
+---| 'console' if the connection was done via the administrative console.
+---| 'repl' if the connection was done directly.
+---| 'applier' if the action is due to replication, regardless of how the
+---    connection was done.
+---| 'background' if the action is in a background fiber.
+
+---@class box.session.trigger_options
+---@field name string The trigger name.
+---@field func function The trigger function.
+
+---@class box.session
+---@field id fun(): number The session identifier; 0 or -1 if there is no
+---    session.
+---Return the unique identifier (ID) for the current session.
+---
+---@field exists fun(id?: number): boolean True if the session exists,
+---    false if the session does not exist.
+---Check whether the session exists.
+---
+---@field peer fun(id?: number): string? The host address and port of the
+---    session peer, for example "127.0.0.1:55457".
+---Return the host address and port of the session peer.
+---
+---The function works only if there is a peer, that is, if a connection has
+---been made to a separate Tarantool instance. If the session exists but
+---there is no connection to a separate instance, the return is null.
+---
+---Possible errors: 'session.peer(): session does not exist'.
+---
+---@field sync fun(): number The value of the `sync` integer constant.
+---Return the value of the `sync` integer constant used in the binary
+---protocol. The value becomes invalid when the session is disconnected.
+---
+---The function is local for the request, i.e. not global for the session.
+---If the connection behind the session is multiplexed, it can be safely
+---used inside the request processor.
+---
+---@field user fun(): string? The name of the current user.
+---Return the name of the current Tarantool user.
+---
+---If the current user is changed temporarily using `box.session.su()`,
+---`box.session.user()` ignores this change and returns the initial current
+---user, the user who calls the `box.session.su()` function.
+---
+---@field effective_user fun(): string? The current effective user's name.
+---Return the name of the effective user, which determines the process's
+---permissions at any given moment.
+---
+---If the current user is changed temporarily using `box.session.su()`,
+---`box.session.effective_user()` shows this change.
+---
+---@field type fun(): box.session.type The type of connection or cause of
+---    action.
+---Return the type of connection or cause of action.
+---
+---Possible return values:
+---
+---* 'binary' if the connection was done via the binary protocol, for
+---  example to a target made with `box.cfg{listen=...}`;
+---* 'console' if the connection was done via the administrative console,
+---  for example to a target made with `console.listen`;
+---* 'repl' if the connection was done directly, for example when using
+---  Tarantool as a client;
+---* 'applier' if the action is due to replication, regardless of how the
+---  connection was done;
+---* 'background' if the action is in a background fiber, regardless of
+---  whether the Tarantool server was started in the background.
+---
+---`box.session.type()` is useful for an `on_replace()` trigger on a
+---replica: the value will be 'applier' if and only if the trigger was
+---activated because of a request that was done on the master.
+---
+---@field su fun(user: string|number, func?: function, ...: any): any Change
+---    the current user, optionally while executing a function.
+---Change Tarantool's current user. This is analogous to the Unix command
+---`su`.
+---
+---If the `func` option is specified, change the current user temporarily
+---while executing the function. This is analogous to the Unix command
+---`sudo`. If the user is changed temporarily:
+---
+---* `box.session.user()` ignores this change;
+---* `box.session.effective_user()` shows this change.
+---
+---**Example 1**
+---
+---Change Tarantool's current user to ``guest``:
+---
+---```tarantoolsession
+---app:instance001> box.session.su('guest')
+------
+---...
+---```
+---
+---**Example 2**
+---
+---Change Tarantool's current user to ``temporary_user`` temporarily:
+---
+---```tarantoolsession
+---app:instance001> function get_current_user() return box.session.user() end
+------
+---...
+---
+---app:instance001> function get_effective_user()
+---         > return box.session.effective_user() end
+------
+---...
+---
+---app:instance001> get_current_user()
+------
+---- admin
+---...
+---
+---app:instance001> box.session.su('temporary_user', get_current_user)
+------
+---- admin
+---...
+---
+---app:instance001> box.session.su('temporary_user', get_effective_user)
+------
+---- temporary_user
+---...
+---
+---app:instance001> box.session.su('temporary_user', get_effective_user, '-xxx')
+------
+---- temporary_user-xxx
+---...
+---
+---app:instance001> box.session.su('temporary_user',
+---         >     function(...) return box.session.user() end)
+------
+---- admin
+---...
+---```
+---@field fd fun(id?: number): number The file descriptor of the session.
+---Return the file descriptor associated with the session.
+---
+---@field uid fun(): number The user ID of the current user.
+---Return the user ID of the current user.
+---
+---Every user has a unique name and a unique ID. The values are stored
+---together in the `_user` space.
+---
+---@field euid fun(): number The effective user ID of the current user.
+---Return the effective user ID of the current user.
+---
+---The system uses the effective user ID to determine the process's
+---permissions at any given moment. It is the same as `box.session.uid()`,
+---except two cases:
+---
+---* `box.session.euid()` is called within a function invoked by
+---  `box.session.su()`. In this case `box.session.euid()` returns the ID of
+---  the changed user and `box.session.uid()` returns the ID of the original
+---  user.
+---* `box.session.euid()` is called within a function specified with
+---  `box.schema.func.create(function-name, {setuid = true})` and the binary
+---  protocol is in use. In this case `box.session.euid()` returns the ID of
+---  the user who created `function-name` and `box.session.uid()` returns the
+---  ID of the user who calls `function-name`.
+---
+---**Example:**
+---
+---```tarantoolsession
+---tarantool> box.session.su('admin')
+------
+---...
+---tarantool> box.session.uid(), box.session.euid()
+------
+---- 1
+---- 1
+---...
+---tarantool> function f() return {box.session.uid(),box.session.euid()} end
+------
+---...
+---tarantool> box.session.su('guest', f)
+------
+---- - 1
+---  - 0
+---...
+---```
+---@field storage table<number|string, any> A session-specific temporary Lua
+---    table.
+---A Lua table that can hold arbitrary unordered session-specific names
+---and values, which will last until the session ends.
+---
+---**Example:**
+---
+---```tarantoolsession
+---tarantool> box.session.peer(box.session.id())
+------
+---- 127.0.0.1:45129
+---...
+---tarantool> box.session.storage.random_memorandum = "Don't forget the eggs"
+------
+---...
+---tarantool> box.session.storage.radius_of_mars = 3396
+------
+---...
+---tarantool> m = ''
+------
+---...
+---tarantool> for k, v in pairs(box.session.storage) do
+---         >   m = m .. k .. '='.. v .. ' '
+---         > end
+------
+---...
+---tarantool> m
+------
+---- 'radius_of_mars=3396 random_memorandum=Don't forget the eggs. '
+---...
+---```
+---@field on_connect fun(new_trigger?: function|box.session.trigger_options,
+---    old_trigger?: function): function|table|nil Define a connect trigger.
+---Define a trigger for execution when a new session is created due to an
+---event such as `console.connect`. The trigger function will be the first
+---thing executed after a new session is created. If the trigger execution
+---fails and raises an error, the error is sent to the client and the
+---connection is closed.
+---
+---If the parameters are `(nil, old_trigger)`, then the old trigger is
+---deleted. If both parameters are omitted, then the response is a list of
+---existing trigger functions.
+---
+---**Example:**
+---
+---```tarantoolsession
+---tarantool> function f ()
+---         >   x = x + 1
+---         > end
+---tarantool> box.session.on_connect(f)
+---```
+---
+---**Warning:** if a trigger always results in an error, it may become
+---impossible to connect to a server to reset it.
+---
+---@field on_disconnect fun(new_trigger?: function|box.session.trigger_options,
+---    old_trigger?: function): function|table|nil Define a disconnect
+---    trigger.
+---Define a trigger for execution after a client has disconnected. If the
+---trigger function causes an error, the error is logged but otherwise is
+---ignored. The trigger is invoked while the session associated with the
+---client still exists and can access session properties, such as
+---`box.session.id()`.
+---
+---Since version 1.10, the trigger function is invoked immediately after the
+---disconnect, even if requests that were made during the session have not
+---finished.
+---
+---If the parameters are `(nil, old_trigger)`, then the old trigger is
+---deleted. If both parameters are omitted, then the response is a list of
+---existing trigger functions.
+---
+---**Example #1**
+---
+---```tarantoolsession
+---tarantool> function f ()
+---         >   x = x + 1
+---         > end
+---tarantool> box.session.on_disconnect(f)
+---```
+---
+---**Example #2**
+---
+---After the following series of requests, a Tarantool instance will write
+---a message using the `log` module whenever any user connects or
+---disconnects.
+---
+---```lua
+---function log_connect ()
+---  local log = require('log')
+---  local m = 'Connection. user=' .. box.session.user() ..
+---      ' id=' .. box.session.id()
+---  log.info(m)
+---end
+---
+---function log_disconnect ()
+---  local log = require('log')
+---  local m = 'Disconnection. user=' .. box.session.user() ..
+---      ' id=' .. box.session.id()
+---  log.info(m)
+---end
+---
+---box.session.on_connect(log_connect)
+---box.session.on_disconnect(log_disconnect)
+---```
+---
+---Here is what might appear in the log file in a typical installation:
+---
+---```lua
+---2014-12-15 13:21:34.444 [11360] main/103/iproto I>
+---    Connection. user=guest id=3
+---2014-12-15 13:22:19.289 [11360] main/103/iproto I>
+---    Disconnection. user=guest id=3
+---```
+---@field on_auth fun(new_trigger?: function|box.session.trigger_options,
+---    old_trigger?: function): function|table|nil Define an authentication
+---    trigger.
+---Define a trigger for execution during authentication.
+---
+---The `on_auth` trigger function is invoked in these circumstances:
+---
+---1. The `console.connect` function includes an authentication check for all
+---   users except 'guest'. For this case, the `on_auth` trigger function is
+---   invoked after the `on_connect` trigger function, if and only if the
+---   connection has succeeded so far.
+---2. The binary protocol has a separate authentication packet. For this
+---   case, connection and authentication are considered to be separate
+---   steps.
+---
+---Unlike other trigger types, `on_auth` trigger functions are invoked
+---**before** the event. Therefore a trigger function like
+---`function auth_function () v = box.session.user(); end` will set `v` to
+---"guest", the user name before the authentication is done. To get the user
+---name **after** the authentication is done, use the special syntax:
+---`function auth_function (user_name) v = user_name; end`
+---
+---If the trigger fails by raising an error, the error is sent to the client
+---and the connection is closed.
+---
+---If the parameters are `(nil, old_trigger)`, then the old trigger is
+---deleted. If both parameters are omitted, then the response is a list of
+---existing trigger functions.
+---
+---**Example 1**
+---
+---```tarantoolsession
+---tarantool> function f ()
+---         >   x = x + 1
+---         > end
+---tarantool> box.session.on_auth(f)
+---```
+---
+---**Example 2**
+---
+---This is a more complex example, with two server instances.
+---
+---The first server instance listens on port 3301; its default user name is
+---'admin'. There are three `on_auth` triggers:
+---
+---* The first trigger has a function with no arguments, it can only look at
+---  `box.session.user()`.
+---* The second trigger has a function with a `user_name` argument, it can
+---  look at both of `box.session.user()` and `user_name`.
+---* The third trigger has a function with a `user_name` argument and a
+---  `status` argument, it can look at all three of `box.session.user()`,
+---  `user_name` and `status`.
+---
+---The second server instance will connect with `console.connect`, and then
+---will cause a display of the variables that were set by the trigger
+---functions.
+---
+---```lua
+----- On the first server instance, which listens on port 3301
+---box.cfg{listen=3301}
+---function function1()
+---  print('function 1, box.session.user()='..box.session.user())
+---  end
+---function function2(user_name)
+---  print('function 2, box.session.user()='..box.session.user())
+---  print('function 2, user_name='..user_name)
+---  end
+---function function3(user_name, status)
+---  print('function 3, box.session.user()='..box.session.user())
+---  print('function 3, user_name='..user_name)
+---  if status == true then
+---    print('function 3, status = true, authorization succeeded')
+---    end
+---  end
+---box.session.on_auth(function1)
+---box.session.on_auth(function2)
+---box.session.on_auth(function3)
+---box.schema.user.passwd('admin')
+---```
+---
+---```lua
+----- On the second server instance, that connects to port 3301
+---console = require('console')
+---console.connect('admin:admin@localhost:3301')
+---```
+---
+---The result looks like this:
+---
+---```console
+---function 3, box.session.user()=guest
+---function 3, user_name=admin
+---function 3, status = true, authorization succeeded
+---function 2, box.session.user()=guest
+---function 2, user_name=admin
+---function 1, box.session.user()=guest
+---```
+---@field on_access_denied fun(
+---    new_trigger?: function|box.session.trigger_options,
+---    old_trigger?: function): function|table|nil Define a trigger to report
+---    restricted actions.
+---Define a trigger for reacting to user's attempts to execute actions that
+---are not within the user's privileges.
+---
+---If the parameters are `(nil, old_trigger)`, then the old trigger is
+---deleted. If both parameters are omitted, then the response is a list of
+---existing trigger functions.
+---
+---**Example:**
+---
+---For example, a server administrator can log restricted actions like this:
+---
+---```tarantoolsession
+---tarantool> function on_access_denied(op, type, name)
+---         > log.warn('User %s tried to %s %s %s without required privileges',
+---         >          box.session.user(), op, type, name)
+---         > end
+------
+---...
+---tarantool> box.session.on_access_denied(on_access_denied)
+------
+---- 'function: 0x011b41af38'
+---...
+---tarantool> function test() print('you shall not pass') end
+------
+---...
+---tarantool> box.schema.func.create('test')
+------
+---...
+---```
+---
+---Then, when some user without required privileges tries to call `test()`
+---and gets the error, the server will execute this trigger and write to log
+---**"User *user_name* tried to Execute function test without required
+---privileges"**.
+---
+---@field push fun(message: any): boolean?, string? Send an out-of-band
+---    message. Deprecated since 3.0.0.
+---Generate an out-of-band message. By "out-of-band" we mean an extra message
+---which supplements what is passed in a network via the usual channels.
+---Although `box.session.push()` can be called at any time, in practice it is
+---used with networks that are set up with `net.box`, and it is invoked by
+---the server, and the client has options for getting such messages.
+---
+---This function returns an error if the session is disconnected.
+---
+---The result is `true` if the message has gone to the network buffer. On an
+---error, the first return value is `nil` and the second one is the error
+---object.
+---
+---The server's sole job is to call `box.session.push()`; there is no
+---automatic mechanism for showing that the message was received.
+---
+---The client's job is to check for such messages after it sends something
+---to the server. The major client methods -- `conn:call`, `conn:eval`,
+---`conn:select`, `conn:insert`, `conn:replace`, `conn:update`,
+---`conn:upsert` and `conn:delete` -- may cause the server to send a message.
+---
+---The documentation describes two situations: a synchronous call with
+---`on_push` and `on_push_ctx` options, and an asynchronous call where the
+---messages can be seen by calling `pairs()` in a loop.
+---
+---**Example:**
+---
+---```lua
+----- Make two shells. On Shell#1 set up a "server", and
+----- in it have a function that includes box.session.push:
+---box.cfg{listen=3301}
+---box.schema.user.grant('guest','read,write,execute','universe')
+---x = 0
+---fiber = require('fiber')
+---function server_function() x=x+1; fiber.sleep(1); box.session.push(x); end
+---
+----- On Shell#2 connect to this server as a "client" that
+----- can handle Lua (such as another Tarantool server operating
+----- as a client), and initialize a table where we'll get messages:
+---net_box = require('net.box')
+---conn = net_box.connect(3301)
+---messages_from_server = {}
+---
+----- On Shell#2 remotely call the server function and receive
+----- a SYNCHRONOUS out-of-band message:
+---conn:call('server_function', {},
+---          {is_async = false,
+---           on_push = table.insert,
+---           on_push_ctx = messages_from_server})
+---messages_from_server
+----- After a 1-second pause that is caused by the fiber.sleep()
+----- request inside server_function, the result in the
+-----  messages_from_server table will be: 1. Like this:
+----- tarantool> messages_from_server
+----- ---
+----- - - 1
+----- ...
+----- Good. That shows that box.session.push(x) worked,
+----- because we know that x was 1.
+---
+----- On Shell#2 remotely call the same server function and
+----- get an ASYNCHRONOUS out-of-band message. For this we cannot
+----- use on_push and on_push_ctx options, but we can use pairs():
+---future = conn:call('server_function', {}, {is_async = true})
+---messages = {}
+---keys = {}
+---for i, message in future:pairs() do
+---    table.insert(messages, message) table.insert(keys, i) end
+---messages
+---future:wait_result(1000)
+---for i, message in future:pairs() do
+---    table.insert(messages, message) table.insert(keys, i) end
+---messages
+----- There is no pause because conn:call does not wait for
+----- server_function to finish. The first time that we go through
+----- the pairs() loop, we see the messages table is empty. Like this:
+----- tarantool> messages
+----- ---
+----- - - 2
+-----   - []
+----- ...
+----- That is okay because the server hasn't yet called
+----- box.session.push(). The second time that we go through
+----- the pairs() loop, we see the value of x at the time of
+----- the second call to box.session.push(). Like this:
+----- tarantool> messages
+----- ---
+----- - - 2
+-----   - &0 []
+-----   - 2
+-----   - *0
+----- ...
+----- Good. That shows that the message was asynchronous, and
+----- that box.session.push() did its job.
+---```
+---@field new fun(opts?: {type?: 'binary', fd?: number, user?: string,
+---    storage?: table}) Create a new session.
+---Create a new session.
+---
+---The only supported session type is 'binary'.
+---
+
 local utils = require('internal.utils')
 
+---@type box.session
 local session = box.session
 
 setmetatable(session, {
@@ -31,6 +572,12 @@ local SESSION_NEW_OPTS = {
     storage = 'table'
 }
 
+---Create a new session.
+---
+---The only supported session type is 'binary'.
+---
+---@param opts? {type?: 'binary', fd?: number, user?: string, storage?: table}
+---    session options.
 session.new = function(opts)
     opts = opts or {}
     utils.check_param_table(opts, SESSION_NEW_OPTS, 2)

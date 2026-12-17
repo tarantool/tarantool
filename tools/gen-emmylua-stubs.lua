@@ -304,7 +304,6 @@ end
 -- class itself stays for the type page, while the module page gets
 -- all the functions.
 local function emit_class_functions(lines, module_name, names, body)
-    local first = true
     local function emit_field(field)
         if field == nil then
             return
@@ -312,10 +311,6 @@ local function emit_class_functions(lines, module_name, names, body)
         local full_name = module_name .. '.' .. field.name
         if names[full_name] ~= nil then
             return
-        end
-        if first then
-            table.insert(body, '')
-            first = false
         end
         local args, ret = split_fun_type(field.typ)
         local ret_type, ret_desc = '', ''
@@ -326,6 +321,9 @@ local function emit_class_functions(lines, module_name, names, body)
             table.insert(body, '---' .. ret_desc)
         end
         for _, doc in ipairs(field.docs) do
+            if ret_desc ~= '' then
+                doc = doc:gsub('^%-%-%-    ', '---')
+            end
             table.insert(body, doc)
         end
         if args ~= nil then
@@ -365,11 +363,19 @@ local function emit_class_functions(lines, module_name, names, body)
                     typ = typ .. ' ' .. continuation
                     depth = depth + type_balance(continuation)
                 end
+                while i < #lines and lines[i + 1]:sub(1, 3) == '---' and
+                        not lines[i + 1]:match('^%-%-%-@') do
+                    i = i + 1
+                    local continuation =
+                        strip(lines[i]:gsub('^%-%-%-%s*', ''))
+                    typ = typ .. ' ' .. continuation
+                end
             end
             emit_field(current)
             current = {name = name, typ = typ, docs = {}}
         elseif current ~= nil and line:sub(1, 3) == '---' and
-                not line:match('^%-%-%-@class%s') then
+                not line:match('^%-%-%-@class%s') and
+                not line:match('^%-%-%-@') then
             table.insert(current.docs, line)
         end
         i = i + 1
@@ -590,6 +596,7 @@ local function generate(out_file, files, return_name)
     local return_emitted = false
     local module_class_lines = nil
     local module_docs = nil
+    local module_type_index = nil
 
     for _, path in ipairs(files) do
         local lines = split_lines(read_file(path))
@@ -637,21 +644,29 @@ local function generate(out_file, files, return_name)
                 if has_dir and not code_only then
                     if visible then
                         local class_name = nil
+                        local class_docs = nil
+                        local class_line_index = nil
                         for k = i, j - 1 do
                             class_name = lines[k]:match(
                                 '^%-%-%-@class%s+([%w_%.]+)')
                             if class_name ~= nil then
-                                local class_docs = {}
+                                class_docs = {}
                                 for m = i, k - 1 do
                                     table.insert(class_docs, lines[m])
                                 end
+                                class_line_index = k
                                 if class_name == return_name then
                                     module_class_lines = {}
+                                    module_type_index = nil
                                     for m = i, j - 1 do
                                         table.insert(module_class_lines,
                                                      lines[m])
+                                        local typ = lines[m]:match(
+                                            '^%-%-%-@type%s+([%w_%.]+)%s*$')
+                                        if typ == return_name then
+                                            module_type_index = m
+                                        end
                                     end
-                                    module_docs = class_docs
                                     if not declared[return_name] and
                                             not roots[return_name] then
                                         roots[return_name] = true
@@ -662,23 +677,47 @@ local function generate(out_file, files, return_name)
                                 break
                             end
                         end
-                        for k = i, j - 1 do
-                            table.insert(body, lines[k])
+                        local is_module_value =
+                            return_name ~= nil and
+                            class_name == return_name and
+                            statement ~= nil and
+                            statement:match('^local%s+' .. return_name ..
+                                            '%s*=') ~= nil
+                        local body_start = i
+                        if is_module_value then
+                            module_docs = class_docs
+                            body_start = class_line_index
+                        end
+                        local only_module_type =
+                            return_name ~= nil and class_name == nil and
+                            statement ~= nil and
+                            statement:match('^local%s+' .. return_name ..
+                                            '%s*=') ~= nil
+                        if only_module_type then
+                            for k = i, j - 1 do
+                                local typ = lines[k]:match(
+                                    '^%-%-%-@type%s+([%w_%.]+)%s*$')
+                                if typ ~= return_name then
+                                    only_module_type = false
+                                    break
+                                end
+                            end
+                        end
+                        local skip_index = nil
+                        if is_module_value then
+                            skip_index = module_type_index
+                        end
+                        if not only_module_type then
+                            for k = body_start, j - 1 do
+                                if k ~= skip_index then
+                                    table.insert(body, lines[k])
+                                end
+                            end
                         end
 
                         if statement ~= nil then
                             if has_type then
                                 emit_type(statement, declared, body)
-                                local is_module_value =
-                                    class_name ~= nil and
-                                    class_name == return_name and
-                                    statement:match('^local%s+' ..
-                                        return_name .. '%s*=%s*{') ~= nil
-                                if is_module_value then
-                                    emit_class_functions(module_class_lines,
-                                                         return_name,
-                                                         names, body)
-                                end
                             elseif has_function then
                                 emit_function(lines, statement_index,
                                               statement, declared, names,
@@ -691,7 +730,9 @@ local function generate(out_file, files, return_name)
                             end
                         end
 
-                        table.insert(body, '')
+                        if not only_module_type then
+                            table.insert(body, '')
+                        end
                     end
                 elseif code_only then
                     -- Keep a cast that retypes a declared value, for
@@ -728,6 +769,15 @@ local function generate(out_file, files, return_name)
 
                 i = j
             end
+        end
+    end
+
+    if module_class_lines ~= nil then
+        local functions = {}
+        emit_class_functions(module_class_lines, return_name, names,
+                             functions)
+        for _, line in ipairs(functions) do
+            table.insert(body, line)
         end
     end
 

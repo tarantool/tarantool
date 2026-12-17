@@ -1,3 +1,147 @@
+---The `box.read_view` submodule contains functions related to read views.
+---This API is available in the Enterprise Edition only.
+
+---@class box.read_view
+---@field list fun(): box.read_view_object[] Return active read views.
+---Return an array of all active database read views.
+---
+---The array may include read views created by application code and system
+---read views, for example, to make a checkpoint or join a new replica.
+---Read views created by application code also have the `space` field.
+---
+---Read views created using the C API are also included, but their database
+---spaces cannot be accessed from Lua.
+---
+---**Example:**
+---
+---```tarantoolsession
+---tarantool> box.read_view.list()
+------
+---- - - timestamp: 1138.98706933
+---    signature: 47
+---    is_system: false
+---    status: open
+---    vclock: &0 {1: 47}
+---    name: read_view1
+---    id: 1
+---  - timestamp: 1172.202995842
+---    signature: 49
+---    is_system: false
+---    status: open
+---    vclock: &1 {1: 49}
+---    name: read_view2
+---    id: 2
+---...
+---```
+---@field open fun(
+---    opts?: box.read_view.options): box.read_view_object Create a read view.
+---Create a new read view.
+---
+---The `name` option specifies a read view name. If it is not specified, the
+---read view name is set to 'unknown'.
+---
+---**Example:**
+---
+---```tarantoolsession
+---tarantool> read_view1 = box.read_view.open({name = 'read_view1'})
+---```
+
+---@class box.read_view.options
+---Options passed to `box.read_view.open()`.
+---
+---@field name? string A new read view name. The default is 'unknown'.
+---@field id? number The id of the read view to reuse.
+
+---@class box.read_view_object
+---An object that represents a read view, created by `box.read_view.open()`
+---or returned by `box.read_view.list()`.
+---
+---@field id number A unique numeric identifier of the read view.
+---@field name string The read view name.
+---@field is_system boolean Whether the read view is a system one.
+---@field timestamp number The `fiber.clock()` value at the moment of opening
+---    the read view.
+---@field vclock table<integer, integer> The `box.info.vclock` value at the
+---    moment of opening the read view.
+---@field signature number The `box.info.signature` value at the moment of
+---    opening the read view.
+---@field status 'open'|'closed'|'close_pending' The read view status.
+---@field space table<string | integer, box.read_view.space> The database
+---    spaces included in the read view.
+---
+---@field info fun(self: box.read_view_object):
+---    box.read_view.info Get information about a read view.
+---Get information about a read view such as a name, status, or ID.
+---@field close fun(self: box.read_view_object) Close the read view.
+---Close a read view. After the read view is closed, its status is set to
+---'closed'. On an attempt to use it, an error is raised.
+
+---@class box.read_view.info
+---@field id number A unique numeric identifier of the read view.
+---@field name string The read view name.
+---@field is_system boolean Whether the read view is a system one.
+---@field timestamp number The `fiber.clock()` value at the moment of opening
+---    the read view.
+---@field vclock table<integer, integer> The `box.info.vclock` value at the
+---    moment of opening the read view.
+---@field signature number The `box.info.signature` value at the moment of
+---    opening the read view.
+---@field status 'open'|'closed'|'close_pending' The read view status.
+---@field refs? table The list of references taken for the read view.
+
+---@class box.read_view.space
+---A database space included in a read view.
+---
+---@field id? number The space id.
+---@field name? string The space name.
+---@field index table<string | integer, box.read_view.index> The space
+---    indexes.
+---
+---@field get fun(self: box.read_view.space, key: any): any
+---@field count fun(self: box.read_view.space, key?: any,
+---    opts?: box.read_view.select_options): number
+---@field select fun(self: box.read_view.space, key?: any,
+---    opts?: box.read_view.select_options): any[]?
+---@field pairs fun(self: box.read_view.space, key?: any,
+---    opts?: box.read_view.select_options): fun(...): (integer, any),
+---    table, integer?
+---@field offset_of fun(self: box.read_view.space, key?: any,
+---    opts?: box.read_view.select_options): number
+---@field quantile fun(self: box.read_view.space, level: number,
+---    begin_key?: any, end_key?: any): any
+
+---@class box.read_view.index
+---An index of a read view space.
+---
+---@field id? number The index id.
+---@field name? string The index name.
+---@field space box.read_view.space The space the index belongs to.
+---
+---@field get fun(self: box.read_view.index, key: any): any
+---@field count fun(self: box.read_view.index, key?: any,
+---    opts?: box.read_view.select_options): number
+---@field select fun(self: box.read_view.index, key?: any,
+---    opts?: box.read_view.select_options): any[]?, string?
+---@field pairs fun(self: box.read_view.index, key?: any,
+---    opts?: box.read_view.select_options): fun(...): (integer, any),
+---    table, integer?
+---@field quantile fun(self: box.read_view.index, level: number,
+---    begin_key?: any, end_key?: any): any
+---@field tuple_pos fun(self: box.read_view.index, tuple: any): string
+---@field offset_of fun(self: box.read_view.index, key?: any,
+---    opts?: box.read_view.select_options): number
+
+---@class box.read_view.select_options
+---Options passed to the read view index `select`, `count`, and `pairs`
+---methods.
+---
+---@field iterator? string An iterator type, for example, 'ge', 'eq', 'lt'.
+---@field offset? number How many tuples to skip. The default is 0.
+---@field limit? number The maximum number of tuples to return. The default
+---    is unlimited.
+---@field after? any A position to start from.
+---@field fetch_pos? boolean Whether to return the position.
+
 local fun = require('fun')
 local utils = require('internal.utils')
 
@@ -183,6 +327,7 @@ local read_view_mt = {
 -- We use weak ref, because we don't want to pin a read view object after
 -- the user drops the last reference to it.
 --
+---@type table<number, box.read_view_object>
 local read_view_registry = setmetatable({}, {__mode = 'v'})
 
 --
@@ -197,15 +342,16 @@ local function register_read_view(rv)
     return rv
 end
 
+---@type box.read_view
 box.read_view = {}
 
---
--- Returns an array of all read views opened in the current thread,
--- sorted by id, ascending.
---
--- Since read view ids grow incrementally and never wrap around,
--- the most recent read view will always be last.
---
+---Returns an array of all active database read views, sorted by id,
+---ascending.
+---
+---The array may include read views created by application code and system
+---read views, for example, used to make a checkpoint or join a new replica.
+---
+---@return box.read_view_object[] List an array of read view objects.
 function box.read_view.list()
     local list = {}
     if fiber._internal.cord_is_main then
@@ -263,22 +409,19 @@ local function read_view_gc(crv)
     read_view_close(crv, true)
 end
 
---
--- Opens a new or reuses an existing read view.
---
--- Takes an optional argument that contains a table of read view options.
--- Returns a read view object on success. On error, raises an exception.
---
--- Available options:
---  - 'name' - new read view name
---  - 'id' - id of the read view to reuse
---
--- Notes:
---  - 'name' and 'id' can't be used together.
---  - 'name' may be omitted, in which case it defaults to 'unknown'.
---  - A new read view may be created only in the main thread.
---  - Reusing a read view may cause a fiber yield.
---
+---Opens a new or reuses an existing read view.
+---
+---The `name` and `id` options can't be used together. A new read view may
+---be created only in the main thread.
+---
+---**Example:**
+---
+--- ```lua
+--- rv = box.read_view.open({name = 'read_view1'})
+--- ```
+---
+---@param opts? box.read_view.options Read view options.
+---@return box.read_view_object Rv a read view object.
 function box.read_view.open(opts)
     opts = opts or {}
     check_param_table(opts, READ_VIEW_OPTIONS_TEMPLATE, 2)
@@ -348,23 +491,16 @@ function box.read_view.open(opts)
     return register_read_view(rv)
 end
 
---
--- Returns a read view info table:
---  - 'id' - unique read view identifier.
---  - 'name' - read view name.
---  - 'is_system' - true if the read view is used for system purposes.
---  - 'timestamp' - fiber.clock() at the time of read view open.
---  - 'vclock' - box.info.vclock at the time of read view open.
---  - 'signature' - box.info.signature at the time of read view open.
---  - 'status' - 'open', 'closed', or 'close_pending'.
---
--- If opts.refs is true, adds 'refs' key to the info table that stores
--- a list of references taken for this read view.
---
+---Get information about a read view: its id, name, status, and so on.
+---
+---@param opts? {refs?: boolean} Options; if `opts.refs` is true, adds a
+---    `refs` field with the list of references taken for this read view.
+---@return box.read_view.info Info information about the read view.
 function read_view_methods:info(opts)
     check_read_view_arg(self, 'info', 2)
     opts = opts or {}
     check_param_table(opts, READ_VIEW_INFO_TEMPLATE, 2)
+    ---@type box.read_view.info
     local info = {
         id = self.id,
         name = self.name,
@@ -410,12 +546,10 @@ function read_view_methods:with(func, ...)
     return self:_with_tail(pcall(func, self, ...))
 end
 
---
--- If the given read view was created with box.read_view.open(), the function
--- closes it. Any attempt to use the read view afterwards will raise an error.
--- Otherwise, it's unsafe to close this read view, because it may be used from
--- the C code so in this case this function does nothing and raises an error.
---
+---Close a read view.
+---
+---After the read view is closed, its status is set to 'closed'. Any attempt
+---to use the read view afterwards will raise an error.
 function read_view_methods:close()
     check_read_view_arg(self, 'close', 2)
     if self.status ~= 'open' then
@@ -627,11 +761,12 @@ local function iterator_pos_set(index, pos, ibuf)
     end
 end
 
---
--- Gets a tuple by key from an index read view.
--- The index must be unique and the key must be full.
--- Returns a tuple. If not found, returns nil.
---
+---Get a tuple by key from an index read view.
+---
+---The index must be unique and the key must be full.
+---
+---@param key any The search key.
+---@return any? Tuple the tuple, or nil if it was not found.
 function read_view_index_methods_luac:get(key)
     check_index_arg(self, 'get', 2)
     check_index_read_view_is_open(self)
@@ -639,6 +774,12 @@ function read_view_index_methods_luac:get(key)
     return internal.index_get(self._cspace, self.id, key)
 end
 
+---Get a tuple by key from an index read view.
+---
+---The index must be unique and the key must be full.
+---
+---@param key any The search key.
+---@return any? Tuple the tuple, or nil if it was not found.
 function read_view_index_methods_ffi:get(key)
     check_index_arg(self, 'get', 2)
     check_index_read_view_is_open(self)
@@ -654,15 +795,11 @@ function read_view_index_methods_ffi:get(key)
     end
 end
 
---
--- Counts tuples matching a key in an index read view.
---
--- 'opts' is a table of count options:
---  - 'iterator' - iterator type (for example, 'ge', 'eq', 'lt').
---     Default: 'all' for empty key, 'eq' for other keys.
---
--- Returns a number.
---
+---Count tuples matching a key in an index read view.
+---
+---@param key? any The search key.
+---@param opts? box.read_view.select_options Count options.
+---@return number Count the number of tuples.
 function read_view_index_methods_luac:count(key, opts)
     check_index_arg(self, 'count', 2)
     check_index_read_view_is_open(self)
@@ -671,6 +808,11 @@ function read_view_index_methods_luac:count(key, opts)
     return internal.index_count(self._cspace, self.id, itype, key)
 end
 
+---Count tuples matching a key in an index read view.
+---
+---@param key? any The search key.
+---@param opts? box.read_view.select_options Count options.
+---@return number Count the number of tuples.
 function read_view_index_methods_ffi:count(key, opts)
     check_index_arg(self, 'count', 2)
     check_index_read_view_is_open(self)
@@ -687,17 +829,12 @@ function read_view_index_methods_ffi:count(key, opts)
     return count
 end
 
---
--- Selects tuples matching a key from an index read view.
---
--- 'opts' is a table of select options:
---  - 'iterator' - iterator type (for example, 'ge', 'eq', 'lt').
---     Default: 'all' for empty key, 'eq' for other keys.
---  - 'offset' - how many tuples to skip. Default: 0.
---  - 'limit' - max number of tuples to return. Default: unlimited.
---
--- Returns an array of tuples (may be empty).
---
+---Select tuples matching a key from an index read view.
+---
+---@param key? any The search key.
+---@param opts? box.read_view.select_options Select options.
+---@return any[]? Tuples an array of tuples (may be empty).
+---@return string? Pos the position, if `opts.fetch_pos` is set.
 function read_view_index_methods_luac:select(key, opts)
     check_index_arg(self, 'select', 2)
     check_index_read_view_is_open(self)
@@ -709,6 +846,12 @@ function read_view_index_methods_luac:select(key, opts)
                                  offset, limit, key, after, fetch_pos)
 end
 
+---Select tuples matching a key from an index read view.
+---
+---@param key? any The search key.
+---@param opts? box.read_view.select_options Select options.
+---@return any[]? Tuples an array of tuples (may be empty).
+---@return string? Pos the position, if `opts.fetch_pos` is set.
 function read_view_index_methods_ffi:select(key, opts)
     check_index_arg(self, 'select', 2)
     check_index_read_view_is_open(self)
@@ -749,10 +892,16 @@ local function iterator_next_luac(it)
     return it.impl:next()
 end
 
---
--- Creates an iterator over an index read view, given key and iterator type.
--- Returns a 'gen, param, state' triplet, suitable for a 'for' loop.
---
+---Create an iterator over an index read view, given a key and an iterator
+---type.
+---
+---Returns a `gen, param, state` triplet, suitable for a 'for' loop.
+---
+---@param key? any The search key.
+---@param opts? box.read_view.select_options Iterator options.
+---@return fun(...): (integer, any) Generate the iterator function.
+---@return table Param the iterator parameter.
+---@return integer? State the iterator state.
 function read_view_index_methods_luac:pairs(key, opts)
     check_index_arg(self, 'pairs', 2)
     check_index_read_view_is_open(self)
@@ -780,6 +929,16 @@ local function iterator_next_ffi(it, count)
     end
 end
 
+---Create an iterator over an index read view, given a key and an iterator
+---type.
+---
+---Returns a `gen, param, state` triplet, suitable for a 'for' loop.
+---
+---@param key? any The search key.
+---@param opts? box.read_view.select_options Iterator options.
+---@return fun(...): (integer, any) Generate the iterator function.
+---@return table Param the iterator parameter.
+---@return integer? State the iterator state.
 function read_view_index_methods_ffi:pairs(key, opts)
     check_index_arg(self, 'pairs', 2)
     check_index_read_view_is_open(self)
@@ -815,6 +974,12 @@ function read_view_index_methods_ffi:pairs(key, opts)
     }, 0
 end
 
+---Get a quantile of the index key distribution in an index read view.
+---
+---@param level number The quantile level.
+---@param begin_key? any The beginning of the key range.
+---@param end_key? any The end of the key range.
+---@return any? Result the quantile key, or nil.
 function read_view_index_methods_common:quantile(level, begin_key, end_key)
     check_index_arg(self, 'quantile', 2)
     check_index_read_view_is_open(self)
@@ -858,6 +1023,10 @@ function read_view_index_methods_common:quantile(level, begin_key, end_key)
     return result
 end
 
+---Get the position of a tuple in an index read view.
+---
+---@param tuple any The tuple.
+---@return string Pos the packed position of the tuple.
 function read_view_index_methods_common:tuple_pos(tuple)
     check_index_arg(self, 'tuple_pos', 2)
     check_index_read_view_is_open(self)
@@ -877,6 +1046,11 @@ function read_view_index_methods_common:tuple_pos(tuple)
     return ret
 end
 
+---Get the offset of the key in an index read view.
+---
+---@param key? any The search key.
+---@param opts? box.read_view.select_options Options.
+---@return number Offset the number of tuples before the key.
 function read_view_index_methods_common:offset_of(key, opts)
     check_index_arg(self, 'offset_of', 2)
     check_index_read_view_is_open(self)
