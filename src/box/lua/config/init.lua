@@ -1452,7 +1452,7 @@ local m = { -- luacheck: ignore 211
     ---
     ---Get the names of all instances in the cluster, create a connection
     ---to each instance using the `experimental.connpool` module, and log
-    ---connection URIs using the `log` module:
+    ---connection URIs using the [`log`] module:
     ---
     ---```lua
     ---local config = require('config')

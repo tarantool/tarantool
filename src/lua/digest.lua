@@ -83,7 +83,7 @@ ffi.cdef[[
 ---(AES, MD4, MD5, SHA-1, SHA-2, PBKDF2) as well as a checksum function
 ---(CRC32), two functions for base64, and two non-cryptographic hash
 ---functions (guava, murmur). Some of the digest functionality is also
----present in the `crypto` module.
+---present in the [`crypto`] module.
 
 ---An unsigned 64-bit integer.
 ---@alias uint64_t integer
@@ -704,7 +704,7 @@ xxhash64 = make_xxhash('64')
 ---AES, MD4, MD5, SHA-1, SHA-2 and PBKDF2 hash functions, a CRC32
 ---checksum, two base64 functions, and two non-cryptographic hash
 ---functions (guava and murmur). Some of the digest functionality is also
----present in the `crypto` module.
+---present in the [`crypto`] module.
 ---
 ---**Hashing example:**
 ---

@@ -6,7 +6,7 @@
 ---
 ---For example, Lua calculates `0.16666666666667 * 6` with
 ---floating-point so the result is 1. But with the decimal module
----(using `decimal.new` to convert the number to decimal type)
+---(using [`decimal.new`] to convert the number to decimal type)
 ---`decimal.new('0.16666666666667') * 6` is `1.00000000000002`.
 ---
 ---Decimal numbers have `N` digits of precision, that is, up to `N`

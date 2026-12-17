@@ -282,7 +282,7 @@ json.cfg = {}
 ---@type any
 json.NULL = nil
 
----Lowercase alias of `json.NULL`, kept for compatibility with Lua-CJSON.
+---Lowercase alias of [`json.NULL`], kept for compatibility with Lua-CJSON.
 ---@type any
 json.null = nil
 

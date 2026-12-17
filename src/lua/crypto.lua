@@ -201,6 +201,7 @@ local function digest_new(digest)
         error('Can\'t create digest ctx: ' .. openssl_err_str())
     end
     ffi.gc(ctx, digest_gc)
+    ---@type crypto.digest
     local self = setmetatable({
         ctx = ctx,
         digest = digest,
@@ -295,6 +296,7 @@ local function hmac_new(class, digest, key)
         error('Can\'t create HMAC ctx: ' .. openssl_err_str())
     end
     ffi.gc(ctx, hmac_gc)
+    ---@type crypto.hmac
     local self = setmetatable({
         ctx = ctx,
         class = class,
@@ -394,6 +396,7 @@ local function crypto_stream_new(algo, mode, key, iv, direction)
         box.error()
     end
     ffi.gc(ctx, crypto_stream_gc)
+    ---@type crypto.cipher
     local self = setmetatable({
         ctx = ctx,
         buf = buffer.ibuf(),
@@ -622,7 +625,7 @@ local module_mt = {
 ---authentication codes, and to encrypt or decrypt strings. Tarantool's
 ---`crypto` module supports AES, DES, DSS, MD4, MD5, MDC2, RIPEMD, SHA-1
 ---and SHA-2 algorithms. Some of the crypto functionality is also present
----in the `digest` module.
+---in the [`digest`] module.
 ---
 ---**Digest example:**
 ---
@@ -683,8 +686,8 @@ local module_mt = {
 ---
 ---**Getting the same results from the digest and crypto modules:**
 ---
----The following functions are equivalent. For example, the `digest`
----function and the `crypto` function produce the same result.
+---The following functions are equivalent. For example, the [`digest`]
+---function and the [`crypto`] function produce the same result.
 ---
 ---```lua
 ---crypto.cipher.aes256.cbc.encrypt('x', b32, b16) ==

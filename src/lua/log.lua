@@ -330,7 +330,7 @@ end
 --- ```
 ---
 ---Note that the message will not be logged if the severity level
----corresponding to the called function is less than `log.level`.
+---corresponding to the called function is less than [`log.level`].
 ---
 ---@overload fun(message: any)
 ---@param fmt string
@@ -362,7 +362,7 @@ end
 --- ```
 ---
 ---Note that the message will not be logged if the severity level
----corresponding to the called function is less than `log.level`.
+---corresponding to the called function is less than [`log.level`].
 ---
 ---@overload fun(message: any)
 ---@param fmt string
@@ -394,7 +394,7 @@ end
 --- ```
 ---
 ---Note that the message will not be logged if the severity level
----corresponding to the called function is less than `log.level`.
+---corresponding to the called function is less than [`log.level`].
 ---
 ---@overload fun(message: any)
 ---@param fmt string
@@ -426,7 +426,7 @@ end
 --- ```
 ---
 ---Note that the message will not be logged if the severity level
----corresponding to the called function is less than `log.level`.
+---corresponding to the called function is less than [`log.level`].
 ---
 ---@overload fun(message: any)
 ---@param fmt string
@@ -458,7 +458,7 @@ end
 --- ```
 ---
 ---Note that the message will not be logged if the severity level
----corresponding to the called function is less than `log.level`.
+---corresponding to the called function is less than [`log.level`].
 ---
 ---@overload fun(message: any)
 ---@param fmt string
@@ -688,6 +688,7 @@ local compat_v16 = {
 
 -- Log registry. It stores loggers, created by log.new, each of them having a
 -- custom name. Allows to return same logger on consequent require('log') calls.
+---@type table<string, log>
 local log_registry = {}
 
 -- Create a logger with a custom name.

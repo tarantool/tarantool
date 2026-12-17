@@ -95,6 +95,7 @@ jobs:
         with:
           check: 'false'
           language-server: 'true'
+          rev: 2d2374facd9a6cdad073a32e8b9beb376dac7f58
 
       - name: Optional submodule bump
         if: ${{ inputs.submodule }}

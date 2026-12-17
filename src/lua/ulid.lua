@@ -172,7 +172,7 @@
 ---    ...
 ---```
 ---
----Working with `ulid.NULL`:
+---Working with [`ulid.NULL`]:
 ---
 ---```tarantoolsession
 ---tarantool> ulid.NULL

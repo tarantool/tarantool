@@ -19,8 +19,10 @@ inputs:
     description: Version of the EmmyLua tools to install
     required: false
     default: "0.25.1"
-  doc-cli-rev:
-    description: Git revision to install emmylua_doc_cli from; overrides emmylua-version
+  rev:
+    description: >-
+      Git revision to install all the requested EmmyLua tools from;
+      overrides emmylua-version
     required: false
     default: ""
 
@@ -28,13 +30,13 @@ runs:
   using: composite
   steps:
     - name: Setup Rust toolchain
-      if: inputs.check == 'true'
+      if: inputs.rev != '' || inputs.check == 'true'
       uses: actions-rust-lang/setup-rust-toolchain@v1
       with:
         toolchain: stable
 
     - name: Cache Cargo dependencies
-      if: inputs.check == 'true'
+      if: inputs.rev != '' || inputs.check == 'true'
       uses: actions/cache@v4
       with:
         path: |
@@ -45,16 +47,42 @@ runs:
         restore-keys: |
           ${{ runner.os }}-cargo-
 
+    # 0.30.0 is not released yet, so the tools are built from the
+    # pinned upstream revision. Install the requested ones in a single
+    # cargo invocation so that their dependencies are compiled once.
+    - name: Setup EmmyLua tools from a git revision
+      if: inputs.rev != ''
+      run: |
+        set -euo pipefail
+        crates=()
+        if [ "${{ inputs.check }}" = 'true' ]; then
+          crates+=(emmylua_check)
+        fi
+        if [ "${{ inputs.language-server }}" = 'true' ]; then
+          crates+=(emmylua_ls)
+        fi
+        if [ "${{ inputs.doc-cli }}" = 'true' ]; then
+          crates+=(emmylua_doc_cli)
+        fi
+        if [ ${#crates[@]} -eq 0 ]; then
+          exit 0
+        fi
+        cargo install \
+          --git https://github.com/EmmyLuaLs/emmylua-analyzer-rust \
+          --rev "${{ inputs.rev }}" \
+          "${crates[@]}"
+      shell: bash
+
     - name: Setup emmylua_check
-      if: inputs.check == 'true'
+      if: inputs.check == 'true' && inputs.rev == ''
       run: cargo install emmylua_check --version ${{ inputs.emmylua-version }}
       shell: bash
 
     # Building emmylua_ls from sources requires the Rust toolchain, which is
     # not available in all the CI images and takes minutes to install and
-    # build, so the prebuilt binary is used instead.
+    # build, so the prebuilt binary is used for the released versions.
     - name: Setup emmylua_ls
-      if: inputs.language-server == 'true'
+      if: inputs.language-server == 'true' && inputs.rev == ''
       run: |
         set -euo pipefail
         case "$(uname -m)" in
@@ -108,14 +136,7 @@ runs:
       shell: bash
 
     - name: Setup emmylua_doc_cli
-      if: inputs.doc-cli == 'true'
+      if: inputs.doc-cli == 'true' && inputs.rev == ''
       run: |
-        if [ -n "${{ inputs.doc-cli-rev }}" ]; then
-          cargo install \
-            --git https://github.com/EmmyLuaLs/emmylua-analyzer-rust \
-            --rev "${{ inputs.doc-cli-rev }}" \
-            emmylua_doc_cli
-        else
-          cargo install emmylua_doc_cli --version ${{ inputs.emmylua-version }}
-        fi
+        cargo install emmylua_doc_cli --version ${{ inputs.emmylua-version }}
       shell: bash

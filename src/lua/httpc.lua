@@ -986,7 +986,7 @@ curl_mt = { __index = curl_methods }
 --
 local http_default = http_new()
 
----The `http` module, specifically the `http.client` submodule, provides the
+---The `http` module, specifically the [`http.client`] submodule, provides the
 ---functionality of an HTTP client with support for HTTPS and keepalive.
 ---
 ---The HTTP client uses the [libcurl](https://curl.haxx.se/libcurl/) library

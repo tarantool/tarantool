@@ -206,7 +206,7 @@ end
 
 ---Check if the UUID is an all-zero value.
 ---
----The all-zero UUID value can be expressed as `uuid.NULL`, or as
+---The all-zero UUID value can be expressed as [`uuid.NULL`], or as
 ---`uuid.fromstr('00000000-0000-0000-0000-000000000000')`. The comparison
 ---with an all-zero value can also be expressed as
 ---`uuid_with_type_cdata == uuid.NULL`.

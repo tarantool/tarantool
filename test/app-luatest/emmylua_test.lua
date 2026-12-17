@@ -1029,6 +1029,47 @@ local modules = {
             },
         },
     },
+    {
+        name = 'errno',
+        source = 'src/lua/errno.lua',
+        fixtures = 'test/app-luatest/emmylua/errno',
+        type_name = 'errno',
+        fields = {
+            strerror = 'Return a string, given an error number',
+            EAGAIN = 'Resource temporarily unavailable',
+            EBADF = 'Bad file descriptor',
+            EINVAL = 'Invalid argument',
+            ENOENT = 'No such file or directory',
+            EXDEV = 'Improper link',
+        },
+        forbidden_field_docs = {
+            EXDEV = {'Return an error number'},
+        },
+        description_must_contain = {'Linux/glibc'},
+        description_forbidden = {'lua://fio'},
+        diagnostics = {
+            fixture = 'calls.lua',
+            forbidden = {'call-non-callable'},
+        },
+        objects = {
+            {
+                fixture = 'call_noarg.lua',
+                type_name = 'integer',
+                fields = {},
+            },
+            {
+                fixture = 'call_arg.lua',
+                type_name = 'integer',
+                fields = {},
+            },
+        },
+        signatures = {
+            {
+                fixture = 'sig_strerror.lua',
+                expect = 'errno: integer?',
+            },
+        },
+    },
 }
 
 local function normalize(value)
@@ -1102,7 +1143,7 @@ local function open_fixture(client, workspace, name)
     return path, text
 end
 
-local function assert_fields(client, items, fields, context)
+local function assert_fields(client, items, fields, context, forbidden_docs)
     local by_label = {}
     for _, item in ipairs(items) do
         if by_label[item.label] == nil then
@@ -1118,6 +1159,13 @@ local function assert_fields(client, items, fields, context)
         local documentation = normalize(documentation_text(resolved))
         t.assert_str_contains(documentation, phrase, false,
             ('%s: %s has no description'):format(context, field))
+        if forbidden_docs ~= nil and forbidden_docs[field] ~= nil then
+            for _, forbidden in ipairs(forbidden_docs[field]) do
+                t.assert_not_str_contains(documentation, forbidden, false,
+                    ('%s: %s description contains %q'):format(
+                        context, field, forbidden))
+            end
+        end
     end
 end
 
@@ -1314,6 +1362,16 @@ local function run_module_test(spec)
         t.assert(has_type_or_fields(module_type, spec.type_name, spec.fields),
             ('%s: module type is not inferred: %s'):format(
                 spec.name, module_type))
+        for _, phrase in ipairs(spec.description_must_contain or {}) do
+            t.assert_str_contains(module_type, phrase, false,
+                ('%s: module description has no %q'):format(
+                    spec.name, phrase))
+        end
+        for _, phrase in ipairs(spec.description_forbidden or {}) do
+            t.assert_not_str_contains(module_type, phrase, false,
+                ('%s: module description contains %q'):format(
+                    spec.name, phrase))
+        end
 
         local module_items = client:request_until(
             'textDocument/completion', {
@@ -1323,7 +1381,8 @@ local function run_module_test(spec)
             }, function(result)
                 return has_any_label(result, spec.fields)
             end, 30)
-        assert_fields(client, module_items, spec.fields, spec.name .. ' module')
+        assert_fields(client, module_items, spec.fields, spec.name .. ' module',
+            spec.forbidden_field_docs)
 
         for _, object in ipairs(spec.objects) do
             check_object(client, workspace, object)
