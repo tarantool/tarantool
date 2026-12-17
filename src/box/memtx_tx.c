@@ -113,6 +113,8 @@ struct memtx_story {
 	 * Link in space::memtx_tx_stories.
 	 */
 	struct rlist in_space_stories;
+	/** Space that owns this story. */
+	struct space *space;
 	/**
 	 * Number of indexes in this space - and the count of link[].
 	 */
@@ -936,6 +938,7 @@ memtx_tx_story_new(struct space *space, struct tuple *tuple)
 	struct mempool *pool = &txm.memtx_tx_story_pool[index_count];
 	struct memtx_story *story = (struct memtx_story *)xmempool_alloc(pool);
 	story->tuple = tuple;
+	story->space = space;
 
 	const struct memtx_story **put_story =
 		(const struct memtx_story **) &story;
@@ -1475,8 +1478,12 @@ memtx_tx_story_insert_is_visible(struct memtx_story *story, struct txn *txn,
 		return true;
 	}
 
+	/*
+	 * System spaces must ignore read views to stay consistent with the
+	 * schema cache, which isn't versioned.
+	 */
 	int64_t rv_psn = INT64_MAX;
-	if (txn != NULL && txn->rv_psn != 0)
+	if (txn != NULL && txn->rv_psn != 0 && !space_is_system(story->space))
 		rv_psn = txn->rv_psn;
 
 	if (is_prepared_ok && story->add_psn != 0 && story->add_psn < rv_psn)
@@ -1515,8 +1522,12 @@ memtx_tx_story_delete_is_visible(struct memtx_story *story, struct txn *txn,
 		dels = dels->next_in_del_list;
 	}
 
+	/*
+	 * System spaces must ignore read views to stay consistent with the
+	 * schema cache, which isn't versioned.
+	 */
 	int64_t rv_psn = INT64_MAX;
-	if (txn != NULL && txn->rv_psn != 0)
+	if (txn != NULL && txn->rv_psn != 0 && !space_is_system(story->space))
 		rv_psn = txn->rv_psn;
 
 	if (is_prepared_ok && story->del_psn != 0 && story->del_psn < rv_psn)
