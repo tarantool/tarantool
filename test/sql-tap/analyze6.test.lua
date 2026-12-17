@@ -1,6 +1,7 @@
 #!/usr/bin/env tarantool
 local test = require("sqltester")
-test:plan(13)
+test:plan(0, 'ANALYZE statement is not supported')
+test:finish_test()
 
 --!./tcltestrunner.lua
 -- 2011 March 3
@@ -193,5 +194,3 @@ test:do_eqp_test(
         {0, 0, 0, "SEARCH TABLE T201 USING PRIMARY KEY (X=?)"}
         -- </analyze6-2.9>
 })
-
-test:finish_test()

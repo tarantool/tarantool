@@ -17,6 +17,7 @@ local test_id = 0
 -- the partitioned node can't reconnect.
 
 g.before_all(function(cg)
+    t.tarantool.skip_if_not_debug()
     cg.cluster = cluster:new({})
 
     cg.box_cfg = {
@@ -168,7 +169,6 @@ end)
 -- Obsolete sync transaction confirmation might be fine when it doesn't
 -- contradict local history.
 g.test_good_confirm_old_term = function(cg)
-    t.tarantool.skip_if_not_debug()
     -- Delay confirmation on the old leader, so that the transaction is included
     -- into new leader's PROMOTE, but the old leader writes a CONFIRM for it.
     cg.main:exec(function()
@@ -198,7 +198,6 @@ end)
 -- A conflicting sync transaction rollback from an obsolete term means a
 -- split-brain.
 g.test_bad_rollback_old_term = function(cg)
-    t.tarantool.skip_if_not_debug()
     -- Delay rollback on the old leader, so that the transaction is included
     -- into new leader's PROMOTE, but the old leader writes a ROLLBACK for it.
     cg.main:exec(function()

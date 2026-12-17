@@ -1,6 +1,7 @@
 #!/usr/bin/env tarantool
 local test = require("sqltester")
-test:plan(48)
+test:plan(0, 'ANALYZE statement is not supported')
+test:finish_test()
 
 --!./tcltestrunner.lua
 -- 2014-10-08
@@ -518,6 +519,3 @@ test:do_execsql_test(
         0, 0, 0, "SEARCH TABLE T1 USING COVERING INDEX T1CA (C=? AND A<?)"
         -- </analyzeE-4.11>
     })
-
-
-test:finish_test()

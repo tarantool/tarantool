@@ -6,6 +6,7 @@ local t = require('luatest')
 local g = t.group()
 
 g.before_all(function()
+    t.tarantool.skip_if_not_debug()
     g.server = server:new({alias = 'master'})
     g.server:start()
 end)

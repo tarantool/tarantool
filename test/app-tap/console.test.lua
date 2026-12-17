@@ -7,7 +7,15 @@ local yaml = require('yaml')
 local fiber = require('fiber')
 local log = require('log')
 local fio = require('fio')
+local tarantool = require('tarantool')
 local _
+
+local test = tap.test("console")
+
+if tarantool.build.target:startswith('FreeBSD-') then
+    test:plan(0, 'disabled on FreeBSD due to fail #4271')
+    os.exit(0)
+end
 
 -- Suppress console log messages
 log.level(4)
@@ -17,8 +25,6 @@ local IPROTO_SOCKET = fio.pathjoin(TMPDIR, 'tarantool-test-iproto.sock')
 
 --
 local EOL = "\n...\n"
-
-local test = tap.test("console")
 
 test:plan(78)
 

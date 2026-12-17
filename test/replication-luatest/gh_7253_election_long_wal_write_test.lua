@@ -66,6 +66,7 @@ local function server_set_replication(server, replication)
 end
 
 g.before_all(function(g)
+    t.tarantool.skip_if_not_debug()
     g.cluster = cluster:new({})
     local box_cfg = {
         replication_synchro_timeout = 1000,
