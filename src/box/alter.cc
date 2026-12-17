@@ -953,6 +953,9 @@ alter_space_rollback(struct trigger *trigger, void * /* event */)
 	space_reattach_constraints(alter->old_space);
 	space_pin_collations(alter->old_space);
 	space_pin_defaults(alter->old_space);
+	if (alter->old_space->upgrade != NULL)
+		space_upgrade_pin_func(alter->old_space->upgrade,
+				       alter->old_space->def->opts.upgrade_def);
 	space_cache_replace(alter->new_space, alter->old_space);
 	SWAP(alter->new_space->sequence_path, alter->old_space->sequence_path);
 	alter_space_delete(alter);
@@ -1083,6 +1086,13 @@ alter_space_do(struct txn_stmt *stmt, struct alter_space *alter)
 	space_detach_constraints(alter->old_space);
 	space_unpin_collations(alter->old_space);
 	space_unpin_defaults(alter->old_space);
+	/*
+	 * Unpin the upgrade function before WAL write so that the next
+	 * replicated transaction can drop it without waiting for the
+	 * old space to be deleted.
+	 */
+	if (alter->old_space->upgrade != NULL)
+		space_upgrade_unpin_func(alter->old_space->upgrade);
 	/*
 	 * Install transaction commit/rollback triggers to either
 	 * finish or rollback the DDL depending on the results of
