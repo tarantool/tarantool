@@ -1993,6 +1993,7 @@ g.test_failover = function()
                     },
                     synchro_mode = false,
                     synchro_min_quorum = 1,
+                    max_data_loss = '7d',
                 }
             },
             log = {
@@ -2059,6 +2060,23 @@ g.test_failover = function()
     }
     local res = instance_config:apply_default({}).failover
     t.assert_equals(res, exp)
+end
+
+g.test_failover_max_data_loss = function()
+    local function iconfig(max_data_loss)
+        return {failover = {replicasets = {
+            r = {synchro_mode = true, max_data_loss = max_data_loss},
+        }}}
+    end
+    instance_config:validate(iconfig('1h'))
+    -- It is disabled by default.
+    t.assert_equals(instance_config:apply_default({failover = {replicasets = {
+        r = {synchro_mode = true},
+    }}}).failover.replicasets.r.max_data_loss, nil)
+    t.assert_error_msg_equals(
+        '[instance_config] failover.replicasets.r.max_data_loss: must be a ' ..
+        'positive duration, got 0',
+        instance_config.validate, instance_config, iconfig('0s'))
 end
 
 g.test_labels = function()
