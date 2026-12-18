@@ -2,6 +2,7 @@
 
 local fio = require('fio')
 local datetime = require('datetime')
+local fiber = require('fiber')
 local t = require('luatest')
 local cbuilder = require('luatest.cbuilder')
 local cluster = require('luatest.cluster')
@@ -66,10 +67,11 @@ local function new_fake_config()
     return state
 end
 
-local function apply_fake_config()
+local function apply_fake_config(async_reload)
     local ssl_certificate = require('internal.ssl_certificate')
     local state = new_fake_config()
     checker = ssl_certificate.new({
+        async_reload = async_reload,
         new_alerts = function(config) return config:new_alerts_namespace() end,
         on_change = function(config) config:_set_status_based_on_alerts() end,
     })
@@ -78,6 +80,41 @@ local function apply_fake_config()
     end)
     checker.apply(state.config)
     return checker, state
+end
+
+g.test_async_reload = function()
+    local ssl_certificate, state = apply_fake_config(true)
+    local initial_snapshot = ssl_certificate.snapshot()
+    t.assert(initial_snapshot.files[CERT].success)
+
+    local started = fiber.channel(1)
+    local release = fiber.channel()
+    ssl_certificate.register('blocked', function()
+        started:put(true, 0)
+        release:get()
+        return {}
+    end)
+    t.assert(started:get(5))
+
+    state.current_cert = MISSING_CERT
+    local done = fiber.channel(1)
+    fiber.new(function()
+        ssl_certificate.apply(state.config)
+        done:put(true)
+    end)
+    local applied = done:get(5)
+    local snapshot_while_blocked = ssl_certificate.snapshot()
+    release:close()
+
+    t.assert(applied)
+    t.assert_is(snapshot_while_blocked, initial_snapshot)
+    -- The request made during discovery must trigger another pass.
+    t.assert(started:get(5))
+    t.helpers.retrying({}, function()
+        local snapshot = ssl_certificate.snapshot()
+        t.assert_equals(snapshot.files[CERT], nil)
+        t.assert_equals(snapshot.files[MISSING_CERT].success, false)
+    end)
 end
 
 g.test_alert_lifecycle = function()

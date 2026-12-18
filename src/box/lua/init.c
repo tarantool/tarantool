@@ -119,6 +119,7 @@ extern char session_lua[],
 	iproto_lua[],
 	app_threads_lua[],
 	ssl_certificate_lua[],
+	certificates_lua[],
 	healthcheck_lua[],
 	healthcheck_defaults_lua[],
 	checks_version_lua[],
@@ -372,6 +373,7 @@ static const char * const lua_sources_main[] = {
 	"box/backup", NULL, backup_lua,
 
 	"ssl_certificate", "internal.ssl_certificate", ssl_certificate_lua,
+	"certificates", "certificates", certificates_lua,
 
 	/* {{{ config */
 
