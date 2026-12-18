@@ -105,15 +105,30 @@ local function merge_records(records, contribution)
     end
 end
 
-local function discover_source(name, callback, config, records, failures)
+local function discover_source(name, callback, context, records, failures)
     -- A source must not publish even a partial contribution when it fails.
     local contribution = {}
-    local ok, err = pcall(callback, config, contribution, add)
+    local ok, err = pcall(callback, context, contribution, add)
     if not ok then
         failures[name] = tostring(err)
         return
     end
     merge_records(records, contribution)
+end
+
+local function discover_application(source, records, add_certificate)
+    local paths = source.callback()
+    assert(type(paths) == 'table', 'Certificate source must return a list')
+    local count = 0
+    for index, path in pairs(paths) do
+        assert(type(index) == 'number' and index >= 1 and
+               index % 1 == 0 and index <= #paths and
+               type(path) == 'string' and path ~= '',
+               'Certificate source must return non-empty paths')
+        count = count + 1
+        add_certificate(records, path, source.name)
+    end
+    assert(count == #paths, 'Certificate source must return a dense list')
 end
 
 local function sorted_components(components)
@@ -134,6 +149,7 @@ local function new(opts)
         log_errors = '?boolean',
         fiber_name = '?string',
         attach_metrics = '?boolean',
+        async_reload = '?boolean',
     })
     local config
     local alerts
@@ -141,9 +157,12 @@ local function new(opts)
     local alert_keys = {}
     local snapshot
     local sources = {builtin = opts.discover}
+    local applications = {}
     local static_records, static_failures = {}, {}
     local wakeup = fiber.cond()
+    local full_check_at = math.huge
     local pool_paths = {}
+    local checking_fiber
     local stopped = false
     local CHECKER_ALERT_KEY = 'checker_failure'
 
@@ -162,11 +181,19 @@ local function new(opts)
     end
 
     local function discover_static()
+        local records, failures = {}, {}
+        -- An application callback may reload the configuration. Read
+        -- the applied paths and run extensions after it returns.
+        for name, source in pairs(table.copy(applications)) do
+            discover_source('application:' .. name, discover_application,
+                            source, records, failures)
+        end
         local state = config and captured[config._configdata_applied]
-        local records = {}
-        local failures = state and table.copy(state.failures) or {}
         if state ~= nil then
             merge_records(records, state.records)
+            for name, err in pairs(state.failures) do
+                failures[name] = err
+            end
         end
         -- Discovery callbacks may yield and change registrations.
         for name, callback in pairs(table.copy(sources)) do
@@ -205,6 +232,37 @@ local function new(opts)
         local exists = sources[name] ~= nil
         sources[name] = nil
         return exists
+    end
+
+    local function request_full_check()
+        -- A callback can change registrations on every pass. Retry such
+        -- changes without letting the checker spin or block other requests.
+        local delay = checking_fiber == fiber.self() and 1 or 0
+        full_check_at = math.min(full_check_at, clock.monotonic() + delay)
+        wakeup:signal()
+    end
+
+    local function register(name, callback)
+        checks('string', 'function')
+        assert(name ~= '', 'Certificate source name must not be empty')
+        local old = applications[name]
+        if checking_fiber == fiber.self() and old ~= nil and
+           old.callback == callback then
+            return
+        end
+        applications[name] = {name = name, callback = callback}
+        request_full_check()
+    end
+
+    local function unregister(name)
+        checks('string')
+        assert(name ~= '', 'Certificate source name must not be empty')
+        if applications[name] == nil then
+            return false
+        end
+        applications[name] = nil
+        request_full_check()
+        return true
     end
 
     local function refresh_pool(old_paths, new_paths)
@@ -259,6 +317,7 @@ local function new(opts)
         local dirty_paths = pool_paths
         pool_paths = {}
         if not pool_only then
+            full_check_at = math.huge
             static_records, static_failures = discover_static()
         end
         local records, failures = with_pool(static_records, static_failures)
@@ -319,7 +378,9 @@ local function new(opts)
     local function check(now, pool_only)
         checks('?number', '?boolean')
         check_lock:put(true)
+        checking_fiber = fiber.self()
         local ok, result = pcall(check_impl, now, pool_only)
+        checking_fiber = nil
         check_lock:get()
         if not ok then
             if not stopped then
@@ -373,10 +434,12 @@ local function new(opts)
             if now >= deadline then
                 deadline = now + CHECK_INTERVAL
                 check_noexcept()
+            elseif now >= full_check_at then
+                check_noexcept()
             elseif next(pool_paths) ~= nil then
                 check_noexcept(nil, true)
             else
-                wakeup:wait(deadline - now)
+                wakeup:wait(math.min(deadline, full_check_at) - now)
             end
         end
     end
@@ -392,10 +455,19 @@ local function new(opts)
     local function apply(config_module)
         checks('table')
         config = config_module
+        -- A reload from an application callback is already covered by
+        -- the current check. Taking check_lock again would deadlock.
+        if checking_fiber == fiber.self() then
+            return
+        end
         if alerts == nil then
             alerts = opts.new_alerts(config)
         end
-        check_noexcept()
+        if opts.async_reload and checker_fiber ~= nil then
+            request_full_check()
+        else
+            check_noexcept()
+        end
         if opts.attach_metrics then
             local ssl_metrics = require('metrics.tarantool.ssl')
             ssl_metrics.set_source(get_snapshot, config._instance_name)
@@ -408,6 +480,8 @@ local function new(opts)
         capture = capture,
         register_discovery = register_discovery,
         unregister_discovery = unregister_discovery,
+        register = register,
+        unregister = unregister,
         refresh_pool = refresh_pool,
         stop = function()
             stopped = true
@@ -450,6 +524,12 @@ checker.register_discovery('iproto', function(config, records, add_certificate)
         add_certificate(records, config:get('iproto.ssl.ca_file'), 'iproto')
     end
 end)
+
+local process_checker = checker
+checker.get_process_checker = function() return process_checker end
+checker.set_process_checker = function(selected)
+    process_checker = selected or checker
+end
 
 checker.new = new
 checker.add_uri_files = add_uri_files
