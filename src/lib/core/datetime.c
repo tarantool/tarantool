@@ -1104,8 +1104,8 @@ datetime_from_fields(struct datetime *dt, const struct dt_fields *fields)
 		return -1;
 	if (fields->tzoffset < TZOFFSET_MIN || fields->tzoffset > TZOFFSET_MAX)
 		return -1;
-	if (fields->timestamp < (double)INT32_MIN * SECS_PER_DAY ||
-	    fields->timestamp > (double)INT32_MAX * SECS_PER_DAY)
+	if (fields->timestamp < (double)MIN_EPOCH_SECS_VALUE ||
+	    fields->timestamp > (double)MAX_EPOCH_SECS_VALUE)
 		return -1;
 	if (fields->is_ts) {
 		if (fields->is_ymdhms)
