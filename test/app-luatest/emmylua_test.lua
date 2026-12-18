@@ -31,13 +31,19 @@ end
 
 -- Generate the stub for a module source, so that some checks can run
 -- against the stub that is installed for users, not only the source.
-local function generate_stub(source, output, return_name)
-    local ph = assert(popen.new({
+local function generate_stub(sources, output, return_name)
+    if type(sources) == 'string' then
+        sources = {sources}
+    end
+    local args = {
         tarantool_binary(), TOOL,
         '--out', output,
         '--return', return_name,
-        source,
-    }, {
+    }
+    for _, source in ipairs(sources) do
+        table.insert(args, source)
+    end
+    local ph = assert(popen.new(args, {
         stdout = popen.opts.PIPE,
         stderr = popen.opts.DEVNULL,
     }))
@@ -1463,6 +1469,120 @@ local modules = {
             },
         },
     },
+    {
+        name = 'jit',
+        source = 'src/lua/jit_stub.lua',
+        sources = {
+            'src/lua/jit_stub.lua',
+            'src/lua/jit_bc_stub.lua',
+            'src/lua/jit_dump_stub.lua',
+            'src/lua/jit_v_stub.lua',
+            'src/lua/jit_dis_x86_stub.lua',
+            'src/lua/jit_dis_x64_stub.lua',
+        },
+        fixtures = 'test/app-luatest/emmylua/jit',
+        type_name = 'jit',
+        stub_module = true,
+        fields = {
+            version = 'The LuaJIT version string',
+            version_num = 'The version number of the LuaJIT core',
+            os = 'The target OS name',
+            arch = 'The target architecture name',
+            on = 'Turn on the JIT compiler',
+            off = 'Turn off the JIT compiler',
+            flush = 'Flush compiled code from the cache',
+            status = 'Return the current status of the JIT compiler',
+            attach = 'Attach or detach a LuaJIT virtual machine event callback',
+            opt = 'JIT compiler optimization control',
+        },
+        objects = {},
+        signatures = {
+            {fixture = 'sig_on.lua', expect = 'func: (function|boolean)?'},
+        },
+    },
+    {
+        name = 'jit_bc',
+        source = 'src/lua/jit_bc_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/jit_bc',
+        type_name = 'jit.bc',
+        stub_module = true,
+        fields = {
+            line = 'Return a single bytecode line',
+            dump = 'Print the byte code of a function',
+            targets = 'Collect branch targets of a function',
+            on = 'Open the output file and attach a bytecode listing handler',
+            off = 'Detach the bytecode listing handler',
+            start = 'Alias for `jit.bc.on()`',
+        },
+        objects = {},
+        signatures = {
+            {fixture = 'sig_dump.lua', expect = 'func: function'},
+        },
+    },
+    {
+        name = 'jit_dump',
+        source = 'src/lua/jit_dump_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/jit_dump',
+        type_name = 'jit.dump',
+        stub_module = true,
+        fields = {
+            on = 'Print the intermediate or machine code',
+            off = 'Disable printing the intermediate or machine code',
+            start = 'Alias for `jit.dump.on()`',
+        },
+        objects = {},
+        signatures = {
+            {fixture = 'sig_on.lua', expect = 'option: string?'},
+        },
+    },
+    {
+        name = 'jit_v',
+        source = 'src/lua/jit_v_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/jit_v',
+        type_name = 'jit.v',
+        stub_module = true,
+        fields = {
+            on = "Print a trace of LuaJIT's progress",
+            off = "Disable printing a trace of LuaJIT's progress",
+            start = 'Alias for `jit.v.on()`',
+        },
+        objects = {},
+    },
+    {
+        name = 'jit_dis_x86',
+        source = 'src/lua/jit_dis_x86_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/jit_dis_x86',
+        type_name = 'jit.dis_x86',
+        stub_module = true,
+        fields = {
+            create = 'Create an i386 disassembler context',
+            create64 = 'Create an x86-64 disassembler context',
+            disass = 'Print the i386 assembler code of a string of bytes',
+            disass64 = 'Print the x86-64 assembler code of a string of bytes',
+            regname = 'Return the i386 register name',
+            regname64 = 'Return the x86-64 register name',
+        },
+        objects = {},
+        signatures = {
+            {fixture = 'sig_disass.lua', expect = 'code: string'},
+        },
+    },
+    {
+        name = 'jit_dis_x64',
+        source = 'src/lua/jit_dis_x64_stub.lua',
+        fixtures = 'test/app-luatest/emmylua/jit_dis_x64',
+        type_name = 'jit.dis_x64',
+        stub_module = true,
+        fields = {
+            create = 'Create an x86-64 disassembler context',
+            disass = 'Print the x86-64 assembler code of a string of bytes',
+            regname = 'Return the x86-64 register name',
+        },
+        objects = {},
+        signatures = {
+            {fixture = 'sig_disass.lua', expect = 'code: string'},
+        },
+    },
 }
 
 local function normalize(value)
@@ -1793,9 +1913,15 @@ local function run_module_test(spec)
             -- Some checks run against the generated stub too, so that
             -- a regression in the stub export is caught as well.
             local stub_workspace = fio.tempdir()
+            local stub_source_name = spec.source_name or spec.name
             local stub_path = fio.pathjoin(stub_workspace,
-                spec.name .. '.lua')
-            generate_stub(fio.pathjoin(root, spec.source), stub_path,
+                stub_source_name .. '.lua')
+            fio.mktree(fio.dirname(stub_path))
+            local stub_sources = {}
+            for _, source in ipairs(spec.sources or {spec.source}) do
+                table.insert(stub_sources, fio.pathjoin(root, source))
+            end
+            generate_stub(stub_sources, stub_path,
                 spec.return_name or spec.name)
             copy_fixtures(stub_workspace, spec)
             local stub_client = emmylua.new_client({
