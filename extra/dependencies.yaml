@@ -20,7 +20,7 @@ dependencies:
   - name: libunwind
     version: 1.8.3
   - name: libyaml
-    version: 788563cb51bb71649ecf1f0a00f60b259e5372be
+    version: 53ebf1fe19d5a2ebbbf2fbed66d7f20b06663a5e
   - name: libzip
     version: 0.13.71
   - name: lua-zlib
