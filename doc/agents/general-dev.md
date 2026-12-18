@@ -52,6 +52,24 @@ Format: `NO_TEST=<reason>`
 Has to be specified when no tests are added or modified in the commit. It can
 happen for refactoring commits which change already covered code.
 
+### Tag: DEV_NOTE
+
+Format: `DEV_NOTE=<one note>`
+
+Dev notes are intended to explain certain development decisions in the tagged
+commit, which for some reason do not belong to tests, comments, documentation,
+or even to the main part of the commit message itself.
+
+A dev note can be something non-obvious about the implementation; something
+narrative; info of relatively low but not zero value; an in-advance provided
+answer for an expected question during a code review; and things like that.
+
+The primary (but not singular) use case is preventive answering of potential
+comments from LLM-assisted reviews, so a next round or a future revisit wouldn't
+raise them.
+
+Such notes can be added in advance, or during review iterations.
+
 ### Documentation
 
 Commit message might have to add a documentation request when a feature is added
