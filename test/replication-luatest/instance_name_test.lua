@@ -526,10 +526,10 @@ g.test_instance_name_new_uuid = function(lg)
         box_cfg = box_cfg,
     })
     new_replica:start({wait_until_ready = false})
-    t.helpers.retrying({timeout = 60}, function()
-        assert(new_replica:grep_log(
-               'E> Duplicate replica name '..
-               'replica%-name, already occupied', 1024))
+    wait_for_death(new_replica)
+    t.helpers.retrying({timeout = wait_timeout}, function()
+        t.assert(new_replica:grep_log(
+            'UUID update when the old replica is still here'))
     end)
     new_replica:drop()
     --

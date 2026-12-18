@@ -63,6 +63,7 @@
 #include "tt_static.h"
 #include "memory.h"
 #include "ssl_error.h"
+#include "reflection.h"
 
 STRS(applier_state, applier_STATE);
 
@@ -109,7 +110,6 @@ applier_log_error(struct applier *applier, struct error *e, bool try_reconnect)
 	case APPLIER_FOLLOW:
 	case APPLIER_WAIT_SNAPSHOT:
 	case APPLIER_FETCH_SNAPSHOT:
-	case APPLIER_FINAL_JOIN:
 		say_info("can't read row");
 		break;
 	default:
@@ -787,21 +787,15 @@ applier_wait_snapshot(struct applier *applier)
 	 */
 	applier->row_count = 0;
 
-	/**
-	 * Tarantool < 1.7.0: if JOIN is successful, there is no "OK"
-	 * response, but a stream of rows from checkpoint.
-	 */
-	if (applier->version_id >= version_id(1, 7, 0)) {
-		/* Decode JOIN/FETCH_SNAPSHOT response */
-		coio_read_xrow(io, ibuf, &row);
-		if (iproto_type_is_error(row.type)) {
-			xrow_decode_error_xc(&row); /* re-throw error */
-		} else if (row.type != IPROTO_OK) {
-			tnt_raise(ClientError, ER_UNKNOWN_REQUEST_TYPE,
-				  (uint32_t) row.type);
-		}
-		xrow_decode_vclock_ignore0_xc(&row, &vclock);
+	/* Decode FETCH_SNAPSHOT response */
+	coio_read_xrow(io, ibuf, &row);
+	if (iproto_type_is_error(row.type)) {
+		xrow_decode_error_xc(&row); /* re-throw error */
+	} else if (row.type != IPROTO_OK) {
+		tnt_raise(ClientError, ER_UNKNOWN_REQUEST_TYPE,
+			  (uint32_t)row.type);
 	}
+	xrow_decode_vclock_ignore0_xc(&row, &vclock);
 
 	coio_read_xrow(io, ibuf, &row);
 	if (row.type == IPROTO_JOIN_META) {
@@ -846,14 +840,6 @@ applier_wait_snapshot(struct applier *applier)
 						     applier->row_count / 1e6);
 			}
 		} else if (row.type == IPROTO_OK) {
-			if (applier->version_id < version_id(1, 7, 0)) {
-				/*
-				 * This is the start vclock if the
-				 * server is 1.6. In 1.7+ this vclock
-				 * is not used.
-				 */
-				xrow_decode_vclock_ignore0_xc(&row, &vclock);
-			}
 			break; /* end of stream */
 		} else if (iproto_type_is_error(row.type)) {
 			xrow_decode_error_xc(&row);  /* rethrow error */
@@ -871,9 +857,47 @@ applier_wait_snapshot(struct applier *applier)
 	box_init_instance_vclock(&vclock);
 }
 
+/**
+ * Check whether the replica set described by @a ballot has a replica with the
+ * given @a uuid registered.
+ */
+static bool
+ballot_has_replica(const struct ballot *ballot, const struct tt_uuid *uuid)
+{
+	for (int i = 0; i < ballot->registered_replica_uuids_size; ++i) {
+		if (tt_uuid_is_equal(&ballot->registered_replica_uuids[i], uuid))
+			return true;
+	}
+	return false;
+}
+
 static void
 applier_fetch_snapshot(struct applier *applier)
 {
+	/* Fail before fetching data so bootstrap can choose another master. */
+	if (!cfg_replication_anon && applier->ballot.is_anon) {
+		tnt_raise(ClientError, ER_UNSUPPORTED, "Anonymous replica",
+			  "registration of non-anonymous nodes.");
+	}
+	/*
+	 * A non-anonymous instance registers itself after the initial
+	 * checkpoint, and a read-only master can't do that. Fail before any
+	 * data is fetched, while bootstrap can still choose another master or
+	 * self-bootstrap. After the checkpoint, registration can be retried on
+	 * restart without fetching the data again.
+	 *
+	 * An instance which the master already has in _cluster needs no write,
+	 * so it may be served by a read-only master. A master which hasn't
+	 * finished its own bootstrap is asked anyway and reports ER_LOADING.
+	 */
+	if (!cfg_replication_anon && applier->ballot.is_booted &&
+	    applier->ballot.is_ro && !ballot_has_replica(&applier->ballot,
+							 &INSTANCE_UUID)) {
+		say_info("can't bootstrap from the read-only master at %s: "
+			 "this instance has no ID there",
+			 applier_addr_str(applier));
+		tnt_raise(ClientError, ER_READONLY);
+	}
 	/* Send FETCH SNAPSHOT request */
 	struct iostream *io = &applier->io;
 	struct xrow_header row;
@@ -944,8 +968,7 @@ static struct applier_tx_row *
 tx_alloc_row(struct applier *applier)
 {
 	assert(cord_is_main());
-	assert(applier->state == APPLIER_FINAL_JOIN ||
-	       applier->state == APPLIER_REGISTER);
+	assert(applier->state == APPLIER_REGISTER);
 	(void)applier;
 	size_t size;
 	struct applier_tx_row *tx_row =
@@ -960,8 +983,7 @@ static void
 tx_save_body(struct applier *applier, struct xrow_header *row)
 {
 	assert(cord_is_main());
-	assert(applier->state == APPLIER_FINAL_JOIN ||
-	       applier->state == APPLIER_REGISTER);
+	assert(applier->state == APPLIER_REGISTER);
 	(void)applier;
 	assert(row->bodycnt <= 1);
 	if (!row->is_commit && row->bodycnt == 1) {
@@ -1047,14 +1069,6 @@ applier_thread_release_arrow(struct applier *applier)
 static void
 applier_wait_register(struct applier *applier)
 {
-	/*
-	 * Tarantool < 1.7.0: there is no "final join" stage.
-	 * Proceed to "subscribe" and do not finish bootstrap
-	 * until replica id is received.
-	 */
-	if (applier->version_id < version_id(1, 7, 0))
-		return;
-
 	uint64_t next_log_cnt =
 		applier->row_count + ROWS_PER_LOG -
 		applier->row_count % ROWS_PER_LOG;
@@ -1099,8 +1113,31 @@ applier_wait_register(struct applier *applier)
 		diag_raise();
 }
 
+static bool
+applier_needs_id(void)
+{
+	return box_is_anon() && !cfg_replication_anon;
+}
+
+bool
+applier_needs_register(void)
+{
+	if (applier_needs_id())
+		return true;
+	if (*cfg_instance_name == 0)
+		return false;
+	/*
+	 * Startup may assign a missing name, but must reject a conflicting
+	 * recovered name instead of renaming the instance.
+	 */
+	if (!box_is_configured())
+		return !cfg_replication_anon && *INSTANCE_NAME == 0;
+	return strcmp(INSTANCE_NAME, cfg_instance_name) != 0;
+}
+
+/* Execute and process REGISTER request (bootstrap the instance). */
 static void
-applier_register(struct applier *applier, bool was_anon)
+applier_register(struct applier *applier)
 {
 	/* Send REGISTER request */
 	struct iostream *io = &applier->io;
@@ -1115,60 +1152,9 @@ applier_register(struct applier *applier, bool was_anon)
 	row.type = IPROTO_REGISTER;
 	coio_write_xrow(io, &row);
 
-	/*
-	 * Register may serve as a retry for final join. Set corresponding
-	 * states to unblock anyone who's waiting for final join to start or
-	 * end.
-	 */
-	applier_set_state(applier, was_anon ? APPLIER_REGISTER :
-					      APPLIER_FINAL_JOIN);
+	applier_set_state(applier, APPLIER_REGISTER);
 	applier_wait_register(applier);
-	applier_set_state(applier, was_anon ? APPLIER_REGISTERED :
-					      APPLIER_JOINED);
-	applier_set_state(applier, APPLIER_READY);
-}
-
-/**
- * Execute and process JOIN request (bootstrap the instance).
- */
-static void
-applier_join(struct applier *applier)
-{
-	/* Send JOIN request */
-	struct iostream *io = &applier->io;
-	struct xrow_header row;
-	uint64_t prev_row_count;
-	struct join_request req;
-	memset(&req, 0, sizeof(req));
-	req.instance_uuid = INSTANCE_UUID;
-	strlcpy(req.instance_name, cfg_instance_name, NODE_NAME_SIZE_MAX);
-	req.version_id = tarantool_version_id();
-	RegionGuard region_guard(&fiber()->gc);
-	xrow_encode_join(&row, &req);
-	coio_write_xrow(io, &row);
-
-	applier_set_state(applier, APPLIER_WAIT_SNAPSHOT);
-
-	applier_wait_snapshot(applier);
-
-	say_info("initial data received");
-
-	applier_set_state(applier, APPLIER_FINAL_JOIN);
-
-	prev_row_count = applier->row_count;
-	applier_wait_register(applier);
-	if (applier->row_count == prev_row_count) {
-		/*
-		 * We didn't receive any rows during registration.
-		 * Proceed to "subscribe" and do not finish bootstrap
-		 * until replica id is received.
-		 */
-		return;
-	}
-
-	say_info("final data received");
-
-	applier_set_state(applier, APPLIER_JOINED);
+	applier_set_state(applier, APPLIER_REGISTERED);
 	applier_set_state(applier, APPLIER_READY);
 }
 
@@ -1949,13 +1935,6 @@ applier_process_batch(struct cmsg *base)
 		} else if (applier_apply_tx(applier, &tx->rows) != 0) {
 			diag_raise();
 		}
-		if (applier->state == APPLIER_FINAL_JOIN &&
-		    instance_id != REPLICA_ID_NIL) {
-			say_info("final data received");
-			applier_set_state(applier, APPLIER_JOINED);
-			applier_set_state(applier, APPLIER_READY);
-			applier_set_state(applier, APPLIER_FOLLOW);
-		}
 	}
 
 	/* Return the message to applier thread. */
@@ -2487,26 +2466,17 @@ applier_subscribe(struct applier *applier)
 	 * the binary log.
 	 */
 
-	if (applier->state == APPLIER_READY) {
-		/*
-		 * Tarantool < 1.7.7 does not send periodic heartbeat
-		 * messages so we cannot enable applier synchronization
-		 * for it without risking getting stuck in the 'orphan'
-		 * mode until a DML operation happens on the master.
-		 */
-		if (applier->version_id >= version_id(1, 7, 7))
-			applier_set_state(applier, APPLIER_SYNC);
-		else
-			applier_set_state(applier, APPLIER_FOLLOW);
-	} else {
-		/*
-		 * Tarantool < 1.7.0 sends replica id during
-		 * "subscribe" stage. We can't finish bootstrap
-		 * until it is received.
-		 */
-		assert(applier->state == APPLIER_FINAL_JOIN);
-		assert(applier->version_id < version_id(1, 7, 0));
-	}
+	assert(applier->state == APPLIER_READY);
+	/*
+	 * Tarantool < 1.7.7 does not send periodic heartbeat
+	 * messages so we cannot enable applier synchronization
+	 * for it without risking getting stuck in the 'orphan'
+	 * mode until a DML operation happens on the master.
+	 */
+	if (applier->version_id >= version_id(1, 7, 7))
+		applier_set_state(applier, APPLIER_SYNC);
+	else
+		applier_set_state(applier, APPLIER_FOLLOW);
 
 	/* Re-enable warnings after successful execution of SUBSCRIBE */
 	applier->last_logged_errcode = 0;
@@ -2561,6 +2531,122 @@ applier_subscribe(struct applier *applier)
 	unreachable();
 }
 
+/** Information about how to handle an applier error. */
+struct applier_error_info {
+	/** Next state for the applier. */
+	enum applier_state next_state;
+	/** Whether to try reconnecting after this error. */
+	bool reconnect;
+	/** Whether to log this error. */
+	bool log_error;
+	/** Whether to set this error in the applier diag. */
+	bool set_error;
+};
+
+/** Classify an error and return an appropriate action info. */
+static struct applier_error_info
+applier_classify_error(struct applier *applier, struct error *e)
+{
+	/* Cancellation must preserve the error that stopped the applier. */
+	if (type_cast(FiberIsCancelled, e) != NULL) {
+		if (!diag_is_empty(&applier->diag))
+			return {APPLIER_STOPPED, false, false, false};
+		return {APPLIER_OFF, false, false, true};
+	}
+	/*
+	 * If the master restarts during the initial join state and
+	 * the replica has already applied some rows, the replica might
+	 * incorrectly conclude that it has all the data. Thus, we treat
+	 * errors during APPLIER_FETCH_SNAPSHOT as unrecoverable if
+	 * replica has some data.
+	 *
+	 * The same is about the join metadata, applied even before the
+	 * snapshot data, in APPLIER_WAIT_SNAPSHOT. It initializes the
+	 * synchro queue and Raft states, and a retry would try to
+	 * initialize them again on top of the already changed state.
+	 */
+	if ((applier->state == APPLIER_WAIT_SNAPSHOT ||
+	     applier->state == APPLIER_FETCH_SNAPSHOT) &&
+	    applier->row_count > 0) {
+		say_error("Error occurred during fetching snapshot, "
+			  "but some data has been applied. Stopping applier");
+		return {APPLIER_STOPPED, false, true, true};
+	}
+
+	if (type_cast(ClientError, e) != NULL) {
+		uint32_t errcode = box_error_code(e);
+		if (errcode == ER_CONNECTION_TO_SELF &&
+		    tt_uuid_is_equal(&applier->uuid, &INSTANCE_UUID)) {
+			/* Connection to itself - stop applier permanently */
+			return {APPLIER_OFF, false, false, true};
+		} else if (errcode == ER_LOADING) {
+			/* Autobootstrap. */
+			return {APPLIER_LOADING, true, true, true};
+		} else if (errcode == ER_TOO_EARLY_SUBSCRIBE) {
+			/*
+			 * The instance is not anonymous, and is registered,
+			 * but its ID is not delivered to all the nodes in the
+			 * cluster yet, and some nodes may ask to retry
+			 * connection later, until they receive _cluster record
+			 * of this instance. From some third node, for example.
+			 */
+			return {APPLIER_LOADING, true, true, true};
+		} else if (errcode == ER_SYNC_QUORUM_TIMEOUT ||
+			   errcode == ER_SYNC_ROLLBACK) {
+			/*
+			 * Join failure due to synchronous transaction
+			 * rollback.
+			 */
+			return {APPLIER_LOADING, true, true, true};
+		} else if (errcode == ER_CFG || errcode == ER_ACCESS_DENIED ||
+			   errcode == ER_NO_SUCH_USER ||
+			   errcode == ER_CREDS_MISMATCH) {
+			/* Invalid configuration. */
+			return {APPLIER_LOADING, true, true, true};
+		} else if (errcode == ER_SYSTEM || errcode == ER_SSL) {
+			/* System error from master instance. */
+			return {APPLIER_DISCONNECTED, true, true, true};
+		} else if (errcode == ER_NIL_UUID) {
+			/*
+			 * Real tarantool can't have a nil UUID. This must be a
+			 * cartridge remote control instance. The error is
+			 * transient, since remote control will be replaced by
+			 * a normal tarantool node sooner or later.
+			 */
+			return {APPLIER_DISCONNECTED, true, true, true};
+		} else {
+			return {APPLIER_STOPPED, false, true, true};
+		}
+	}
+	/*
+	 * Xlog gap error can't be a critical error. Because it is totally
+	 * normal during bootstrap. Consider the case: node1 is a leader,
+	 * it is booted with vclock {1: 3}. Node2 connects and fetches
+	 * snapshot of node1, it also gets vclock {1: 3}. Then node1 writes
+	 * something and its vclock becomes {1: 4}. Now node3 boots from node1,
+	 * and gets the same vclock. Vclocks now look like this:
+	 *
+	 * - node1: {1: 4}, leader, has {1: 3} snap.
+	 * - node2: {1: 3}, booted from node1, has only snap.
+	 * - node3: {1: 4}, booted from node1, has only snap.
+	 *
+	 * If the cluster is a fullmesh, node2 will send subscribe requests
+	 * with vclock {1: 3}. If node3 receives it, it will respond with
+	 * xlog gap error, because it only has a snap with {1: 4}, nothing
+	 * else. In that case node2 should retry connecting to node3, and in
+	 * the meantime try to get newer changes from node1.
+	 */
+	if (type_cast(XlogGapError, e) != NULL)
+		return {APPLIER_LOADING, true, true, true};
+	/* Network and system errors - disconnect and retry. */
+	if (type_cast(SocketError, e) != NULL ||
+	    type_cast(SystemError, e) != NULL ||
+	    type_cast(SSLError, e) != NULL)
+		return {APPLIER_DISCONNECTED, true, true, true};
+
+	return {APPLIER_STOPPED, false, true, true};
+}
+
 static inline void
 applier_disconnect(struct applier *applier, enum applier_state state)
 {
@@ -2588,19 +2674,10 @@ applier_f(va_list ap)
 	 */
 	struct session *session = session_new_on_demand();
 	session_set_type(session, SESSION_TYPE_APPLIER);
-	/*
-	 * The instance saves replicaset anon cfg-value on bootstrap.
-	 * If a freshly started instance sees it has received
-	 * REPLICASET_UUID but hasn't yet registered, it must be an
-	 * anonymous replica, hence the default value 'true'.
-	 */
-	bool was_anon = true;
 
+	struct applier_error_info err_info;
 	/* Re-connect loop */
 	while (true) {
-		bool try_reconnect = true;
-		bool log_error = true;
-		applier_state applier_next_state = APPLIER_OFF;
 		FiberGCChecker gc_check;
 		try {
 			/*
@@ -2611,44 +2688,29 @@ applier_f(va_list ap)
 			applier_connect(applier);
 			if (tt_uuid_is_nil(&REPLICASET_UUID)) {
 				/*
-				 * Execute JOIN if this is a bootstrap.
-				 * In case of anonymous replication, don't
-				 * join but just fetch master's snapshot.
-				 *
-				 * The join will pause the applier
-				 * until WAL is created.
+				 * Bootstrap: always fetch snapshot first.
+				 * Named replicas will register after the
+				 * initial checkpoint is built, so that
+				 * unconfirmed sync txns cannot deadlock
+				 * the bootstrap (#11039).
 				 */
-				was_anon = cfg_replication_anon;
-				if (was_anon)
-					applier_fetch_snapshot(applier);
-				else
-					applier_join(applier);
+				applier_fetch_snapshot(applier);
 			}
-			/*
-			 * The instance transitioned from anonymous or is
-			 * retrying final join.
-			 */
-			bool need_id = box_is_anon() &&
-				       !cfg_replication_anon;
-			/*
-			 * The instance was given a name, but it is not applied
-			 * yet.
-			 */
-			bool need_name =
-				*cfg_instance_name != 0 &&
-				strcmp(INSTANCE_NAME, cfg_instance_name) != 0;
-			if (need_id || need_name) {
-				applier_register(applier, was_anon);
+			if (applier_needs_register()) {
 				/*
-				 * It's hard to catch the exact moment when
-				 * instance id settles, for example, it could
-				 * change multiple times during register, but we
-				 * have to configure raft with it before
-				 * `applier_subscribe` starts, because we'll
-				 * start receiving raft messages there.
+				 * During startup box.cfg() configures Raft.
+				 * Check before REGISTER, as box.cfg() may
+				 * finish while the applier is paused there.
 				 */
-				if (need_id && was_anon) {
-					assert(instance_id != 0);
+				bool configure_raft = applier_needs_id() &&
+						      box_is_configured();
+				applier_register(applier);
+				/*
+				 * The ID may change during REGISTER. Set it
+				 * before SUBSCRIBE receives Raft messages.
+				 */
+				if (configure_raft) {
+					assert(instance_id != REPLICA_ID_NIL);
 					raft_cfg_instance_id(box_raft(),
 							     instance_id);
 				}
@@ -2660,129 +2722,18 @@ applier_f(va_list ap)
 			 */
 			unreachable();
 			return 0;
-		} catch (ClientError *e) {
-			if (e->errcode() == ER_CONNECTION_TO_SELF &&
-			    tt_uuid_is_equal(&applier->uuid, &INSTANCE_UUID)) {
-				/* Connection to itself, stop applier */
-				applier_next_state = APPLIER_OFF;
-				try_reconnect = false;
-				log_error = false;
-			} else if (e->errcode() == ER_LOADING) {
-				/* Autobootstrap */
-				applier_next_state = APPLIER_LOADING;
-			} else if (e->errcode() == ER_TOO_EARLY_SUBSCRIBE) {
-				/*
-				 * The instance is not anonymous, and is
-				 * registered, but its ID is not delivered to
-				 * all the nodes in the cluster yet, and some
-				 * nodes may ask to retry connection later,
-				 * until they receive _cluster record of this
-				 * instance. From some third node, for example.
-				 */
-				applier_next_state = APPLIER_LOADING;
-			} else if (e->errcode() == ER_SYNC_QUORUM_TIMEOUT ||
-				   e->errcode() == ER_SYNC_ROLLBACK) {
-				/*
-				 * Join failure due to synchronous
-				 * transaction rollback.
-				 */
-				applier_next_state = APPLIER_LOADING;
-			} else if (e->errcode() == ER_CFG ||
-				   e->errcode() == ER_ACCESS_DENIED ||
-				   e->errcode() == ER_NO_SUCH_USER ||
-				   e->errcode() == ER_CREDS_MISMATCH) {
-				/* Invalid configuration */
-				applier_next_state = APPLIER_LOADING;
-			} else if (e->errcode() == ER_SYSTEM ||
-				   e->errcode() == ER_SSL) {
-				/* System error from master instance. */
-				applier_next_state = APPLIER_DISCONNECTED;
-			} else if (e->errcode() == ER_NIL_UUID) {
-				/*
-				 * Real tarantool can't have a nil UUID. This
-				 * must be a cartridge remote control instance.
-				 * The error is transient, since remote control
-				 * will be replaced by a normal tarantool node
-				 * sooner or later.
-				 */
-				applier_next_state = APPLIER_DISCONNECTED;
-			} else {
-				/* Unrecoverable errors */
-				applier_next_state = APPLIER_STOPPED;
-				try_reconnect = false;
-			}
-		} catch (XlogGapError *e) {
-			/*
-			 * Xlog gap error can't be a critical error. Because it
-			 * is totally normal during bootstrap. Consider the
-			 * case: node1 is a leader, it is booted with vclock
-			 * {1: 3}. Node2 connects and fetches snapshot of node1,
-			 * it also gets vclock {1: 3}. Then node1 writes
-			 * something and its vclock becomes {1: 4}. Now node3
-			 * boots from node1, and gets the same vclock. Vclocks
-			 * now look like this:
-			 *
-			 * - node1: {1: 4}, leader, has {1: 3} snap.
-			 * - node2: {1: 3}, booted from node1, has only snap.
-			 * - node3: {1: 4}, booted from node1, has only snap.
-			 *
-			 * If the cluster is a fullmesh, node2 will send
-			 * subscribe requests with vclock {1: 3}. If node3
-			 * receives it, it will respond with xlog gap error,
-			 * because it only has a snap with {1: 4}, nothing else.
-			 * In that case node2 should retry connecting to node3,
-			 * and in the meantime try to get newer changes from
-			 * node1.
-			 */
-			applier_next_state = APPLIER_LOADING;
-		} catch (FiberIsCancelled *e) {
-			if (!diag_is_empty(&applier->diag)) {
-				applier_disconnect(applier, APPLIER_STOPPED);
-			} else {
-				applier_set_last_error(applier, e);
-				applier_disconnect(applier, APPLIER_OFF);
-			}
-			break;
-		} catch (SocketError *e) {
-			applier_next_state = APPLIER_DISCONNECTED;
-		} catch (SystemError *e) {
-			applier_next_state = APPLIER_DISCONNECTED;
-		} catch (SSLError *e) {
-			applier_next_state = APPLIER_DISCONNECTED;
 		} catch (Exception *e) {
-			applier_next_state = APPLIER_STOPPED;
-			try_reconnect = false;
-		}
-		/*
-		 * If the master restarts during the initial join state and
-		 * the replica has already applied some rows, the replica might
-		 * incorrectly conclude that it has all the data. Thus, we treat
-		 * errors during APPLIER_FETCH_SNAPSHOT as unrecoverable if
-		 * replica has some data.
-		 *
-		 * The same is about the join metadata, applied even before the
-		 * snapshot data, in APPLIER_WAIT_SNAPSHOT. It initializes the
-		 * synchro queue and Raft states, and a retry would try to
-		 * initialize them again on top of the already changed state.
-		 */
-		if ((applier->state == APPLIER_WAIT_SNAPSHOT ||
-		     applier->state == APPLIER_FETCH_SNAPSHOT) &&
-		    applier->row_count > 0) {
-			say_info("Error occurred during fetching snapshot, "
-				 "but some data has "
-				 "been applied. Stopping applier");
-			applier_next_state = APPLIER_STOPPED;
-			try_reconnect = false;
+			err_info = applier_classify_error(applier, e);
 		}
 
 		struct error *err = diag_last_error(diag_get());
-		if (err != NULL) {
+		if (err != NULL && err_info.set_error)
 			applier_set_last_error(applier, err);
-			if (log_error)
-				applier_log_error(applier, err, try_reconnect);
-		}
-		applier_disconnect(applier, applier_next_state);
-		if (!try_reconnect)
+		if (err != NULL && err_info.log_error)
+			applier_log_error(applier, err, err_info.reconnect);
+
+		applier_disconnect(applier, err_info.next_state);
+		if (!err_info.reconnect)
 			break;
 		/* Put fiber_sleep() out of catch block.
 		 *

@@ -2762,27 +2762,37 @@ box_set_replication_skip_conflict(void)
 	replication_skip_conflict = cfg_geti("replication_skip_conflict");
 }
 
-/** Register on the master instance. Could be initial join or a name change. */
+/**
+ * Finish registration with other appliers paused before subscribing and
+ * throw ER_CANNOT_REGISTER if the join master is missing or not connected,
+ * or an exception on failure.
+ */
 static void
 box_register_on_master(void)
+{
+	struct replica *master = replicaset_find_join_master();
+	if (master == NULL || master->applier == NULL ||
+	    tt_uuid_is_equal(&master->uuid, &INSTANCE_UUID) ||
+	    master->applier->state != APPLIER_CONNECTED)
+		tnt_raise(ClientError, ER_CANNOT_REGISTER);
+
+	struct applier *master_applier = master->applier;
+	applier_resume_to_state(master_applier, APPLIER_REGISTERED,
+				TIMEOUT_INFINITY);
+	applier_resume_to_state(master_applier, APPLIER_READY,
+				TIMEOUT_INFINITY);
+}
+
+/** Register on the master instance. Could be initial join or a name change. */
+static void
+box_register_on_master_and_sync(void)
 {
 	/*
 	 * Restart the appliers so as they would notice the change (need an ID,
 	 * need a new name).
 	 */
 	box_restart_replication();
-	struct replica *master = replicaset_find_join_master();
-	if (master == NULL || master->applier == NULL ||
-	    tt_uuid_is_equal(&master->uuid, &INSTANCE_UUID) ||
-	    master->applier->state != APPLIER_CONNECTED) {
-		tnt_raise(ClientError, ER_CANNOT_REGISTER);
-	} else {
-		struct applier *master_applier = master->applier;
-		applier_resume_to_state(master_applier, APPLIER_REGISTERED,
-					TIMEOUT_INFINITY);
-		applier_resume_to_state(master_applier, APPLIER_READY,
-					TIMEOUT_INFINITY);
-	}
+	box_register_on_master();
 	replicaset_follow();
 	replicaset_sync();
 }
@@ -2802,7 +2812,7 @@ box_set_replication_anon(void)
 	cfg_replication_anon = new_anon;
 	box_broadcast_ballot();
 	if (!new_anon) {
-		box_register_on_master();
+		box_register_on_master_and_sync();
 		assert(!box_is_anon());
 	} else {
 		/*
@@ -2939,7 +2949,7 @@ box_set_instance_name(void)
 	/* Nil means the config doesn't care, allows to use any name. */
 	if (*name != 0) {
 		if (box_is_ro())
-			box_register_on_master();
+			box_register_on_master_and_sync();
 		else
 			box_register_replica(&INSTANCE_UUID, name);
 	}
@@ -4692,8 +4702,8 @@ box_process_fetch_snapshot(struct iostream *io,
 	/* Send the snapshot data to the instance. */
 	say_info("sending read-view to replica at %s", sio_socketname(io->fd));
 	struct vclock start_vclock;
-	relay_initial_join(io, header->sync, &start_vclock, req.version_id,
-			   cursor_ptr);
+	relay_initial_join(replica, io, header->sync, &start_vclock,
+			   req.version_id, cursor_ptr);
 	say_info("read-view sent.");
 
 	/* Remember master's vclock after the last request */
@@ -4746,34 +4756,12 @@ box_process_register(struct iostream *io, const struct xrow_header *header)
 	if (tt_uuid_is_equal(&req.instance_uuid, &INSTANCE_UUID))
 		tnt_raise(ClientError, ER_CONNECTION_TO_SELF);
 
-	/*
-	 * We only get register requests from instances which need some actual
-	 * registration - name, id.
-	 */
-	struct replica *replica = replica_by_uuid(&req.instance_uuid);
-	bool need_id = false;
-	bool need_name = false;
-	if (replica == NULL) {
-		need_id = true;
-		need_name = *req.instance_name != 0;
-	} else {
-		need_id = replica->id == REPLICA_ID_NIL;
-		need_name = strcmp(req.instance_name, replica->name) != 0;
-	}
-	if (!need_id && !need_name) {
-		tnt_raise(ClientError, ER_REPLICA_NOT_ANON,
-			  tt_uuid_str(&req.instance_uuid));
-	}
 	if (box_is_anon()) {
 		tnt_raise(ClientError, ER_UNSUPPORTED, "Anonymous replica",
 			  "registration of non-anonymous nodes.");
 	}
 
-	/* See box_process_join() */
-	box_check_writable_xc();
-	struct space *space = space_cache_find_xc(BOX_CLUSTER_ID);
-	access_check_space_xc(space, PRIV_W);
-
+	struct replica *replica;
 	struct vclock start_vclock;
 	box_localize_vclock(&req.vclock, &start_vclock);
 	auto replica_guard = box_connect_replica(&req.instance_uuid,
@@ -4916,8 +4904,8 @@ box_process_join(struct iostream *io, const struct xrow_header *header)
 	 * Initial stream: feed replica with dirty data from engines.
 	 */
 	struct vclock start_vclock;
-	relay_initial_join(io, header->sync, &start_vclock, req.version_id,
-			   NULL);
+	relay_initial_join(replica, io, header->sync, &start_vclock,
+			   req.version_id, NULL);
 	say_info("initial data sent.");
 	/**
 	 * Register the replica after sending the last row but before sending
@@ -5319,18 +5307,16 @@ check_bootstrap_unanimity(void)
 	}
 }
 
-/** Ensure the configured and stored global identifiers (UUID) match. */
+/** Ensure configured and stored cluster and replicaset identifiers match. */
 static int
 check_global_ids_integrity(void)
 {
 	char cluster_name[NODE_NAME_SIZE_MAX];
 	char replicaset_name[NODE_NAME_SIZE_MAX];
-	char instance_name[NODE_NAME_SIZE_MAX];
 	struct tt_uuid replicaset_uuid;
 	if (box_check_cluster_name(cluster_name) != 0 ||
 	    box_check_replicaset_name(replicaset_name) != 0 ||
-	    box_check_replicaset_uuid(&replicaset_uuid) != 0 ||
-	    box_check_instance_name(instance_name) != 0)
+	    box_check_replicaset_uuid(&replicaset_uuid) != 0)
 		return -1;
 
 	if (*cluster_name != 0 && strcmp(cluster_name, CLUSTER_NAME) != 0) {
@@ -5351,12 +5337,6 @@ check_global_ids_integrity(void)
 		diag_set(ClientError, ER_REPLICASET_UUID_MISMATCH,
 			 tt_uuid_str(&replicaset_uuid),
 			 tt_uuid_str(&REPLICASET_UUID));
-		return -1;
-	}
-	if (*instance_name != 0 && strcmp(instance_name, INSTANCE_NAME) != 0) {
-		diag_set(ClientError, ER_INSTANCE_NAME_MISMATCH,
-			 node_name_str(instance_name),
-			 node_name_str(INSTANCE_NAME));
 		return -1;
 	}
 	return 0;
@@ -5470,8 +5450,8 @@ bootstrap_from_master(struct replica *master)
 		 applier_addr_str(applier));
 
 	/*
-	 * Send JOIN request to master
-	 * See box_process_join().
+	 * Send FETCH_SNAPSHOT request to master.
+	 * See box_process_fetch_snapshot().
 	 */
 	assert(!tt_uuid_is_nil(&INSTANCE_UUID));
 	try {
@@ -5494,23 +5474,18 @@ bootstrap_from_master(struct replica *master)
 	 * Process initial data (snapshot or dirty disk data).
 	 */
 	engine_begin_initial_recovery_xc(NULL);
-	enum applier_state wait_state = cfg_replication_anon ?
-					APPLIER_FETCHED_SNAPSHOT :
-					APPLIER_FINAL_JOIN;
-	applier_resume_to_state(applier, wait_state, TIMEOUT_INFINITY);
+	applier_resume_to_state(applier, APPLIER_FETCHED_SNAPSHOT,
+				TIMEOUT_INFINITY);
 
 	box_run_on_recovery_state(RECOVERY_STATE_SNAPSHOT_RECOVERED);
 
 	/*
-	 * Process final data (WALs).
+	 * Finalize recovery. WALs will be received later via
+	 * REGISTER and SUBSCRIBE after the initial checkpoint.
 	 */
 	engine_begin_final_recovery_xc();
 	recovery_journal_create(&instance_vclock_storage);
 
-	if (!cfg_replication_anon) {
-		applier_resume_to_state(applier, APPLIER_JOINED,
-					TIMEOUT_INFINITY);
-	}
 	/* Finalize the new replica */
 	engine_end_recovery_xc();
 	if (box_set_replication_synchro_queue_max_size() != 0)
@@ -5521,7 +5496,7 @@ bootstrap_from_master(struct replica *master)
 	assert(applier->state == APPLIER_READY);
 
 	/*
-	 * An engine may write to WAL on its own during the join
+	 * An engine may write to WAL on its own during the bootstrap
 	 * stage (e.g. Vinyl's deferred DELETEs). That's OK - those
 	 * records will pass through the recovery journal and wind
 	 * up in the initial checkpoint. However, we must enable
@@ -5537,6 +5512,13 @@ bootstrap_from_master(struct replica *master)
 	if (gc_checkpoint() != 0) {
 		say_error("failed to create a checkpoint");
 		diag_raise();
+	}
+
+	if (applier_needs_register()) {
+		applier_resume_to_state(applier, APPLIER_REGISTERED,
+					TIMEOUT_INFINITY);
+		applier_resume_to_state(applier, APPLIER_READY,
+					TIMEOUT_INFINITY);
 	}
 
 	box_run_on_recovery_state(RECOVERY_STATE_WAL_RECOVERED);
@@ -6023,12 +6005,21 @@ box_cfg_xc(void)
 	assert(current_journal != &bootstrap_journal);
 
 	/*
-	 * Check for correct registration of the instance in _cluster
-	 * The instance won't exist in _cluster space if it is an
-	 * anonymous replica, add it manually.
+	 * The initial checkpoint precedes registration. Retry even if no peer
+	 * has registered us yet, so a failed REGISTER does not require fetching
+	 * the snapshot again. This also lets an evicted replica rejoin.
 	 */
+	if (!cfg_replication_anon && box_is_anon())
+		box_register_on_master();
 	if (cfg_replication_anon != box_is_anon())
 		panic("'replication_anon' cfg didn't work");
+	if (*cfg_instance_name != 0 &&
+	    strcmp(cfg_instance_name, INSTANCE_NAME) != 0) {
+		tnt_raise(ClientError, ER_INSTANCE_NAME_MISMATCH,
+			  node_name_str(cfg_instance_name),
+			  node_name_str(INSTANCE_NAME));
+	}
+	/* Anonymous replicas have no _cluster row to create the self object. */
 	struct replica *self = replica_by_uuid(&INSTANCE_UUID);
 	if (!cfg_replication_anon) {
 		if (self == NULL || self->id == REPLICA_ID_NIL) {
