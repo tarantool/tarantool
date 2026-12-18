@@ -4422,12 +4422,14 @@ convertCompoundSelectToSubquery(Walker * pWalker, Select * p)
 	p->pEList = sql_expr_list_append(NULL, expr);
 	p->op = TK_SELECT;
 	p->pWhere = 0;
-	pNew->pGroupBy = 0;
-	pNew->pHaving = 0;
+	pNew->pGroupBy = p->pGroupBy;
+	pNew->pHaving = p->pHaving;
 	pNew->pOrderBy = 0;
 	p->pPrior = 0;
 	p->pNext = 0;
 	p->pWith = 0;
+	p->pGroupBy = 0;
+	p->pHaving = 0;
 	p->selFlags &= ~SF_Compound;
 	assert((p->selFlags & SF_Converted) == 0);
 	p->selFlags |= SF_Converted;
