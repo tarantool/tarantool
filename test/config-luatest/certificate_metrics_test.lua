@@ -1,3 +1,5 @@
+local aboard = require('internal.config.utils.aboard')
+local clock = require('clock')
 local digest = require('digest')
 local fiber = require('fiber')
 local fio = require('fio')
@@ -5,11 +7,20 @@ local t = require('luatest')
 local checker_module = require('internal.ssl_certificate')
 local server = require('luatest.server')
 local yaml = require('yaml')
+local metrics = require('metrics')
+local ssl = require('metrics.tarantool.ssl')
+
+-- metrics.cfg is a callable table; EmmyLua infers its __index signature.
+local configure_metrics = metrics.cfg
+---@cast configure_metrics fun(opts: table)
+
 local g = t.group()
 local cert_dir = fio.abspath(fio.pathjoin(debug.__dir__, '..', 'ssl_cert'))
 local cert = fio.pathjoin(cert_dir, 'server.crt')
 local cert2 = fio.pathjoin(cert_dir, 'server2.crt')
 local ca = fio.pathjoin(cert_dir, 'ca.crt')
+local expiration_metric = 'tnt_ssl_certificate_time_to_expire_seconds'
+local checkers = {}
 
 local function read(path)
     return require('internal.config.utils.file').universal_read(path, 'fixture')
@@ -22,16 +33,59 @@ local function write(path, data)
     assert(fh:close())
 end
 
+local function new_checker()
+    local state = {paths = {}}
+    local function maybe_fail()
+        if state.internal_failure then
+            error('injected internal failure')
+        end
+    end
+    state.board = aboard.new({log_f = maybe_fail, on_drop = maybe_fail})
+    local checker = checker_module.new({
+        discover = function(_, records, add)
+            if state.discovery_failure then
+                error('injected discovery failure')
+            end
+            for _, path in ipairs(state.paths) do
+                add(records, path, 'test')
+            end
+        end,
+        new_alerts = function() return state.board:new_namespace('ssl') end,
+        log_errors = false,
+    })
+    checker.apply({})
+    table.insert(checkers, checker)
+    return checker, state
+end
+
+local function collect(name)
+    local result = {}
+    for _, observation in ipairs(metrics.collect({invoke_callbacks = true})) do
+        if name == nil or observation.metric_name == name then
+            table.insert(result, observation)
+        end
+    end
+    return result
+end
+
 g.before_each(function(g)
     g.dir = fio.tempdir()
+    metrics.clear()
+    ssl.set_source(nil)
 end)
 
 g.after_each(function(g)
     if g.server ~= nil then
         g.server:stop()
     end
+    for _, checker in ipairs(checkers) do
+        checker.stop()
+    end
+    checkers = {}
     checker_module.unregister_discovery('certificate-metrics-test')
     checker_module.unregister_discovery('certificate-metrics-other')
+    ssl.set_source(nil)
+    metrics.clear()
     fio.rmtree(g.dir)
 end)
 
@@ -118,6 +172,47 @@ g.test_serial_numbers = function(g)
     end
 end
 
+g.test_expiration_is_not_a_file_failure = function()
+    local checker, state = new_checker()
+    state.paths = {cert}
+    local inventory = assert(checker_module._read_inventory(cert))
+    local expiration = inventory[1].expiration
+    for _, now in ipairs({expiration - 1, expiration, expiration + 1}) do
+        checker._check(now)
+        t.assert(checker.snapshot().success)
+        t.assert(checker.snapshot().files[cert].success)
+        t.assert_not(state.board:is_empty())
+    end
+end
+
+g.test_group_schema = function()
+    local config = require('internal.config.instance_config')
+    for _, filter in ipairs({'include', 'exclude'}) do
+        config:validate({metrics = {[filter] = {'ssl'}}})
+        local variants = config:jsonschema().properties.metrics.properties
+            [filter].items.anyOf[1].enum
+        t.assert_items_include(variants, {'ssl'})
+    end
+end
+
+g.test_relative_paths_keep_configured_symlink_name = function(g)
+    local target = fio.pathjoin(g.dir, 'target.pem')
+    write(target, read(cert))
+    assert(fio.symlink(target, fio.pathjoin(g.dir, 'current.pem')))
+    local checker, state = new_checker()
+    local cwd = fio.cwd()
+    assert(fio.chdir(g.dir))
+    local expected = fio.pathjoin(fio.cwd(), 'current.pem')
+    state.paths = {'./current.pem', 'current.pem'}
+    local ok, err = pcall(checker._check)
+    assert(fio.chdir(cwd))
+    t.assert(ok, tostring(err))
+    local path, file = next(checker.snapshot().files)
+    t.assert_equals(path, expected)
+    t.assert(file.success)
+    t.assert_equals(next(checker.snapshot().files, path), nil)
+end
+
 g.test_reject_entire_invalid_bundle = function(g)
     local path = fio.pathjoin(g.dir, 'bad.pem')
     local pem = read(cert)
@@ -190,6 +285,95 @@ g.test_reject_invalid_certificate_in_mixed_pem = function(g)
     end
 end
 
+g.test_rotation_failure_recovery_and_removal = function(g)
+    local checker, state = new_checker()
+    local path = fio.pathjoin(g.dir, 'current.pem')
+    write(path, read(cert) .. read(ca))
+    state.paths = {path, path}
+    local before = clock.time()
+    checker._check()
+    t.assert_ge(checker.snapshot().last_check, before)
+    t.assert_le(checker.snapshot().last_check, clock.time())
+    ssl.set_source(checker.snapshot, 'i-001')
+    configure_metrics({include = {'ssl'}, labels = {application = 'bank'}})
+    t.assert_equals(#collect(expiration_metric), 2)
+    t.assert_equals(#collect('tnt_ssl_certificate_check_success'), 1)
+    local old_snapshot = checker.snapshot()
+    local old_serial = collect(expiration_metric)[1]
+        .label_pairs.serial_number_cert
+
+    write(path, read(cert2))
+    checker._check()
+    t.assert_equals(#old_snapshot.files[path].certificates, 2)
+    local observations = collect(expiration_metric)
+    t.assert_equals(#observations, 1)
+    t.assert_not_equals(observations[1].label_pairs.serial_number_cert,
+                        old_serial)
+    t.assert_equals(observations[1].label_pairs.cert_consumer, 'i-001')
+    t.assert_equals(observations[1].label_pairs.application, 'bank')
+    t.assert_equals(observations[1].label_pairs.instance, nil)
+
+    write(path, 'invalid')
+    checker._check()
+    t.assert_equals(collect(expiration_metric), {})
+    local health = collect('tnt_ssl_certificate_check_success')[1]
+    t.assert_equals(health.value, 0)
+    t.assert_equals(health.label_pairs, {
+        application = 'bank', cert_consumer = 'i-001',
+        cert_file = 'current.pem', cert_location = g.dir,
+    })
+    t.assert_equals(collect('tnt_ssl_certificate_checker_success')[1].value, 0)
+    t.assert_not(state.board:is_empty())
+    write(path, read(cert))
+    checker._check()
+    t.assert_equals(#collect(expiration_metric), 1)
+    t.assert_equals(collect('tnt_ssl_certificate_checker_success')[1].value, 1)
+    state.paths = {}
+    checker._check()
+    t.assert_equals(#collect(), 2)
+    t.assert(state.board:is_empty())
+end
+
+g.test_caught_internal_failure_clears_inventory = function(g)
+    local checker, state = new_checker()
+    local path = fio.pathjoin(g.dir, 'missing.pem')
+    state.paths = {cert, path}
+    checker._check()
+    t.assert_not_equals(checker.snapshot().files[cert], nil)
+    state.paths = {cert}
+    state.internal_failure = true
+    t.assert_not(checker._check_noexcept())
+    t.assert_equals(checker.snapshot().files, {})
+    t.assert_not(checker.snapshot().success)
+    state.internal_failure = false
+    t.assert(checker._check_noexcept())
+    t.assert(checker.snapshot().success)
+end
+
+g.test_symlink_paths_and_same_certificate_in_different_files = function(g)
+    local path = fio.pathjoin(g.dir, 'target.pem')
+    local link = fio.pathjoin(g.dir, 'configured.pem')
+    write(path, read(cert))
+    assert(fio.symlink(path, link))
+    local checker, state = new_checker()
+    state.paths = {path, link}
+    checker._check()
+    ssl.set_source(checker.snapshot, 'coordinator-uuid')
+    configure_metrics({include = {'ssl'}})
+    local observations = collect(expiration_metric)
+    t.assert_equals(#observations, 2)
+    local names = {}
+    for _, observation in ipairs(observations) do
+        names[observation.label_pairs.cert_file] = true
+        t.assert_equals(observation.label_pairs.cert_location, g.dir)
+    end
+    t.assert_equals(names, {['target.pem'] = true, ['configured.pem'] = true})
+    assert(fio.unlink(path))
+    checker._check()
+    t.assert_equals(collect(expiration_metric), {})
+    t.assert_equals(#collect('tnt_ssl_certificate_check_success'), 2)
+end
+
 g.test_endpoint_overrides_and_ca_files = function()
     local records = {}
     local add = checker_module.add_uri_files
@@ -254,9 +438,8 @@ g.test_listener_inventory_and_failed_reload = function(g)
         local effective = assert(uri.parse(box.cfg.listen[2]))
         t.assert_equals(effective.params.ssl_cert_file, {cert2})
         t.assert_equals(effective.params.ssl_ca_file, {ca})
-        local records = checker._discover()
         for _, path in ipairs({cert, cert2, ca}) do
-            t.assert(records[path].components.iproto)
+            t.assert(checker.snapshot().files[path].success)
         end
 
         checker.register_discovery('extension', function(module, files, add)
@@ -271,10 +454,10 @@ g.test_listener_inventory_and_failed_reload = function(g)
         local treegen = require('luatest.treegen')
         treegen.write_file('.', 'config.yaml', require('yaml').encode(cfg))
         t.assert_error(config.reload, config)
-        records = checker._discover()
-        t.assert_equals(records[require('fio').abspath('rejected.pem')],
-                        nil)
-        t.assert(records[cert2].components.iproto)
+        checker._check()
+        t.assert_equals(checker.snapshot().files[require('fio').abspath(
+            'rejected.pem')], nil)
+        t.assert(checker.snapshot().files[cert2])
     end, {cert, cert2, ca, cfg})
 end
 
@@ -290,7 +473,7 @@ g.test_failed_reload_after_certificate_capture = function(g)
     g.server:exec(function(cfg, cert2, new_cert)
         local checker = require('internal.ssl_certificate')
         local config = require('config')
-        t.assert(checker._discover()[cert2].components.iproto)
+        t.assert(checker.snapshot().files[cert2].success)
 
         cfg.iproto.listen[2].params.ssl_cert_file = new_cert
         local treegen = require('luatest.treegen')
@@ -306,8 +489,9 @@ g.test_failed_reload_after_certificate_capture = function(g)
         local effective = assert(require('uri').parse(box.cfg.listen[2]))
         t.assert_equals(effective.params.ssl_cert_file, {new_cert})
 
-        t.assert(checker._discover()[cert2].components.iproto)
-        t.assert_equals(checker._discover()[new_cert], nil)
+        checker._check()
+        t.assert(checker.snapshot().files[cert2].success)
+        t.assert_equals(checker.snapshot().files[new_cert], nil)
     end, {cfg, cert2, new_cert})
 end
 
@@ -340,7 +524,7 @@ g.test_deferred_replication_inventory = function(g)
         t.assert(records[ca].components.replication)
         cfg.replication = nil
         reload()
-        t.assert_equals(checker._discover(), {})
+        t.assert_equals(checker.snapshot().files, {})
 
         local function peer(name, path)
             return {iproto = {advertise = {peer = {
@@ -393,6 +577,6 @@ g.test_sharding_inventory_follows_applied_roles = function(g)
         local treegen = require('luatest.treegen')
         treegen.write_file('.', 'config.yaml', require('yaml').encode(cfg))
         config:reload()
-        t.assert_equals(checker._discover(), {})
+        t.assert_equals(checker.snapshot().files, {})
     end, {cfg, cert, ca})
 end
