@@ -1166,6 +1166,15 @@ nexprlist(A) ::= expr(Y). {
   A = ast_expr_list_append(ctx->region, NULL, Y);
 }
 
+expr(A) ::= CURRENT_TS(X). {
+  A = ast_expr_new_function(ctx->region, &X, false, NULL);
+}
+
+expr(A) ::= CURRENT_TS(X) LP expr(Y) RP. {
+  struct ast_expr_list *args = ast_expr_list_append(ctx->region, NULL, Y);
+  A = ast_expr_new_function(ctx->region, &X, false, args);
+}
+
 ///////////////////////////// The CREATE INDEX command ///////////////////////
 //
 cmd(A) ::= CREATE INDEX ifnotexists(E) nm(X) ON nm(Y) LP sortlist(Z) RP. {
