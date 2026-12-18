@@ -193,7 +193,7 @@ popen_kill(void)
 	if (handle == NULL)
 		goto out;
 
-	rc = popen_send_signal(handle, SIGTERM);
+	rc = popen_send_signal(handle, SIGKILL);
 	ok(rc == 0, "popen_send_signal");
 	if (rc != 0)
 		goto out_kill;
@@ -214,15 +214,72 @@ out:
 	check_plan();
 }
 
+static void
+popen_restore_sigpipe_after_setup(void)
+{
+	plan(2);
+	header();
+
+	/* Only the parent relies on the mask to survive its own log writes. */
+	struct sigaction sa = { .sa_handler = SIG_DFL };
+	struct sigaction old_sa;
+	sigemptyset(&sa.sa_mask);
+	fail_unless(sigaction(SIGPIPE, &sa, &old_sa) == 0);
+	sigset_t mask, old_mask;
+	sigemptyset(&mask);
+	fail_unless(sigaddset(&mask, SIGPIPE) == 0);
+	fail_unless(pthread_sigmask(SIG_BLOCK, &mask, &old_mask) == 0);
+
+	char *child_argv[] = {popen_child_path, "echo", "hello", NULL};
+	struct popen_opts opts = {
+		.argv = child_argv,
+		.nr_argv = lengthof(child_argv),
+		.flags = POPEN_FLAG_RESTORE_SIGNALS | POPEN_FLAG_CLOSE_FDS |
+			 POPEN_FLAG_FD_STDOUT_DEVNULL,
+	};
+	/* Closing inherited stdout makes the child log to a broken pipe. */
+	int log_pipe[2];
+	fail_unless(pipe(log_pipe) == 0);
+	fail_unless(close(log_pipe[0]) == 0);
+
+	/* The boot logger ignores log_set_fd(). */
+	int old_log_level = say_get_log_level();
+	say_logger_init(NULL, S_DEBUG, 0, "plain");
+	int old_log_fd = log_get_fd();
+	log_set_fd(log_pipe[1]);
+	struct popen_handle *handle = popen_new(&opts);
+	log_set_fd(old_log_fd);
+	say_logger_free();
+	say_set_log_level(old_log_level);
+	fail_unless(close(log_pipe[1]) == 0);
+	/* Discard the parent's pending SIGPIPE before restoring the mask. */
+	sa.sa_handler = SIG_IGN;
+	fail_unless(sigaction(SIGPIPE, &sa, NULL) == 0);
+	fail_unless(pthread_sigmask(SIG_SETMASK, &old_mask, NULL) == 0);
+	fail_unless(sigaction(SIGPIPE, &old_sa, NULL) == 0);
+
+	fail_unless(handle != NULL);
+	int state, exit_code;
+	wait_exit(handle, &state, &exit_code);
+	fail_unless(popen_delete(handle) == 0);
+	is(state, POPEN_STATE_EXITED, "child state is %s",
+	   popen_state_str(state));
+	is(exit_code, EXIT_SUCCESS, "child status is %d", exit_code);
+
+	footer();
+	check_plan();
+}
+
 static int
 main_f(va_list ap)
 {
-	plan(3);
+	plan(4);
 	header();
 
 	popen_write_exit();
 	popen_read_exit();
 	popen_kill();
+	popen_restore_sigpipe_after_setup();
 
 	ev_break(loop(), EVBREAK_ALL);
 
@@ -249,6 +306,7 @@ main(int argc, char *argv[])
 			 "%s/test/unit/popen-child", getenv("BUILDDIR"));
 	}
 
+	popen_save_inherited_ignores();
 	fiber_init(fiber_c_invoke);
 	popen_init();
 	coio_init();

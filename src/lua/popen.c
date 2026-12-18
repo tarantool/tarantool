@@ -1176,9 +1176,11 @@ luaT_popen_parse_mode(struct lua_State *L, int idx)
  *                              if @a opts.close_fds is set
  *
  * @param opts.restore_signals  (boolean, default: true)
- *        true                  reset all signal actions
- *                              modified in parent's process
- *        false                 inherit changed actions
+ *        true                  keep signals ignored at Tarantool startup
+ *                              ignored, reset other dispositions to their
+ *                              defaults, and unblock signals
+ *        false                 inherit the current dispositions and mask
+ *                              before execve() applies its own signal rules
  *
  * @param opts.group_signal     (boolean, default: false)
  *        true                  send signal to a child process
