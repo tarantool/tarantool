@@ -2,15 +2,10 @@ local checks = require('checks')
 local clock = require('clock')
 local datetime = require('datetime')
 local digest = require('digest')
-local ffi = require('ffi')
 local fiber = require('fiber')
 local fio = require('fio')
 local log = require('log')
-
-ffi.cdef([[
-    int ssl_cert_get_not_after(const char *data, size_t size,
-                               int64_t *timestamp);
-]])
+local ssl = require('internal.ssl')
 
 local CHECK_INTERVAL = 12 * 60 * 60
 local EXPIRY_WARNING_PERIOD = 30 * 24 * 60 * 60
@@ -46,7 +41,7 @@ local function alert_key(path)
     return 'certificate_' .. digest.sha256_hex(path):sub(1, 16)
 end
 
-local function read_expiration(path)
+local function read_inventory(path)
     checks('string')
     local fh, err = fio.open(path, {'O_RDONLY'})
     if fh == nil then
@@ -69,12 +64,15 @@ local function read_expiration(path)
         return nil, tostring(close_err)
     end
     local data = table.concat(chunks)
-    local timestamp = ffi.new('int64_t[1]')
-    if ffi.C.ssl_cert_get_not_after(data, #data, timestamp) ~= 0 then
-        local err = box.error.last()
-        return nil, err ~= nil and tostring(err) or 'unknown error'
+    local result, parse_err = ssl.parse(data)
+    if result == nil then
+        return nil, tostring(parse_err)
     end
-    return tonumber(timestamp[0])
+    for _, cert in ipairs(result) do
+        local date = datetime.new({timestamp = cert.expiration, tzoffset = 0})
+        cert.valid_until = date:format()
+    end
+    return result
 end
 
 local function sorted_components(components)
@@ -145,7 +143,12 @@ local function new(opts)
         local next_alert_keys = {}
         local alerts_changed = false
         for path, record in pairs(records) do
-            local expiration, err = read_expiration(path)
+            local certificates, err = read_inventory(path)
+            local expiration
+            for _, cert in ipairs(certificates or {}) do
+                expiration = math.min(expiration or cert.expiration,
+                                      cert.expiration)
+            end
             local key, changed = update_alert(path, record, expiration, err,
                                               now)
             alerts_changed = alerts_changed or changed
@@ -233,7 +236,7 @@ local function new(opts)
         _check = check,
         _check_noexcept = check_noexcept,
         _discover = discover,
-        _read_expiration = read_expiration,
+        _read_inventory = read_inventory,
         _constants = {
             check_interval = CHECK_INTERVAL,
             expiry_warning_period = EXPIRY_WARNING_PERIOD,

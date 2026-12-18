@@ -17,7 +17,6 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 #include <sys/types.h>
 #include <sys/uio.h>
 
@@ -108,55 +107,233 @@ ssl_free(void)
 #endif
 }
 
-/** Parse the first PEM certificate expiry time as a Unix timestamp. */
-int
-ssl_cert_get_not_after(const char *data, size_t size, int64_t *timestamp)
+void
+ssl_cert_info_delete(struct ssl_cert_info *info)
 {
-	*timestamp = 0;
+	while (info != NULL) {
+		struct ssl_cert_info *next = info->next;
+		OPENSSL_free(info->issuer);
+		OPENSSL_free(info->subject);
+		OPENSSL_free(info->serial);
+		OPENSSL_free(info);
+		info = next;
+	}
+}
+
+/** Return the first common name in UTF-8, or an empty string if absent. */
+static char *
+ssl_cert_common_name(const X509_NAME *name)
+{
+	/* OpenSSL 1.1.1 takes a non-const name for this lookup. */
+	int index = X509_NAME_get_index_by_NID((X509_NAME *)name,
+					       NID_commonName, -1);
+	if (index < 0)
+		return OPENSSL_strdup("");
+	const X509_NAME_ENTRY *entry = X509_NAME_get_entry(name, index);
+	unsigned char *text = NULL;
+	int len = ASN1_STRING_to_UTF8(&text, X509_NAME_ENTRY_get_data(entry));
+	if (len < 0)
+		return NULL;
+	/* Embedded NUL cannot be represented as a label. */
+	char *result = NULL;
+	if (len == 0)
+		result = OPENSSL_strdup("");
+	else if (memchr(text, 0, len) == NULL)
+		result = OPENSSL_strndup((const char *)text, len);
+	OPENSSL_free(text);
+	return result;
+}
+
+/** Return the next line without its line ending or trailing whitespace. */
+static const char *
+ssl_pem_line(const char **pos, const char *end, size_t *len)
+{
+	const char *line = *pos;
+	const char *p = line;
+	while (p < end && *p != '\n')
+		p++;
+	*pos = p < end ? p + 1 : p;
+	while (p > line && (p[-1] == '\r' || p[-1] == ' ' ||
+			    p[-1] == '\t'))
+		p--;
+	*len = p - line;
+	return line;
+}
+
+/** Recognize marker-like lines, including incomplete markers. */
+static bool
+ssl_pem_marker(const char *line, size_t len, const char *prefix)
+{
+	size_t n = strlen(prefix);
+	return len >= n && memcmp(line, prefix, n) == 0;
+}
+
+/** Check the marker and return its label. */
+static bool
+ssl_pem_label(const char *line, size_t len, const char *prefix,
+	      const char **label, size_t *label_len)
+{
+	size_t n = strlen(prefix);
+	if (len <= n + 6 || line[n] != ' ' ||
+	    memcmp(line + len - 5, "-----", 5) != 0)
+		return false;
+	*label = line + n + 1;
+	*label_len = len - n - 6;
+	/* A separator must be surrounded by printable label characters. */
+	bool separator = true;
+	for (size_t i = 0; i < *label_len; ++i) {
+		char c = (*label)[i];
+		bool sep = c == ' ' || c == '-';
+		if (c < ' ' || c > '~' || (sep && separator))
+			return false;
+		separator = sep;
+	}
+	return !separator;
+}
+
+int
+ssl_cert_info_parse(const char *data, size_t size, struct ssl_cert_info **out)
+{
+	struct ssl_cert_info *head = NULL;
+	struct ssl_cert_info **tail = &head;
+	const char *error = "Invalid PEM certificate bundle";
+	ASN1_TIME *epoch = NULL;
+	*out = NULL;
+	ERR_clear_error();
 	if (size > INT_MAX) {
 		diag_set(IllegalParams, "SSL certificate is too large");
 		return -1;
 	}
-	BIO *bio = BIO_new_mem_buf(data, (int)size);
-	if (bio == NULL) {
-		diag_set(SSLError, "Error creating SSL certificate BIO");
-		return -1;
-	}
-	X509 *cert = PEM_read_bio_X509(bio, NULL, NULL, NULL);
-	if (cert == NULL) {
-		diag_set(SSLError, "Error loading SSL certificate");
+	if (memchr(data, 0, size) != NULL)
+		goto fail;
+	epoch = ASN1_TIME_set(NULL, 0);
+	if (epoch == NULL)
+		goto fail;
+	const char *pos = data;
+	const char *end = data + size;
+	while (pos < end) {
+		const char *block = pos;
+		size_t line_len;
+		const char *line = ssl_pem_line(&pos, end, &line_len);
+		if (ssl_pem_marker(line, line_len, "-----END"))
+			goto fail;
+		if (!ssl_pem_marker(line, line_len, "-----BEGIN"))
+			continue;
+		const char *label;
+		size_t label_len;
+		if (!ssl_pem_label(line, line_len, "-----BEGIN", &label,
+				   &label_len))
+			goto fail;
+		bool closed = false;
+		while (pos < end) {
+			line = ssl_pem_line(&pos, end, &line_len);
+			if (ssl_pem_marker(line, line_len, "-----BEGIN"))
+				goto fail;
+			if (!ssl_pem_marker(line, line_len, "-----END"))
+				continue;
+			const char *end_label;
+			size_t end_label_len;
+			if (!ssl_pem_label(line, line_len, "-----END",
+					   &end_label, &end_label_len) ||
+			    label_len != end_label_len ||
+			    memcmp(label, end_label, label_len) != 0)
+				goto fail;
+			closed = true;
+			break;
+		}
+		if (!closed)
+			goto fail;
+		BIO *bio = BIO_new_mem_buf(block, (int)(pos - block));
+		if (bio == NULL)
+			goto fail;
+		char *name = NULL;
+		char *header = NULL;
+		unsigned char *der = NULL;
+		long der_size = 0;
+		int rc = PEM_read_bio(bio, &name, &header, &der, &der_size);
 		BIO_free(bio);
-		return -1;
-	}
-	time_t now = time(NULL);
-	if (now == (time_t)-1) {
-		diag_set(SSLError, "Failed to get current time");
+		bool valid_label = rc == 1 && strlen(name) == label_len &&
+				   memcmp(name, label, label_len) == 0;
+		bool is_cert = valid_label &&
+			(strcmp(name, PEM_STRING_X509) == 0 ||
+			 strcmp(name, PEM_STRING_X509_OLD) == 0 ||
+			 strcmp(name, PEM_STRING_X509_TRUSTED) == 0);
+		const unsigned char *cursor = der;
+		X509 *cert = NULL;
+		if (is_cert && header[0] == 0) {
+			if (strcmp(name, PEM_STRING_X509_TRUSTED) == 0)
+				cert = d2i_X509_AUX(NULL, &cursor, der_size);
+			else
+				cert = d2i_X509(NULL, &cursor, der_size);
+			if (cert != NULL && cursor != der + der_size) {
+				X509_free(cert);
+				cert = NULL;
+			}
+		}
+		OPENSSL_free(name);
+		OPENSSL_free(header);
+		OPENSSL_free(der);
+		if (!valid_label || (is_cert && cert == NULL))
+			goto fail;
+		if (!is_cert)
+			continue;
+		struct ssl_cert_info *info = OPENSSL_zalloc(sizeof(*info));
+		if (info == NULL) {
+			X509_free(cert);
+			goto fail;
+		}
+		*tail = info;
+		tail = &info->next;
+		unsigned int digest_size;
+		int days, seconds;
+		const ASN1_TIME *not_after = X509_get0_notAfter(cert);
+		int valid =
+			ASN1_TIME_diff(&days, &seconds, epoch, not_after) == 1;
+		if (valid)
+			info->not_after = (int64_t)days * 86400 + seconds;
+		info->issuer = ssl_cert_common_name(X509_get_issuer_name(cert));
+		const X509_NAME *subject = X509_get_subject_name(cert);
+		info->subject = ssl_cert_common_name(subject);
+		ASN1_INTEGER *number = X509_get_serialNumber(cert);
+		BIGNUM *serial = ASN1_INTEGER_to_BN(number, NULL);
+		if (serial != NULL) {
+			info->serial = BN_bn2hex(serial);
+			if (info->serial != NULL) {
+				char *digits = info->serial +
+					(info->serial[0] == '-');
+				char *first = digits;
+				while (first[0] == '0' && first[1] != 0)
+					first++;
+				memmove(digits, first, strlen(first) + 1);
+			}
+		}
+		BN_free(serial);
+		valid = valid && info->issuer != NULL &&
+			info->subject != NULL && info->serial != NULL &&
+			X509_digest(cert, EVP_sha256(), info->fingerprint,
+				    &digest_size) == 1 &&
+			digest_size == sizeof(info->fingerprint);
 		X509_free(cert);
-		BIO_free(bio);
-		return -1;
+		if (!valid)
+			goto fail;
+		for (struct ssl_cert_info *p = head; p != info; p = p->next) {
+			if (memcmp(p->fingerprint, info->fingerprint,
+				   digest_size) == 0) {
+				error = "Duplicate certificate in PEM bundle";
+				goto fail;
+			}
+		}
 	}
-	ASN1_TIME *asn1_now = ASN1_TIME_set(NULL, now);
-	if (asn1_now == NULL) {
-		diag_set(SSLError, "Failed to convert current time to ASN.1");
-		X509_free(cert);
-		BIO_free(bio);
-		return -1;
-	}
-	int days;
-	int seconds;
-	if (ASN1_TIME_diff(&days, &seconds, asn1_now,
-			   X509_get0_notAfter(cert)) != 1) {
-		diag_set(SSLError, "Invalid expiry time in SSL certificate");
-		ASN1_TIME_free(asn1_now);
-		X509_free(cert);
-		BIO_free(bio);
-		return -1;
-	}
-	*timestamp = (int64_t)now + (int64_t)days * 24 * 60 * 60 + seconds;
-	ASN1_TIME_free(asn1_now);
-	X509_free(cert);
-	BIO_free(bio);
+	if (head == NULL)
+		goto fail;
+	ASN1_TIME_free(epoch);
+	*out = head;
 	return 0;
+fail:
+	ASN1_TIME_free(epoch);
+	ssl_cert_info_delete(head);
+	diag_set(SSLError, "%s", error);
+	return -1;
 }
 
 /**

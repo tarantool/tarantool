@@ -71,6 +71,7 @@
 #include "lua/builtin_modcache.h"
 #include "lua/tweaks.h"
 #include "lua/xml.h"
+#include "lua/ssl.h"
 #include "digest.h"
 #include "errinj.h"
 #include "trivia/config.h"
@@ -968,6 +969,7 @@ tarantool_lua_init(const char *tarantool_bin, const char *script, int argc,
 	tarantool_lua_init_minimal_impl(L);
 
 	tarantool_lua_xml_init(L);
+	tarantool_lua_ssl_init(L);
 	tarantool_lua_popen_init(L);
 	tarantool_lua_swim_init(L);
 	tarantool_lua_extras_init(L);

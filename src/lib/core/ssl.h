@@ -24,14 +24,37 @@ ssl_init(void);
 void
 ssl_free(void);
 
+/** Metadata for one certificate in a PEM inventory. */
+struct ssl_cert_info {
+	/** Next certificate, or NULL. */
+	struct ssl_cert_info *next;
+	/** Expiration Unix timestamp. */
+	int64_t not_after;
+	/** Issuer Common Name in UTF-8. */
+	char *issuer;
+	/** Subject Common Name in UTF-8. */
+	char *subject;
+	/** Signed uppercase hexadecimal serial number without padding. */
+	char *serial;
+	/** SHA-256 of the DER certificate, used for duplicate detection. */
+	unsigned char fingerprint[32];
+};
+
 /**
- * Parse the first PEM certificate in @a data (@a size bytes).
- *
- * On success returns 0 and stores the timestamp in @a timestamp.
- * On error returns -1 and sets diag.
+ * Parse certificates in a PEM bundle without verifying trust or loading keys.
+ * Other PEM objects and text outside PEM objects are ignored. Embedded NULs
+ * and malformed or unpaired PEM markers are rejected.
+ * On success return 0 and transfer the inventory to the caller, which must
+ * release it with ssl_cert_info_delete(). On a malformed PEM object or invalid
+ * or duplicate certificate, return -1 with diag and set *out to NULL. No
+ * partial result is returned.
  */
 int
-ssl_cert_get_not_after(const char *data, size_t size, int64_t *timestamp);
+ssl_cert_info_parse(const char *data, size_t size, struct ssl_cert_info **out);
+
+/** Release a certificate inventory (NULL is allowed). */
+void
+ssl_cert_info_delete(struct ssl_cert_info *info);
 
 /**
  * Creates and returns an SSL context.
