@@ -6,6 +6,7 @@ local metrics_utils = require('internal.config.utils.metrics')
 local schedule_task = fiber._internal.schedule_task
 local version = require('version')
 local clock = require('clock')
+local ssl_certificate = require('internal.ssl_certificate')
 
 -- {{{ Collect options with the box_cfg annotation
 
@@ -1633,6 +1634,7 @@ local function apply(config)
 
     -- Let the other instances of the replicaset start serving the
     -- new SSL certificates before reconnecting to them.
+    local replication = box_cfg.replication
     local reconnect
     if not is_startup then
         -- No applied configuration yet on a startup retry.
@@ -1668,6 +1670,18 @@ local function apply(config)
 
     box.cfg(box_cfg)
     post_box_cfg_hooks:run()
+    local function capture_uris(name, uris)
+        if uris == nil then
+            return
+        end
+        ssl_certificate.capture(configdata, name, function(_, records)
+            for _, endpoint in ipairs(uris) do
+                ssl_certificate.add_uri_files(records, endpoint, name)
+            end
+        end)
+    end
+    capture_uris('iproto', box_cfg.listen)
+    capture_uris('replication', replication)
     if reconnect ~= nil then
         schedule_replication_reconnect(config, reconnect)
     end
