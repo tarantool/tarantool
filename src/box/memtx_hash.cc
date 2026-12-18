@@ -267,14 +267,11 @@ memtx_hash_index_update_def(struct index *base)
 	index->hash_table.common.arg = index->base.def->key_def;
 }
 
-static ssize_t
-memtx_hash_index_size(struct index *base)
+static size_t
+memtx_hash_index_size_raw(struct index *base)
 {
 	struct memtx_hash_index *index = (struct memtx_hash_index *)base;
-	struct space *space = space_by_id(base->def->space_id);
-	/* Substract invisible count. */
-	return light_index_count(&index->hash_table) -
-	       memtx_tx_track_count(in_txn(), space, base, ITER_GE, NULL, 0);
+	return light_index_count(&index->hash_table);
 }
 
 static ssize_t
@@ -292,7 +289,7 @@ memtx_hash_index_random(struct index *base, uint32_t rnd, struct tuple **result)
 	struct light_index_core *hash_table = &index->hash_table;
 	struct txn *txn = in_txn();
 	struct space *space = space_by_id(base->def->space_id);
-	if (memtx_hash_index_size(base) == 0) {
+	if (memtx_index_size(base) == 0) {
 		*result = NULL;
 		memtx_tx_track_full_scan(txn, space, base);
 		return 0;
@@ -317,7 +314,7 @@ memtx_hash_index_count(struct index *base, enum iterator_type type,
 		       const char *key, uint32_t part_count)
 {
 	if (type == ITER_ALL)
-		return memtx_hash_index_size(base); /* optimization */
+		return memtx_index_size(base); /* optimization */
 	return generic_index_count(base, type, key, part_count);
 }
 
@@ -790,7 +787,7 @@ static const struct index_vtab memtx_hash_index_vtab_base = {
 	/* .depends_on_pk = */ generic_index_depends_on_pk,
 	/* .def_change_requires_rebuild = */
 		memtx_index_def_change_requires_rebuild,
-	/* .size = */ memtx_hash_index_size,
+	/* .size = */ memtx_index_size,
 	/* .bsize = */ memtx_hash_index_bsize,
 	/* .quantile = */ generic_index_quantile,
 	/* .min = */ generic_index_min,
@@ -811,6 +808,7 @@ static const struct index_vtab memtx_hash_index_vtab_base = {
 
 static const struct memtx_index_vtab memtx_hash_index_vtab = {
 	/* .base = */ memtx_hash_index_vtab_base,
+	/* .size_raw = */ memtx_hash_index_size_raw,
 	/* .get_internal = */ memtx_hash_index_get_internal,
 	/* .replace_entry = */ memtx_hash_index_replace,
 	/* .delete_entry = */ memtx_hash_index_delete,

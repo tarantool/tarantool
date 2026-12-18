@@ -61,6 +61,8 @@ struct memtx_index_replace_result {
 struct memtx_index_vtab {
 	/** Base index virtual table for common index operations. */
 	struct index_vtab base;
+	/** Number of physical entries, without MVCC visibility filtering. */
+	size_t (*size_raw)(struct index *index);
 	/**
 	 * Same as get(), but returns a tuple as it is stored in the index,
 	 * without decompression, blessing, or space upgrade.
@@ -114,6 +116,17 @@ struct memtx_index_vtab {
 	/** Finish index build. */
 	void (*end_build)(struct index *index);
 };
+
+static inline size_t
+memtx_index_size_raw(struct index *index)
+{
+	struct memtx_index_vtab *vtab = (struct memtx_index_vtab *)index->vtab;
+	return vtab->size_raw(index);
+}
+
+/** Return the number of entries visible to the current transaction. */
+ssize_t
+memtx_index_size(struct index *index);
 
 static inline int
 memtx_index_get_internal(struct index *index, const char *key,
