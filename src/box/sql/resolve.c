@@ -560,9 +560,16 @@ static int
 exprProbability(Expr * p)
 {
 	double r = -1.0;
-	if (p->op != TK_FLOAT)
+	if (p->op == TK_FLOAT || p->op == TK_DECIMAL) {
+		sqlAtoF(p->u.zToken, &r, sqlStrlen30(p->u.zToken));
+	} else if (p->op == TK_INTEGER) {
+		if (ExprHasProperty(p, EP_IntValue))
+			r = (double)p->u.iValue;
+		else
+			sqlAtoF(p->u.zToken, &r, sqlStrlen30(p->u.zToken));
+	} else {
 		return -1;
-	sqlAtoF(p->u.zToken, &r, sqlStrlen30(p->u.zToken));
+	}
 	assert(r >= 0.0);
 	if (r > 1.0)
 		return -1;
