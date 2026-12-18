@@ -62,6 +62,7 @@ local config = require('config')
 local checks = require('checks')
 local fun = require('fun')
 local netbox = require('net.box')
+local ssl_certificate = require('internal.ssl_certificate')
 
 local WATCHER_DELAY = 0.1
 local WATCHER_TIMEOUT = 10
@@ -74,6 +75,28 @@ local RECONNECT_AFTER = 3
 
 local pool_methods = {}
 local pool_mt = {__index = pool_methods}
+
+local function set_certificates(entries, name, entry)
+    local old = entries[name]
+    entries[name] = entry
+    ssl_certificate.refresh_pool(old and old.paths, entry and entry.paths)
+end
+
+local function begin_certificate_attempt(self, name, uri)
+    local attempt
+    if (uri.params ~= nil and next(uri.params) ~= nil) or
+       uri.uri:find('?', 1, true) then
+        local paths = {}
+        if not pcall(ssl_certificate.add_uri_files, paths, uri, 'connpool') then
+            return
+        end
+        if next(paths) ~= nil then
+            attempt = {paths = paths, deadline = math.huge}
+        end
+    end
+    set_certificates(self._certificate_attempts, name, attempt)
+    return attempt
+end
 
 local function is_connection_valid(conn, opts)
     if conn == nil or conn.state == 'error' or conn.state == 'closed' then
@@ -98,6 +121,16 @@ function pool_methods._unused_connection_watchdog_step(self)
         if until_deadline <= 0 then
             table.insert(conns_to_close, conn)
             self._connections[name] = nil
+            set_certificates(self._active_certificates, name)
+        elseif until_deadline < until_next_deadline then
+            until_next_deadline = until_deadline
+        end
+    end
+
+    for name, attempt in pairs(self._certificate_attempts) do
+        local until_deadline = attempt.deadline - now
+        if until_deadline <= 0 then
+            set_certificates(self._certificate_attempts, name)
         elseif until_deadline < until_next_deadline then
             until_next_deadline = until_deadline
         end
@@ -238,8 +271,6 @@ function pool_methods.connect(self, instance_name, opts)
     opts = opts or {}
 
     local conn = self._connections[instance_name]
-    local old_deadline = (conn or {})._deadline
-    local old_reconnect = (conn or {})._reconnect
     if not is_connection_valid(conn, opts) then
         local uri = config:instance_uri('peer', {instance = instance_name})
         if uri == nil then
@@ -252,13 +283,45 @@ function pool_methods.connect(self, instance_name, opts)
             wait_connected = false,
             fetch_schema = opts.fetch_schema,
         }
+        local attempt = begin_certificate_attempt(self, instance_name, uri)
         local ok, res = pcall(netbox.connect, uri, conn_opts)
+        local pending = self._certificate_attempts
+        -- net.box doesn't call on_disconnect if the handshake fails.
+        -- Keep a finite deadline until the connection becomes active.
+        if attempt ~= nil and pending[instance_name] == attempt then
+            attempt.deadline = clock.monotonic() + self._idle_timeout
+            self:_unused_connection_watchdog_wake()
+        end
         if not ok then
             local msg = 'Unable to connect to instance %q: %s'
             return nil, msg:format(instance_name, res.message)
         end
+        local previous = self._connections[instance_name]
         conn = res
         self._connections[instance_name] = conn
+        local active = self._active_certificates
+        if attempt ~= nil or active[instance_name] ~= nil then
+            local function on_connect(conn)
+                if self._connections[instance_name] ~= conn then
+                    return
+                end
+                conn._certificates = attempt
+                if pending[instance_name] == attempt then
+                    -- The checker already knows the paths of this attempt.
+                    local old = active[instance_name]
+                    active[instance_name] = attempt
+                    pending[instance_name] = nil
+                    ssl_certificate.refresh_pool(old and old.paths)
+                else
+                    set_certificates(active, instance_name, attempt)
+                end
+            end
+            if conn.state == 'active' then
+                on_connect(conn)
+            else
+                conn:on_connect(on_connect)
+            end
+        end
         local function mode(conn)
             if conn.state == 'active' then
                 return conn._mode
@@ -266,14 +329,20 @@ function pool_methods.connect(self, instance_name, opts)
             return nil
         end
         conn.mode = mode
-        conn._deadline = old_deadline
-        conn._reconnect = old_reconnect
+        conn._deadline = previous and previous._deadline
+        conn._reconnect = previous and previous._reconnect
         local function watch_status(_key, value)
             conn._mode = value.is_ro and 'ro' or 'rw'
             self._connection_mode_update_cond:broadcast()
         end
         conn:watch('box.status', watch_status)
-        local function on_disconnect()
+        -- Triggers hold a registry reference to their callback. Use
+        -- the argument to avoid keeping a replaced connection alive.
+        local function on_disconnect(conn)
+            if conn._certificates ~= nil and
+               active[instance_name] == conn._certificates then
+                set_certificates(active, instance_name)
+            end
             conn._reconnect = clock.monotonic() + RECONNECT_AFTER
             self:_failed_connection_watchdog_wake()
         end
@@ -283,7 +352,7 @@ function pool_methods.connect(self, instance_name, opts)
     local idle_timeout = opts.ttl or self._idle_timeout
     local new_deadline = clock.monotonic() + idle_timeout
 
-    if old_deadline == nil or new_deadline > old_deadline then
+    if conn._deadline == nil or new_deadline > conn._deadline then
         conn._deadline = new_deadline
         self:_unused_connection_watchdog_wake()
     end
@@ -407,6 +476,10 @@ end
 local function create_pool()
     return setmetatable({
         _connections = {},
+        -- An old connection can be collected after a failed replacement
+        -- without running its on_disconnect trigger.
+        _active_certificates = setmetatable({}, {__mode = 'v'}),
+        _certificate_attempts = {},
         _connection_mode_update_cond = fiber.cond(),
 
         -- Unused connection management
@@ -430,6 +503,15 @@ end
 -- }}} Basic instance connection pool
 
 local pool = create_pool()
+
+ssl_certificate.register_discovery('connpool', function(_, records)
+    for _, entry in pairs(pool._active_certificates) do
+        ssl_certificate.merge_records(records, entry.paths)
+    end
+    for _, attempt in pairs(pool._certificate_attempts) do
+        ssl_certificate.merge_records(records, attempt.paths)
+    end
+end)
 
 ---Set the default time in which instances not used within the `connect()`
 ---method would be closed.

@@ -141,6 +141,9 @@ local function new(opts)
     local alert_keys = {}
     local snapshot
     local sources = {builtin = opts.discover}
+    local static_records, static_failures = {}, {}
+    local wakeup = fiber.cond()
+    local pool_paths = {}
     local stopped = false
     local CHECKER_ALERT_KEY = 'checker_failure'
 
@@ -158,7 +161,7 @@ local function new(opts)
                         state.failures)
     end
 
-    local function discover()
+    local function discover_static()
         local state = config and captured[config._configdata_applied]
         local records = {}
         local failures = state and table.copy(state.failures) or {}
@@ -167,9 +170,26 @@ local function new(opts)
         end
         -- Discovery callbacks may yield and change registrations.
         for name, callback in pairs(table.copy(sources)) do
-            discover_source(name, callback, config, records, failures)
+            if name ~= 'connpool' then
+                discover_source(name, callback, config, records, failures)
+            end
         end
         return records, failures
+    end
+
+    local function with_pool(static, static_errors)
+        local records = {}
+        local failures = table.copy(static_errors)
+        merge_records(records, static)
+        if sources.connpool ~= nil then
+            discover_source('connpool', sources.connpool, config, records,
+                            failures)
+        end
+        return records, failures
+    end
+
+    local function discover()
+        return with_pool(discover_static())
     end
 
     local function register_discovery(name, callback)
@@ -185,6 +205,23 @@ local function new(opts)
         local exists = sources[name] ~= nil
         sources[name] = nil
         return exists
+    end
+
+    local function refresh_pool(old_paths, new_paths)
+        if old_paths == nil and new_paths == nil then
+            return
+        end
+        if old_paths ~= nil then
+            for path in pairs(old_paths) do
+                pool_paths[path] = true
+            end
+        end
+        if new_paths ~= nil then
+            for path in pairs(new_paths) do
+                pool_paths[path] = true
+            end
+        end
+        wakeup:signal()
     end
 
     local function update_alert(path, record, expiration, err, now)
@@ -218,8 +255,13 @@ local function new(opts)
 
     local check_lock = fiber.channel(1)
 
-    local function check_impl(now)
-        local records, failures = discover()
+    local function check_impl(now, pool_only)
+        local dirty_paths = pool_paths
+        pool_paths = {}
+        if not pool_only then
+            static_records, static_failures = discover_static()
+        end
+        local records, failures = with_pool(static_records, static_failures)
         now = now or clock.time()
         local next_snapshot = {files = {}, success = next(failures) == nil}
         local next_alert_keys = {}
@@ -233,16 +275,19 @@ local function new(opts)
             }) or alerts_changed
         end
         for path, record in pairs(records) do
-            local certificates, err = read_inventory(path)
-            local file = {
-                certificates = certificates or {},
-                success = certificates ~= nil,
-                last_check = clock.time(),
-                error = err,
-            }
-            for _, cert in ipairs(file.certificates) do
-                file.expiration = math.min(file.expiration or math.huge,
-                                           cert.expiration)
+            local file = snapshot and snapshot.files[path]
+            if not pool_only or file == nil or dirty_paths[path] then
+                local certificates, err = read_inventory(path)
+                file = {
+                    certificates = certificates or {},
+                    success = certificates ~= nil,
+                    last_check = clock.time(),
+                    error = err,
+                }
+                for _, cert in ipairs(file.certificates) do
+                    file.expiration = math.min(file.expiration or math.huge,
+                                               cert.expiration)
+                end
             end
             next_snapshot.files[path] = file
             if not file.success then
@@ -271,10 +316,10 @@ local function new(opts)
         return next_snapshot.success
     end
 
-    local function check(now)
-        checks('?number')
+    local function check(now, pool_only)
+        checks('?number', '?boolean')
         check_lock:put(true)
-        local ok, result = pcall(check_impl, now)
+        local ok, result = pcall(check_impl, now, pool_only)
         check_lock:get()
         if not ok then
             if not stopped then
@@ -292,8 +337,9 @@ local function new(opts)
         end
     end
 
-    local function check_noexcept(now)
-        local ok, err = pcall(check, now)
+    local function check_noexcept(now, pool_only)
+        local ok, err = pcall(check, now, pool_only)
+        fiber.testcancel()
         if stopped then
             return false
         end
@@ -321,9 +367,17 @@ local function new(opts)
 
     local function checker_loop()
         fiber.name(opts.fiber_name or 'ssl_certificate.checker')
+        local deadline = clock.monotonic() + CHECK_INTERVAL
         while not stopped do
-            fiber.sleep(CHECK_INTERVAL)
-            check_noexcept()
+            local now = clock.monotonic()
+            if now >= deadline then
+                deadline = now + CHECK_INTERVAL
+                check_noexcept()
+            elseif next(pool_paths) ~= nil then
+                check_noexcept(nil, true)
+            else
+                wakeup:wait(deadline - now)
+            end
         end
     end
 
@@ -354,10 +408,11 @@ local function new(opts)
         capture = capture,
         register_discovery = register_discovery,
         unregister_discovery = unregister_discovery,
+        refresh_pool = refresh_pool,
         stop = function()
             stopped = true
             snapshot = nil
-            if checker_fiber ~= nil then
+            if checker_fiber ~= nil and checker_fiber:status() ~= 'dead' then
                 checker_fiber:cancel()
             end
         end,
@@ -398,5 +453,6 @@ end)
 
 checker.new = new
 checker.add_uri_files = add_uri_files
+checker.merge_records = merge_records
 
 return checker

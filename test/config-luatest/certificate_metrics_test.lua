@@ -580,3 +580,234 @@ g.test_sharding_inventory_follows_applied_roles = function(g)
         t.assert_equals(checker.snapshot().files, {})
     end, {cfg, cert, ca})
 end
+
+g.test_cached_connpool_connection_retries_with_new_paths = function(g)
+    local cfg = config_with_admin_socket()
+    cfg.connpool = {idle_timeout = 5}
+    local peer = {uri = 'unix/:./peer.sock', params = {
+        transport = 'ssl', ssl_cert_file = cert,
+    }}
+    cfg.groups.g.replicasets.other = {instances = {other = {iproto = {
+        advertise = {peer = peer},
+    }}}}
+    start(g, cfg)
+    g.server:exec(function(cfg, cert, cert2)
+        local config = require('config')
+        local checker = require('internal.ssl_certificate')
+        local connpool = require('experimental.connpool')
+        local netbox = require('net.box')
+        local closed = require('fiber').channel(1)
+        local attempts = 0
+        local disconnected
+        local conn = {
+            state = 'active', opts = {},
+            watch = function(_, key, cb) cb(key, {is_ro = false}) end,
+            on_disconnect = function(_, cb) disconnected = cb end,
+            close = function() closed:put(true) end,
+        }
+        netbox.connect = function()
+            attempts = attempts + 1
+            if attempts == 1 then
+                return conn
+            end
+            box.error(box.error.ILLEGAL_PARAMS, 'early reconnect failure')
+        end
+        local opts = {instances = {'other'}}
+        t.assert_equals(connpool.filter(opts), {'other'})
+        t.helpers.retrying({}, function()
+            t.assert(checker.snapshot().files[cert].success)
+        end)
+        local peer = cfg.groups.g.replicasets.other.instances.other.iproto
+            .advertise.peer
+        peer.params.ssl_cert_file = cert2
+        local treegen = require('luatest.treegen')
+        treegen.write_file('.', 'config.yaml', require('yaml').encode(cfg))
+        config:reload()
+        t.assert_equals(connpool.filter(opts), {'other'})
+        t.assert_equals(attempts, 1)
+        t.assert_equals(checker.snapshot().files[cert2], nil)
+        conn.state = 'error'
+        disconnected(conn)
+        t.helpers.retrying({timeout = 5}, function()
+            t.assert(checker.snapshot().files[cert2].success)
+            t.assert_equals(checker.snapshot().files[cert], nil)
+        end)
+        t.assert_equals(attempts, 2)
+        t.assert(closed:get(3))
+        t.assert(checker.snapshot().files[cert2])
+        t.helpers.retrying({}, function()
+            t.assert_equals(checker.snapshot().files, {})
+        end)
+
+        -- Eviction must drop the paths even if close() does not call
+        -- on_disconnect and the caller still holds the connection.
+        connpool.set_idle_timeout(0)
+        attempts = 0
+        conn.state = 'active'
+        t.assert_equals(connpool.filter(opts), {'other'})
+        t.assert(checker._discover()[cert2].components.connpool)
+        t.assert(closed:get(3))
+        t.assert_equals(checker._discover()[cert2], nil)
+    end, {cfg, cert, cert2})
+end
+
+-- Shutdown can cancel the checker during a background check.
+g.test_cancel_during_background_check = function()
+    local checker = new_checker()
+    local started = fiber.channel(1)
+    checker.register_discovery('connpool', function()
+        started:put(fiber.self())
+        fiber.cond():wait()
+    end)
+    checker.refresh_pool(nil, {[cert] = true})
+    local worker = started:get(5)
+    t.assert(worker)
+    worker:cancel()
+    t.helpers.retrying({timeout = 1}, function()
+        t.assert_equals(worker:status(), 'dead')
+    end)
+end
+
+g.test_connpool_failed_handshake = function(g)
+    local cfg = config_with_admin_socket()
+    cfg.iproto.listen[2] = {uri = 'unix/:./tls.sock', params = {
+        transport = 'ssl', ssl_cert_file = cert,
+        ssl_key_file = fio.pathjoin(cert_dir, 'server.key'),
+    }}
+    start(g, cfg)
+    g.server:exec(function(ca, untrusted)
+        local checker = require('internal.ssl_certificate')
+        local connpool = require('experimental.connpool')
+        local params = {transport = 'ssl', ssl_ca_file = ca}
+        require('config').instance_uri = function(_self, _uri_type, _opts)
+            return {uri = 'unix/:./tls.sock', params = params}
+        end
+        connpool.set_idle_timeout(0.5)
+        local conn = connpool.connect('other', {fetch_schema = false})
+        params.ssl_ca_file = untrusted
+        t.assert_error_msg_contains('SSL', connpool.connect, 'other',
+                                    {fetch_schema = true})
+        t.assert(conn:ping())
+        local records = checker._discover()
+        t.assert(records[ca].components.connpool)
+        t.assert(records[untrusted].components.connpool)
+        t.helpers.retrying({}, function()
+            t.assert_equals(checker._discover()[untrusted], nil)
+        end)
+        t.assert(checker._discover()[ca].components.connpool)
+        conn:close()
+        t.helpers.retrying({}, function()
+            t.assert_equals(checker._discover()[ca], nil)
+        end)
+
+        -- Drop the only reference to the original connection.
+        params.ssl_ca_file = ca
+        connpool.connect('other', {fetch_schema = false})
+        params.ssl_ca_file = untrusted
+        t.assert_error_msg_contains('SSL', connpool.connect, 'other',
+                                    {fetch_schema = true})
+        t.helpers.retrying({}, function()
+            collectgarbage('collect')
+            t.assert_equals(checker._discover()[ca], nil)
+        end)
+    end, {ca, cert2})
+end
+
+g.test_connpool_live_connection_and_overlapping_attempts = function(g)
+    local cfg = config_with_admin_socket()
+    start(g, cfg)
+    g.server:exec(function(cert, cert2, ca)
+        local fiber = require('fiber')
+        local config = require('config')
+        local checker = require('internal.ssl_certificate')
+        local connpool = require('experimental.connpool')
+        local netbox = require('net.box')
+        local uri = {uri = 'unix/:./peer.sock', params = {
+            transport = 'ssl', ssl_cert_file = cert,
+        }}
+        config.instance_uri = function(_self, _uri_type, _opts) return uri end
+        local entered = fiber.channel(1)
+        local proceed = fiber.channel(1)
+        local result = fiber.channel(1)
+        local function new_conn()
+            return {
+                state = 'active', opts = {fetch_schema = false},
+                watch = function(_, key, cb) cb(key, {is_ro = false}) end,
+                on_disconnect = function() end,
+                close = function() end,
+            }
+        end
+        local calls = 0
+        netbox.connect = function()
+            calls = calls + 1
+            if calls == 1 then
+                return new_conn()
+            elseif calls == 2 then
+                entered:put(true)
+                proceed:get()
+                return new_conn()
+            end
+            box.error(box.error.ILLEGAL_PARAMS, 'injected failure')
+        end
+        connpool.set_idle_timeout(2)
+        connpool.connect('other', {fetch_schema = false,
+                                  wait_connected = false})
+        uri = {uri = 'unix/:./peer.sock', params = {
+            transport = 'ssl', ssl_cert_file = cert2,
+        }}
+        fiber.new(function()
+            local ok = pcall(connpool.connect, 'other',
+                             {wait_connected = false})
+            result:put(ok)
+        end)
+        t.assert(entered:get(2))
+        uri = {uri = 'unix/:./peer.sock', params = {
+            transport = 'ssl', ssl_cert_file = ca,
+        }}
+        t.assert_not(pcall(connpool.connect, 'other', {wait_connected = false}))
+        t.helpers.retrying({}, function()
+            t.assert(checker.snapshot().files[cert])
+            t.assert(checker.snapshot().files[ca])
+        end)
+        proceed:put(true)
+        t.assert(result:get(2))
+        t.helpers.retrying({}, function()
+            t.assert_equals(checker.snapshot().files[cert], nil)
+            t.assert(checker.snapshot().files[cert2])
+            t.assert(checker.snapshot().files[ca])
+        end)
+        t.helpers.retrying({}, function()
+            t.assert_equals(checker.snapshot().files[ca], nil)
+            t.assert(checker.snapshot().files[cert2])
+        end)
+
+        -- A plain URI clears the failed attempt, not the live connection.
+        t.assert_not(pcall(connpool.connect, 'other', {wait_connected = false}))
+        t.helpers.retrying({}, function()
+            t.assert(checker.snapshot().files[ca])
+        end)
+        uri = {uri = 'unix/:./plain.sock', params = {}}
+        local add_uri_files = checker.add_uri_files
+        local parse_calls = 0
+        checker.add_uri_files = function(...)
+            parse_calls = parse_calls + 1
+            return add_uri_files(...)
+        end
+        t.assert_not(pcall(connpool.connect, 'other', {wait_connected = false}))
+        t.assert_equals(parse_calls, 0)
+        t.helpers.retrying({}, function()
+            t.assert_equals(checker.snapshot().files[ca], nil)
+            t.assert(checker.snapshot().files[cert2])
+        end)
+        uri = {uri = 'unix/:./plain.sock?transport=plain'}
+        t.assert_not(pcall(connpool.connect, 'other', {wait_connected = false}))
+        t.assert_equals(parse_calls, 1)
+        checker.add_uri_files = add_uri_files
+        uri = {uri = 'unix/:./plain.sock'}
+        netbox.connect = function() return new_conn() end
+        connpool.connect('other', {wait_connected = false})
+        t.helpers.retrying({}, function()
+            t.assert_equals(checker.snapshot().files[cert2], nil)
+        end)
+    end, {cert, cert2, ca})
+end
