@@ -28,7 +28,20 @@ g.test_fatal_signal_handler = function(cg)
     local ph = popen.new({cmd}, {stderr = popen.opts.PIPE, env = tarantool_env,
                                  shell = true})
     t.assert(ph)
+    -- One read returns a limited number of bytes, while the phrase is
+    -- preceded by the whole log of the instance and by a part of the crash
+    -- report. Read everything until EOF. No wait for the process exit before
+    -- that: it would block forever if the output didn't fit into the pipe.
+    local chunks = {}
+    while true do
+        local chunk, err = ph:read({stderr = true})
+        t.assert_equals(err, nil)
+        if chunk == '' then
+            break
+        end
+        table.insert(chunks, chunk)
+    end
     ph:wait()
-    t.assert_str_contains(ph:read({stderr = true}), "Please file a bug")
+    t.assert_str_contains(table.concat(chunks), "Please file a bug")
     ph:close()
 end
