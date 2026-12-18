@@ -6,6 +6,7 @@ local fiber = require('fiber')
 local fio = require('fio')
 local log = require('log')
 local ssl = require('internal.ssl')
+local uri = require('uri')
 
 local CHECK_INTERVAL = 12 * 60 * 60
 local EXPIRY_WARNING_PERIOD = 30 * 24 * 60 * 60
@@ -23,12 +24,7 @@ local function scalar(value)
     return value
 end
 
-local function add(records, path, component)
-    path = scalar(path)
-    if path == nil then
-        return
-    end
-    path = fio.abspath(path)
+local function add_component(records, path, component)
     local record = records[path]
     if record == nil then
         record = {components = {}}
@@ -37,8 +33,34 @@ local function add(records, path, component)
     record.components[component] = true
 end
 
+local function add(records, path, component)
+    path = scalar(path)
+    if path == nil then
+        return
+    end
+    -- fio.abspath() collapses link/.. even if link is a symlink.
+    if not path:find('/../', 1, true) then
+        path = fio.abspath(path)
+    elseif not path:startswith('/') then
+        path = fio.pathjoin(fio.cwd(), path)
+    end
+    add_component(records, path, component)
+end
+
 local function alert_key(path)
     return 'certificate_' .. digest.sha256_hex(path):sub(1, 16)
+end
+
+local function add_uri_files(records, endpoint, component)
+    local parsed, err = uri.parse(endpoint)
+    if parsed == nil then
+        error(err, 0)
+    end
+    local params = parsed.params
+    if params ~= nil and scalar(params.transport) == 'ssl' then
+        add(records, params.ssl_cert_file, component)
+        add(records, params.ssl_ca_file, component)
+    end
 end
 
 local function read_inventory(path)
@@ -75,6 +97,25 @@ local function read_inventory(path)
     return result
 end
 
+local function merge_records(records, contribution)
+    for path, record in pairs(contribution) do
+        for component in pairs(record.components) do
+            add_component(records, path, component)
+        end
+    end
+end
+
+local function discover_source(name, callback, config, records, failures)
+    -- A source must not publish even a partial contribution when it fails.
+    local contribution = {}
+    local ok, err = pcall(callback, config, contribution, add)
+    if not ok then
+        failures[name] = tostring(err)
+        return
+    end
+    merge_records(records, contribution)
+end
+
 local function sorted_components(components)
     local result = {}
     for component in pairs(components) do
@@ -87,7 +128,7 @@ end
 -- Each consumer owns its alert namespace and checker fiber.
 local function new(opts)
     checks({
-        discover = 'function',
+        discover = '?function',
         new_alerts = 'function',
         on_change = '?function',
         log_errors = '?boolean',
@@ -97,12 +138,51 @@ local function new(opts)
     local alerts
     local checker_fiber
     local alert_keys = {}
+    local sources = {builtin = opts.discover}
+    local stopped = false
     local CHECKER_ALERT_KEY = 'checker_failure'
 
+    -- Retain paths for the applied configuration while appliers prepare
+    -- a new one. Rejected configurations are collected with their paths.
+    local captured = setmetatable({}, {__mode = 'k'})
+
+    local function capture(configdata, name, callback)
+        local state = captured[configdata]
+        if state == nil then
+            state = {records = {}, failures = {}}
+            captured[configdata] = state
+        end
+        discover_source(name, callback, configdata, state.records,
+                        state.failures)
+    end
+
     local function discover()
+        local state = config and captured[config._configdata_applied]
         local records = {}
-        opts.discover(config, records, add)
-        return records
+        local failures = state and table.copy(state.failures) or {}
+        if state ~= nil then
+            merge_records(records, state.records)
+        end
+        -- Discovery callbacks may yield and change registrations.
+        for name, callback in pairs(table.copy(sources)) do
+            discover_source(name, callback, config, records, failures)
+        end
+        return records, failures
+    end
+
+    local function register_discovery(name, callback)
+        checks('string', 'function')
+        assert(sources[name] == nil,
+               ('SSL certificate discovery %q is already registered')
+                   :format(name))
+        sources[name] = callback
+    end
+
+    local function unregister_discovery(name)
+        checks('string')
+        local exists = sources[name] ~= nil
+        sources[name] = nil
+        return exists
     end
 
     local function update_alert(path, record, expiration, err, now)
@@ -137,11 +217,18 @@ local function new(opts)
     local check_lock = fiber.channel(1)
 
     local function check_impl(now)
-        checks('?number')
-        local records = discover()
+        local records, failures = discover()
         now = now or clock.time()
         local next_alert_keys = {}
         local alerts_changed = false
+        for name, err in pairs(failures) do
+            local key = 'discovery_' .. digest.sha256_hex(name)
+            next_alert_keys[key] = true
+            alerts_changed = alerts:set(key, {
+                message = ('Unable to discover SSL certificates from %q: %s')
+                    :format(name, err),
+            }) or alerts_changed
+        end
         for path, record in pairs(records) do
             local certificates, err = read_inventory(path)
             local expiration
@@ -149,8 +236,8 @@ local function new(opts)
                 expiration = math.min(expiration or cert.expiration,
                                       cert.expiration)
             end
-            local key, changed = update_alert(path, record, expiration, err,
-                                              now)
+            local key, changed = update_alert(path, record, expiration,
+                                              err, now)
             alerts_changed = alerts_changed or changed
             if key ~= nil then
                 next_alert_keys[key] = true
@@ -165,15 +252,18 @@ local function new(opts)
         if alerts_changed and opts.on_change ~= nil then
             opts.on_change(config)
         end
+        return next(failures) == nil
     end
 
     local function check(now)
+        checks('?number')
         check_lock:put(true)
-        local ok, err = pcall(check_impl, now)
+        local ok, result = pcall(check_impl, now)
         check_lock:get()
         if not ok then
-            error(err, 0)
+            error(result, 0)
         end
+        return result
     end
 
     local function set_status_noexcept()
@@ -183,15 +273,17 @@ local function new(opts)
     end
 
     local function check_noexcept(now)
-        checks('?number')
         local ok, err = pcall(check, now)
+        if stopped then
+            return false
+        end
         if ok then
             local unset_ok, changed = pcall(alerts.unset, alerts,
                                            CHECKER_ALERT_KEY)
             if unset_ok and changed then
                 set_status_noexcept()
             end
-            return true
+            return err
         end
         if opts.log_errors ~= false then
             log.error('Failed to check SSL certificate expiration: %s', err)
@@ -209,7 +301,7 @@ local function new(opts)
 
     local function checker_loop()
         fiber.name(opts.fiber_name or 'ssl_certificate.checker')
-        while true do
+        while not stopped do
             fiber.sleep(CHECK_INTERVAL)
             check_noexcept()
         end
@@ -233,6 +325,15 @@ local function new(opts)
 
     return {
         apply = apply,
+        capture = capture,
+        register_discovery = register_discovery,
+        unregister_discovery = unregister_discovery,
+        stop = function()
+            stopped = true
+            if checker_fiber ~= nil then
+                checker_fiber:cancel()
+            end
+        end,
         _check = check,
         _check_noexcept = check_noexcept,
         _discover = discover,
@@ -245,14 +346,8 @@ local function new(opts)
     }
 end
 
-local discoveries = {}
 local checker = new({
     fiber_name = 'ssl_certificate.config',
-    discover = function(config, records, add_certificate)
-        for _, discovery in ipairs(discoveries) do
-            discovery.callback(config, records, add_certificate)
-        end
-    end,
     new_alerts = function(config)
         return config:new_alerts_namespace('ssl_certificate')
     end,
@@ -265,35 +360,14 @@ local checker = new({
     end,
 })
 
--- Extensions register their certificate sources at initialization.
-checker.register_discovery = function(name, discover)
-    checks('string', 'function')
-    for _, registered in ipairs(discoveries) do
-        if registered.name == name then
-            error(('SSL certificate discovery %q is already registered')
-                  :format(name))
-        end
-    end
-    table.insert(discoveries, {name = name, callback = discover})
-end
-
--- Changes take effect on the next certificate check, including removal
--- of alerts for certificates that no remaining source discovers.
-checker.unregister_discovery = function(name)
-    checks('string')
-    for i, registered in ipairs(discoveries) do
-        if registered.name == name then
-            table.remove(discoveries, i)
-            return true
-        end
-    end
-    return false
-end
-
 checker.register_discovery('iproto', function(config, records, add_certificate)
-    add_certificate(records, config:get('iproto.ssl.ssl_cert'), 'iproto')
+    if config ~= nil then
+        add_certificate(records, config:get('iproto.ssl.ssl_cert'), 'iproto')
+        add_certificate(records, config:get('iproto.ssl.ca_file'), 'iproto')
+    end
 end)
 
 checker.new = new
+checker.add_uri_files = add_uri_files
 
 return checker

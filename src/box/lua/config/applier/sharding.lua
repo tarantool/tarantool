@@ -3,6 +3,7 @@ local expression = require('internal.config.utils.expression')
 local health = require('internal.healthcheck')
 local log = require('internal.config.utils.log')
 local loaders = require('internal.loaders')
+local ssl_certificate = require('internal.ssl_certificate')
 _G.vshard = nil
 
 -- Watcher which will create all the necessary functions.
@@ -121,6 +122,13 @@ local function apply(config)
     -- the sharding.stage_1 applier.
     _G.vshard = loaders.require_first('vshard', 'vshard-ee')
     local cfg = configdata:sharding()
+    ssl_certificate.capture(configdata, 'sharding', function(_, records)
+        for _, replicaset in pairs(cfg.sharding) do
+            for _, replica in pairs(replicaset.replicas) do
+                ssl_certificate.add_uri_files(records, replica.uri, 'sharding')
+            end
+        end
+    end)
     if is_storage then
         -- Start a watcher which will create all the necessary functions.
         if watcher == nil then
