@@ -133,11 +133,13 @@ local function new(opts)
         on_change = '?function',
         log_errors = '?boolean',
         fiber_name = '?string',
+        attach_metrics = '?boolean',
     })
     local config
     local alerts
     local checker_fiber
     local alert_keys = {}
+    local snapshot
     local sources = {builtin = opts.discover}
     local stopped = false
     local CHECKER_ALERT_KEY = 'checker_failure'
@@ -219,6 +221,7 @@ local function new(opts)
     local function check_impl(now)
         local records, failures = discover()
         now = now or clock.time()
+        local next_snapshot = {files = {}, success = next(failures) == nil}
         local next_alert_keys = {}
         local alerts_changed = false
         for name, err in pairs(failures) do
@@ -231,13 +234,22 @@ local function new(opts)
         end
         for path, record in pairs(records) do
             local certificates, err = read_inventory(path)
-            local expiration
-            for _, cert in ipairs(certificates or {}) do
-                expiration = math.min(expiration or cert.expiration,
-                                      cert.expiration)
+            local file = {
+                certificates = certificates or {},
+                success = certificates ~= nil,
+                last_check = clock.time(),
+                error = err,
+            }
+            for _, cert in ipairs(file.certificates) do
+                file.expiration = math.min(file.expiration or math.huge,
+                                           cert.expiration)
             end
-            local key, changed = update_alert(path, record, expiration,
-                                              err, now)
+            next_snapshot.files[path] = file
+            if not file.success then
+                next_snapshot.success = false
+            end
+            local key, changed = update_alert(path, record, file.expiration,
+                                              file.error, now)
             alerts_changed = alerts_changed or changed
             if key ~= nil then
                 next_alert_keys[key] = true
@@ -252,7 +264,11 @@ local function new(opts)
         if alerts_changed and opts.on_change ~= nil then
             opts.on_change(config)
         end
-        return next(failures) == nil
+        next_snapshot.last_check = clock.time()
+        if not stopped then
+            snapshot = next_snapshot
+        end
+        return next_snapshot.success
     end
 
     local function check(now)
@@ -261,6 +277,10 @@ local function new(opts)
         local ok, result = pcall(check_impl, now)
         check_lock:get()
         if not ok then
+            if not stopped then
+                snapshot = {files = {}, success = false,
+                            last_check = clock.time()}
+            end
             error(result, 0)
         end
         return result
@@ -313,6 +333,8 @@ local function new(opts)
         end
     end
 
+    local function get_snapshot() return snapshot end
+
     local function apply(config_module)
         checks('table')
         config = config_module
@@ -320,6 +342,10 @@ local function new(opts)
             alerts = opts.new_alerts(config)
         end
         check_noexcept()
+        if opts.attach_metrics then
+            local ssl_metrics = require('metrics.tarantool.ssl')
+            ssl_metrics.set_source(get_snapshot, config._instance_name)
+        end
         start_checker()
     end
 
@@ -330,6 +356,7 @@ local function new(opts)
         unregister_discovery = unregister_discovery,
         stop = function()
             stopped = true
+            snapshot = nil
             if checker_fiber ~= nil then
                 checker_fiber:cancel()
             end
@@ -338,6 +365,7 @@ local function new(opts)
         _check_noexcept = check_noexcept,
         _discover = discover,
         _read_inventory = read_inventory,
+        snapshot = get_snapshot,
         _constants = {
             check_interval = CHECK_INTERVAL,
             expiry_warning_period = EXPIRY_WARNING_PERIOD,
@@ -347,6 +375,7 @@ local function new(opts)
 end
 
 local checker = new({
+    attach_metrics = true,
     fiber_name = 'ssl_certificate.config',
     new_alerts = function(config)
         return config:new_alerts_namespace('ssl_certificate')
