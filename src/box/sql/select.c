@@ -120,6 +120,21 @@ struct SortCtx {
 static inline uint32_t
 multi_select_coll_seq(struct Parse *parser, struct Select *p, int n);
 
+/*
+ * This routine "expands" a SELECT statement and all of its subqueries.
+ * For additional information on what it means to "expand" a SELECT
+ * statement, see the comment on the selectExpand worker callback below.
+ *
+ * Expanding a SELECT statement is the first step in processing a
+ * SELECT statement. The SELECT statement must be expanded before
+ * name resolution is performed.
+ *
+ * If anything goes wrong, an error message is written into pParse.
+ * The calling function can detect the problem by looking at pParse->is_aborted.
+ */
+static void
+sqlSelectExpand(Parse *pParse, Select *pSelect);
+
 static struct sql_space_info *
 sql_space_info_new_from_expr_list(struct Parse *parser, struct ExprList *list,
 				  bool has_rowid)
@@ -4492,6 +4507,23 @@ sqlWithPush(Parse * pParse, With * pWith, u8 bFree)
 	}
 }
 
+/**
+ * This function processes compound SELECT statements
+ * in queries involving VIEWs and WITH clauses,
+ * using the convertCompoundSelectToSubquery function,
+ * prior to the setting of the SF_HasTypeInfo flag,
+ * which prevents any subsequent processing.
+ */
+static void
+sql_expand_compound_select(Parse *parser, Select *select)
+{
+	if (select->op != TK_SELECT && select->op != TK_ALL) {
+		parser->hasCompound = 1;
+		sqlSelectExpand(parser, select);
+		parser->hasCompound = 0;
+	}
+}
+
 /*
  * This function checks if argument pFrom refers to a CTE declared by
  * a WITH clause on the stack currently maintained by the parser. And,
@@ -4575,6 +4607,7 @@ withExpand(Walker * pWalker, struct SrcList_item *pFrom)
 		pCte->zCteErr = "circular reference: %s";
 		pSavedWith = pParse->pWith;
 		pParse->pWith = pWith;
+		sql_expand_compound_select(pParse, pSel);
 		sqlWalkSelect(pWalker, bMayRecursive ? pSel->pPrior : pSel);
 		pParse->pWith = pWith;
 
@@ -4760,6 +4793,7 @@ selectExpander(Walker * pWalker, Select * p)
 							    select->pSrc);
 				assert(pFrom->pSelect == 0);
 				pFrom->pSelect = select;
+				sql_expand_compound_select(pParse, select);
 				sqlSelectSetName(pFrom->pSelect,
 						 space->def->name);
 				sqlWalkSelect(pWalker, pFrom->pSelect);
@@ -4974,18 +5008,6 @@ sqlExprWalkNoop(Walker * NotUsed, Expr * NotUsed2)
 	return WRC_Continue;
 }
 
-/*
- * This routine "expands" a SELECT statement and all of its subqueries.
- * For additional information on what it means to "expand" a SELECT
- * statement, see the comment on the selectExpand worker callback above.
- *
- * Expanding a SELECT statement is the first step in processing a
- * SELECT statement.  The SELECT statement must be expanded before
- * name resolution is performed.
- *
- * If anything goes wrong, an error message is written into pParse.
- * The calling function can detect the problem by looking at pParse->is_aborted.
- */
 static void
 sqlSelectExpand(Parse * pParse, Select * pSelect)
 {

@@ -44,6 +44,44 @@ g.test_select_null = function(cg)
     end)
 end
 
+--
+-- Make sure that using COLLATE in an ORDER BY clause inside a view or WITH
+-- does not result in the COLLATE clause being applied to something other
+-- than the final result of the INTERSECT or UNION.
+--
+g.test_13358_select_with_collate_inside_view_on_with = function(cg)
+    cg.server:exec(function()
+        box.execute([[CREATE TABLE s (a INT PRIMARY KEY, x STRING);]])
+        box.execute([[INSERT INTO s VALUES (1, 'q'), (2, 'Q'), (3, 'b');]])
+        local sql = [[CREATE VIEW v1 AS SELECT x FROM s INTERSECT
+                      SELECT 'Q' ORDER BY 1 COLLATE "unicode_ci";]]
+        box.execute(sql)
+        local res = box.execute([[SELECT * FROM v1;]])
+        t.assert_equals(res.rows, {{'Q'}})
+
+        sql = [[CREATE VIEW v2 AS SELECT x FROM s UNION
+                SELECT 'Q' ORDER BY 1 COLLATE "unicode_ci";]]
+        box.execute(sql)
+        res = box.execute([[SELECT * FROM v2;]])
+        t.assert_equals(res.rows, {{'b'}, {'Q'}, {'q'}})
+
+        sql = [[WITH c AS (SELECT x FROM s INTERSECT
+                           SELECT 'Q' ORDER BY 1 COLLATE "unicode_ci")
+                SELECT * FROM c;]]
+        res = box.execute(sql)
+        t.assert_equals(res.rows, {{'Q'}})
+
+        sql = [[WITH c AS (SELECT x FROM s UNION
+                           SELECT 'Q' ORDER BY 1 COLLATE "unicode_ci")
+                SELECT * FROM c;]]
+        res = box.execute(sql)
+        t.assert_equals(res.rows, {{'b'}, {'Q'}, {'q'}})
+
+        box.execute([[DROP VIEW v1;]])
+        box.execute([[DROP VIEW v2;]])
+    end)
+end
+
 g = t.group("dup")
 
 g.before_all(function(cg)
