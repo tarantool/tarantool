@@ -26,17 +26,51 @@ The commit messages have a specific structure:
 The body of the message must reference a specific GitHub ticket when work is
 related to one.
 
-Commit message must have in its end some tags:
-- `NO_DOC=<reason>` - specified when the commit changes no documented behavior
-  (no new public features or changes to existing ones), and thus has no
-  `@TarantoolBot document` label in the message.
-- `NO_CHANGELOG=<reason>` - changelogs are added to `changelogs/unreleased/`
-  when anything visible for users is changed. That includes bug fixes and any
-  other observable behavior changes. Add the tag when no changelog file is
-  added/modified.
-- `NO_TEST=<reason>` - when no tests are added or modified in the commit. It
-  might normally happen for refactoring commits which change already covered
-  code.
+Commit message might need in its end some tags.
+
+### Tag: NO_DOC
+
+Format: `NO_DOC=<reason>`
+
+Has to be specified when the commit changes no documented behavior (no new
+public features or changes to existing ones), and thus has no
+`@TarantoolBot document` label in the message.
+
+### Tag: NO_CHANGELOG
+
+Format: `NO_CHANGELOG=<reason>`
+
+Has to be specified when the commit adds no changelog. Changelogs are files
+added to `changelogs/unreleased/` when anything visible for users is changed:
+bug fixes, publicly visible features, compatibility changes, and the like. When
+commit touches none of these, it needs no changelog, but needs the tag.
+
+### Tag: NO_TEST
+
+Format: `NO_TEST=<reason>`
+
+Has to be specified when no tests are added or modified in the commit. It can
+happen for refactoring commits which change already covered code.
+
+### Tag: DEV_NOTE
+
+Format: `DEV_NOTE=<one note>`
+
+Dev notes are intended to explain certain development decisions in the tagged
+commit, which for some reason do not belong to tests, comments, documentation,
+or even to the main part of the commit message itself.
+
+A dev note can be something non-obvious about the implementation; something
+narrative; info of relatively low but not zero value; an in-advance provided
+answer for an expected question during a code review; and things like that.
+
+The primary (but not singular) use case is preventive answering of potential
+comments from LLM-assisted reviews, so a next round or a future revisit wouldn't
+raise them.
+
+Such notes can be added in advance, or during review iterations.
+
+### Documentation
 
 Commit message might have to add a documentation request when a feature is added
 or modified or deprecated. This is done in the form of:
