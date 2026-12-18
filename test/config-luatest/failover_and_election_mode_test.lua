@@ -18,8 +18,9 @@ local t = require('luatest')
 local cbuilder = require('luatest.cbuilder')
 local cluster = require('luatest.cluster')
 local textutils = require('internal.config.utils.textutils')
+local helpers = require('test.config-luatest.helpers')
 
-local g = t.group()
+local g = helpers.group()
 
 -- An error that should appear if replication.failover =
 -- supervised and replication.election_mode is set to a value that
@@ -246,4 +247,46 @@ for _, anon in ipairs({false, true}) do
                 anon)
         end
     end
+end
+
+-- max_data_loss works only with synchro_mode = true.
+g.test_max_data_loss_requires_synchro_mode = function()
+    local function build_config(synchro_mode)
+        return cbuilder:new()
+            :set_replicaset_option('replication.failover', 'supervised')
+            :set_global_option(
+                'failover.replicasets.replicaset-001.synchro_mode',
+                synchro_mode)
+            :set_global_option(
+                'failover.replicasets.replicaset-001.max_data_loss', '1h')
+            :add_instance('instance-001', {})
+            :config()
+    end
+    cluster:startup_error(build_config(false),
+        'failover.replicasets.replicaset-001.max_data_loss is set, but it ' ..
+        'works only if failover.replicasets.replicaset-001.synchro_mode ' ..
+        'is true')
+    local cluster = cluster:new(build_config(true))
+    cluster:start()
+
+    -- Options from environment variables are checked too.
+    local options = {
+        ['replication.failover'] = 'supervised',
+        ['failover.replicasets.replicaset-001.synchro_mode'] = false,
+    }
+    helpers.failure_case({
+        options = options,
+        env = {TT_FAILOVER_REPLICASETS =
+            '{"replicaset-001": {"max_data_loss": "1h"}}'},
+        exp_err = 'failover.replicasets.replicaset-001.max_data_loss is ' ..
+            'set, but it works only if ' ..
+            'failover.replicasets.replicaset-001.synchro_mode is true',
+    })
+    options['failover.replicasets.replicaset-001.max_data_loss'] = '1h'
+    helpers.success_case(g, {
+        options = options,
+        env = {TT_FAILOVER_REPLICASETS =
+            '{"replicaset-001": {"synchro_mode": true}}'},
+        verify = function() end,
+    })
 end

@@ -271,6 +271,7 @@ fiber_time
 fiber_time64
 fiber_wakeup
 fiber_yield
+fio_fsync
 guava
 ibuf_create
 ibuf_destroy

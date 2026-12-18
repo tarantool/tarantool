@@ -122,6 +122,7 @@ extern char session_lua[],
 	checks_version_lua[],
 	checks_lua[],
 	backup_lua[],
+	truncate_journal_lua[],
 	recovery_point_manager_lua[],
 	metrics_api_lua[],
 	metrics_cartridge_failover_lua[],
@@ -364,6 +365,7 @@ static const char * const lua_sources_main[] = {
 	"box/upgrade", NULL, upgrade_lua,
 	"box/console", "console", console_lua,
 	"box/backup", NULL, backup_lua,
+	"box/truncate_journal", NULL, truncate_journal_lua,
 
 	"ssl_certificate", "internal.ssl_certificate", ssl_certificate_lua,
 
