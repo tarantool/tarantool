@@ -71,6 +71,34 @@ g.test_first_write_creates_xlog = function()
     t.assert_equals(res.exit_code, 0, {res.stdout, res.stderr})
 end
 
+g.test_wal_preallocation = function(cg)
+    t.skip_if(jit.os ~= 'OSX', 'macOS only')
+    local sw_vers = assert(io.popen('/usr/bin/sw_vers -productVersion'))
+    local version = assert(sw_vers:read('*n'))
+    sw_vers:close()
+    t.skip_if(version < 13, 'APFS tail release requires macOS 13 or later')
+
+    cg.server = server:new({box_cfg = {
+        wal_mode = 'write',
+        checkpoint_interval = 0,
+    }})
+    cg.server:start()
+    cg.server:exec(function()
+        local s = box.schema.space.create('test')
+        s:create_index('pk')
+        s:insert({1})
+    end)
+
+    local wal = newest_xlog(cg)
+    local active = fio.stat(wal)
+
+    -- Closing the WAL releases the reserve and appends the EOF marker.
+    cg.server:exec(function() box.snapshot() end)
+    local closed = fio.stat(wal)
+    t.assert_lt(closed.blocks, active.blocks)
+    t.assert_gt(closed.size, active.size)
+end
+
 -- A clean shutdown opens a new, empty xlog stamped with the final vclock and
 -- leaves it on disk.
 g.test_clean_shutdown_opens_new_xlog = function(cg)
