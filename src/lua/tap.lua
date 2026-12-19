@@ -688,13 +688,21 @@ end
 ---    Parameters:
 ---
 ---    * `planned` -- the number of tests to perform.
+---    * `reason` -- optional reason to skip all tests when `planned` is 0.
+---      In this case the plan line includes the `# SKIP` directive.
 ---
 ---@param test taptest
 ---@param planned number
+---@param reason? string
 ---@return nil
-function taptest.plan(test, planned)
+function taptest.plan(test, planned, reason)
     test.planned = planned
-    io.write(string.rep(' ', 4 * test.level), string.format("1..%d\n", planned))
+    local tail = ""
+    if planned == 0 and reason ~= nil then
+        tail = ' # SKIP ' .. reason
+    end
+    io.write(string.rep(' ', 4 * test.level),
+        string.format("1..%d%s\n", planned, tail))
 end
 
 ---Checks the number of tests performed.

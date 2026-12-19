@@ -622,6 +622,42 @@ TAP version 13
 ok - 1 level]])
 end
 
+-- The testcase tests a TAP plan with a skip reason.
+g.test_tap_module_plan_skip_reason = function()
+    local dir = treegen.prepare_directory({}, {})
+    local script_name = 'tap_test_tap_module_plan_skip_reason.lua'
+    treegen.write_file(dir, script_name, [[
+local tap = require('tap')
+local test = tap.test('root test')
+test.trace = false
+test:plan(0, 'build type is not Debug')
+    ]])
+    local opts = {nojson = true}
+    local res = justrun.tarantool(dir, {}, { script_name }, opts)
+    t.assert_equals(res.exit_code, 0)
+    t.assert_equals(res.stdout, [[
+TAP version 13
+1..0 # SKIP build type is not Debug]])
+end
+
+-- The testcase tests a TAP plan without a skip reason.
+g.test_tap_module_plan_without_reason = function()
+    local dir = treegen.prepare_directory({}, {})
+    local script_name = 'tap_test_tap_module_plan_without_reason.lua'
+    treegen.write_file(dir, script_name, [[
+local tap = require('tap')
+local test = tap.test('root test')
+test.trace = false
+test:plan(0)
+    ]])
+    local opts = {nojson = true}
+    local res = justrun.tarantool(dir, {}, { script_name }, opts)
+    t.assert_equals(res.exit_code, 0)
+    t.assert_equals(res.stdout, [[
+TAP version 13
+1..0]])
+end
+
 -- The testcase tests a TAP subtest with a bad plan.
 g.test_tap_module_bad_plan = function()
     local dir = treegen.prepare_directory({}, {})
