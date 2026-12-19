@@ -2289,6 +2289,48 @@ g.test_datetime_33_1 = function()
 end
 
 --
+-- Make sure CAST() from MAP to DATETIME accepts the minimum and maximum
+-- supported dates and rejects the dates just outside of them (gh-13578).
+--
+g.test_datetime_from_map_range = function()
+    g.server:exec(function()
+        local dt = require('datetime')
+
+        -- Minimum supported date: -5879610-06-22.
+        local MIN_DATE_YEAR = -5879610
+        local MIN_DATE_MONTH = 6
+        local MIN_DATE_DAY = 22
+        -- Maximum supported date: 5879611-07-11.
+        local MAX_DATE_YEAR = 5879611
+        local MAX_DATE_MONTH = 7
+        local MAX_DATE_DAY = 11
+
+        local sql = [[SELECT CAST(#v AS DATETIME);]]
+
+        local v = {year = MIN_DATE_YEAR, month = MIN_DATE_MONTH,
+                   day = MIN_DATE_DAY}
+        t.assert_equals(box.execute(sql, {{['#v'] = v}}).rows, {{dt.new(v)}})
+
+        v = {year = MAX_DATE_YEAR, month = MAX_DATE_MONTH, day = MAX_DATE_DAY}
+        t.assert_equals(box.execute(sql, {{['#v'] = v}}).rows, {{dt.new(v)}})
+
+        local invalid = {
+            {year = MIN_DATE_YEAR},
+            {year = MIN_DATE_YEAR, month = MIN_DATE_MONTH,
+             day = MIN_DATE_DAY - 1},
+            {year = MAX_DATE_YEAR, month = MAX_DATE_MONTH,
+             day = MAX_DATE_DAY + 1},
+            {year = MAX_DATE_YEAR, month = 12, day = 31},
+        }
+        for _, v in ipairs(invalid) do
+            local _, err = box.execute(sql, {{['#v'] = v}})
+            t.assert_str_contains(err.message, 'Type mismatch: can not ' ..
+                                  'convert map(')
+        end
+    end)
+end
+
+--
 -- Make sure an error is thrown if the DATETIME value cannot be constructed from
 -- the corresponding table.
 --
