@@ -55,6 +55,7 @@ local builtin_metrics = {
     replicas = true,
     info = true,
     failover = true,
+    ssl = true,
     slab = true,
     runtime = true,
     memory = true,

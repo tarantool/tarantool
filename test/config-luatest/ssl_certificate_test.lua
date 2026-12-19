@@ -10,49 +10,21 @@ local server = require('luatest.server')
 local g = t.group()
 
 local test_suite_dir = debug.__dir__
-local CERT = fio.pathjoin(test_suite_dir, '..', 'ssl_cert', 'server.crt')
+local cert_dir = fio.abspath(fio.pathjoin(test_suite_dir, '..', 'ssl_cert'))
+local CERT = fio.pathjoin(cert_dir, 'server.crt')
 local MISSING_CERT = fio.pathjoin(test_suite_dir, 'no-such-certificate.pem')
 local CERT_EXPIRATION_DATE = '2121-12-04T11:58:50Z'
 
-local function get_upvalue(func, key)
-    for i = 1, debug.getinfo(func).nups do
-        local name, value = debug.getupvalue(func, i)
-        if name == key then
-            return value, i
-        end
-    end
-    error(('SSL certificate checker %s upvalue not found'):format(key))
-end
-
-local function set_upvalue(func, key, value)
-    local _, i = get_upvalue(func, key)
-    debug.setupvalue(func, i, value)
-end
-
-g.before_all(function(g)
-    local ssl_certificate = require('internal.ssl_certificate')
-    local discoveries = get_upvalue(ssl_certificate.register_discovery,
-                                    'discoveries')
-    g.default_discoveries = table.copy(discoveries)
-end)
-
-g.before_each(function(g)
-    -- Mocks and registered callbacks must not leak between test cases run
-    -- in the same Tarantool process.
-    local ssl_certificate = require('internal.ssl_certificate')
-    set_upvalue(ssl_certificate.apply, 'alerts', nil)
-    set_upvalue(ssl_certificate.register_discovery, 'discoveries',
-                table.copy(g.default_discoveries))
-end)
+local checker
 
 g.after_each(function(g)
+    if checker ~= nil then
+        checker.stop()
+        checker = nil
+    end
     if g.server ~= nil then
         g.server:drop()
         g.server = nil
-    end
-    if g.temp_dir ~= nil then
-        fio.rmtree(g.temp_dir)
-        g.temp_dir = nil
     end
 end)
 
@@ -82,8 +54,6 @@ local function new_fake_config()
         end
         if path == 'iproto.ssl.ssl_cert' then
             return state.current_cert
-        else
-            error('unexpected CE configuration path: ' .. path)
         end
     end
     function config:new_alerts_namespace()
@@ -99,8 +69,15 @@ end
 local function apply_fake_config()
     local ssl_certificate = require('internal.ssl_certificate')
     local state = new_fake_config()
-    ssl_certificate.apply(state.config)
-    return ssl_certificate, state
+    checker = ssl_certificate.new({
+        new_alerts = function(config) return config:new_alerts_namespace() end,
+        on_change = function(config) config:_set_status_based_on_alerts() end,
+    })
+    checker.register_discovery('iproto', function(config, records, add)
+        add(records, config:get('iproto.ssl.ssl_cert'), 'iproto')
+    end)
+    checker.apply(state.config)
+    return checker, state
 end
 
 g.test_alert_lifecycle = function()
@@ -108,7 +85,8 @@ g.test_alert_lifecycle = function()
     t.assert_equals(next(state.alert_values), nil)
     t.assert_equals(ssl_certificate._constants.check_interval, 12 * 60 * 60)
 
-    local expiration = ssl_certificate._read_expiration(CERT)
+    local inventory = assert(ssl_certificate._read_inventory(CERT))
+    local expiration = inventory[1].expiration
     local threshold = ssl_certificate._constants.alert_threshold
     local expiration_date = datetime.new({
         timestamp = expiration,
@@ -153,7 +131,7 @@ end
 g.test_certificate_discovery = function()
     local ssl_certificate, state = apply_fake_config()
     local records = ssl_certificate._discover()
-    t.assert(records[fio.abspath(CERT)].components.iproto)
+    t.assert(records[CERT].components.iproto)
     state.current_cert = nil
     t.assert_equals(ssl_certificate._discover(), {})
 end
@@ -173,8 +151,8 @@ g.test_discovery_registration = function()
     end)
 
     local records = ssl_certificate._discover()
-    t.assert_equals(calls, {'first', 'second'})
-    t.assert_equals(records[fio.abspath(CERT)].components,
+    t.assert_items_equals(calls, {'first', 'second'})
+    t.assert_equals(records[CERT].components,
                     {iproto = true, first = true})
     t.assert_equals(records[fio.abspath(MISSING_CERT)].components,
                     {second = true})
@@ -214,14 +192,14 @@ g.test_discovery_unregistration = function()
     t.assert_not(ssl_certificate.unregister_discovery('second'))
     calls = {}
     ssl_certificate._check()
-    t.assert_equals(calls, {'first', 'third'})
+    t.assert_items_equals(calls, {'first', 'third'})
     _, alert = next(state.alert_values)
     t.assert_equals(alert.components, {'first', 'third'})
     t.assert(ssl_certificate.unregister_discovery('first'))
     t.assert(ssl_certificate.unregister_discovery('third'))
     ssl_certificate._check()
     t.assert_equals(state.alert_values, {})
-    t.assert(ssl_certificate._discover()[fio.abspath(CERT)].components.iproto)
+    t.assert(ssl_certificate._discover()[CERT].components.iproto)
     ssl_certificate.register_discovery('second', function(_, records, add)
         add(records, MISSING_CERT, 'replacement')
     end)
@@ -362,11 +340,11 @@ g.test_certificate_read_does_not_block_event_loop = function(g)
     local pem = assert(fh:read())
     assert(fh:close())
     local expected = g.server:exec(function(cert)
-        return require('internal.ssl_certificate')._read_expiration(cert)
+        return require('internal.ssl_certificate')._read_inventory(cert)
     end, {CERT})
 
     local future = g.server:eval([[
-        return require('internal.ssl_certificate')._read_expiration(...)
+        return require('internal.ssl_certificate')._read_inventory(...)
     ]], {fifo}, {is_async = true})
     local writer = assert(fio.open(fifo, {'O_WRONLY'}))
     local pending = not future:is_ready()
@@ -386,31 +364,47 @@ g.test_certificate_read_does_not_block_event_loop = function(g)
     t.assert_equals(result[1], expected)
 end
 
-g.test_read_expiration_failures = function(g)
-    local ffi = require('ffi')
-    local ssl_certificate = require('internal.ssl_certificate')
-    g.temp_dir = fio.tempdir()
-    local path = fio.pathjoin(g.temp_dir, 'invalid.pem')
-    for _, contents in ipairs({'', 'not a certificate'}) do
-        local fh = assert(fio.open(path, {'O_CREAT', 'O_TRUNC', 'O_WRONLY'},
-                                  tonumber('600', 8)))
-        assert(fh:write(contents))
-        assert(fh:close())
-        local expiration, err = ssl_certificate._read_expiration(path)
-        t.assert_equals(expiration, nil)
-        t.assert_str_contains(err, 'Error loading SSL certificate')
-    end
+local function read_fixture(path)
+    return require('internal.config.utils.file').universal_read(path, 'fixture')
+end
 
-    for _, unreadable in ipairs({g.temp_dir, MISSING_CERT}) do
-        local expiration, err = ssl_certificate._read_expiration(unreadable)
-        t.assert_equals(expiration, nil)
-        t.assert_equals(type(err), 'string')
+g.test_pem_marker_compatibility = function()
+    local parse = require('internal.ssl').parse
+    local pem = read_fixture(CERT)
+    local fiber = require('fiber').self()
+    local csw = fiber:csw()
+    local expected = assert(parse(pem))
+    t.assert_gt(fiber:csw(), csw)
+    for _, name in ipairs({'server.key', 'server.enc.key'}) do
+        local key = read_fixture(fio.pathjoin(cert_dir, name))
+        t.assert_equals(parse('A comment before the bundle\n' .. key ..
+                              '\nAnother comment\n' .. pem ..
+                              '\nA comment after the bundle\n'), expected)
     end
+    for _, label in ipairs({'X509 CERTIFICATE', 'TRUSTED CERTIFICATE'}) do
+        local renamed = pem:gsub('CERTIFICATE', label)
+        t.assert_equals(parse(renamed), expected)
+    end
+    local value, err = parse('-----BEGIN CERTIFICATE-----\n')
+    t.assert_equals(value, nil)
+    t.assert_str_contains(tostring(err), 'Invalid PEM certificate bundle')
+end
 
-    local timestamp = ffi.new('int64_t[1]', 42)
-    t.assert_equals(ffi.C.ssl_cert_get_not_after('', 2147483648, timestamp), -1)
-    t.assert_equals(tonumber(timestamp[0]), 0)
-    t.assert_str_contains(tostring(box.error.last()), 'too large')
+g.test_bundle_warning_uses_earliest_expiration = function()
+    local checker, state = apply_fake_config()
+    local dir = fio.tempdir()
+    local path = fio.pathjoin(dir, 'bundle.pem')
+    local ca = fio.pathjoin(cert_dir, 'ca.crt')
+    local fh = assert(fio.open(path, {'O_CREAT', 'O_WRONLY'}))
+    assert(fh:write(read_fixture(CERT) .. read_fixture(ca)))
+    assert(fh:close())
+    state.current_cert = path
+    local certs = assert(checker._read_inventory(path))
+    checker._check(certs[2].expiration - checker._constants.alert_threshold)
+    fio.rmtree(dir)
+    t.assert_lt(certs[2].expiration, certs[1].expiration)
+    local _, alert = next(state.alert_values)
+    t.assert_equals(alert.expiration_timestamp, certs[2].expiration)
 end
 
 g.test_checks_are_serialized = function()

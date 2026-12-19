@@ -119,6 +119,7 @@ extern char session_lua[],
 	iproto_lua[],
 	app_threads_lua[],
 	ssl_certificate_lua[],
+	certificates_lua[],
 	healthcheck_lua[],
 	healthcheck_defaults_lua[],
 	checks_version_lua[],
@@ -151,6 +152,7 @@ extern char session_lua[],
 	metrics_tarantool_cpu_lua[],
 	metrics_tarantool_event_loop_lua[],
 	metrics_tarantool_failover_lua[],
+	metrics_tarantool_ssl_lua[],
 	metrics_tarantool_fibers_lua[],
 	metrics_tarantool_info_lua[],
 	metrics_tarantool_luajit_lua[],
@@ -304,6 +306,8 @@ static const char * const lua_sources_minimal[] = {
 	"metrics.tarantool.event_loop", metrics_tarantool_event_loop_lua,
 	"third_party/metrics/metrics/tarantool/failover",
 	"metrics.tarantool.failover", metrics_tarantool_failover_lua,
+	"third_party/metrics/metrics/tarantool/ssl",
+	"metrics.tarantool.ssl", metrics_tarantool_ssl_lua,
 	"third_party/metrics/metrics/tarantool/fibers",
 	"metrics.tarantool.fibers", metrics_tarantool_fibers_lua,
 	"third_party/metrics/metrics/tarantool/info",
@@ -369,6 +373,7 @@ static const char * const lua_sources_main[] = {
 	"box/backup", NULL, backup_lua,
 
 	"ssl_certificate", "internal.ssl_certificate", ssl_certificate_lua,
+	"certificates", "certificates", certificates_lua,
 
 	/* {{{ config */
 
