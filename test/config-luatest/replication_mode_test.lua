@@ -96,7 +96,7 @@ end
 g.test_startup_sync_new_supervised = function()
     local config = cbuilder:new(make_config('sync', 'new', 'supervised'))
         :set_global_option('app.file', 'before_cfg.lua'):config()
-    local c = cluster:new(config, {setsearchroot = false})
+    local c = cluster:new(config)
     treegen.write_file(c._dir, 'before_cfg.lua', ([[
         -- --- #tarantool.metadata.v1
         -- early_load: true
