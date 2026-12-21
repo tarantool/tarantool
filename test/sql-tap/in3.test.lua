@@ -50,6 +50,7 @@ local function exec_neph(sql)
         end
     end
     res = test:execsql(sql)
+    ---@diagnostic disable-next-line: redundant-parameter
     table.insert(res, 1, cnt)
     return res
     -- return X(46, "X!cmd", [=[["concat",[["nEphemeral",["sql"]]],[["execsql",["sql"]]]]]=])
