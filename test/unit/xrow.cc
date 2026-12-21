@@ -213,7 +213,7 @@ test_xrow_encode_decode()
 	const int bit_comb_count = 1 << 3;
 	plan(1 + bit_comb_count * 15);
 	struct xrow_header header;
-	char buffer[2048];
+	char buffer[2048] = {0};
 	char *pos = mp_encode_uint(buffer, 300);
 	is(xrow_decode(&header, (const char **)&pos, buffer + 100, true), -1,
 	   "bad msgpack end");
