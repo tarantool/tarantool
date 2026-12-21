@@ -463,9 +463,6 @@ end
 function threads.export(func_name, func)
     utils.check_param(func_name, 'function name', 'string', 2)
     utils.check_param(func, 'function object', 'function', 2)
-    if exported_functions[func_name] ~= nil then
-        box.error(box.error.FUNCTION_EXISTS, func_name, 2)
-    end
     exported_functions[func_name] = func
 end
 

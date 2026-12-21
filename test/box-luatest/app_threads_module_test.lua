@@ -212,16 +212,15 @@ g.test_thread_function_export = function()
         }, threads.export, 'test_func', 123)
     end)
     --
-    -- Duplicate name.
+    -- Resetting a function.
     --
     cluster.server:exec(function()
         local threads = require('threads')
-        threads.export('test_func_1', function() end)
-        threads.export('test_func_2', function() end)
-        t.assert_error_covers({
-            type = 'ClientError',
-            name = 'FUNCTION_EXISTS',
-        }, threads.export, 'test_func_1', function() end)
+        threads.export('test_func_1', function() return 1 end)
+        threads.export('test_func_2', function() return 2 end)
+        threads.export('test_func_1', function() return 3 end)
+        t.assert_equals(threads.call('tx', 'test_func_1'), {{3}})
+        t.assert_equals(threads.call('tx', 'test_func_2'), {{2}})
     end)
 end
 
