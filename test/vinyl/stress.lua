@@ -38,6 +38,7 @@ local function t1(ch, time_limit)
         local k = math.random(10000)
         local t = math.random(80)
         local data = string.char(math.random(string.byte('Z') - string.byte('A')) + string.byte('A') - 1)
+        ---@diagnostic disable-next-line: redundant-parameter
         data = data:rep(math.random(max_data_size))
         local space = spaces[math.fmod(t, #spaces) + 1]
         if t < 32 then

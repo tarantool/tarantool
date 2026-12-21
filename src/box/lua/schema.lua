@@ -3221,8 +3221,9 @@ end
 
 -- Return opts field for user/role based on origins map.
 local function user_opts_from_origins(origins)
-    if origins[DEFAULT_ORIGIN] ~= nil and
-       next(origins, next(origins)) == nil then
+    local k = next(origins)
+    ---@diagnostic disable-next-line: redundant-parameter
+    if origins[DEFAULT_ORIGIN] ~= nil and next(origins, k) == nil then
         return nil
     end
     return {origins = origins}
