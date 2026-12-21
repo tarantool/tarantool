@@ -295,6 +295,42 @@ void test_equals_simple(void)
 	footer();
 }
 
+static void
+test_equals_var_len(void)
+{
+	header();
+
+	struct tt_bitset_index index;
+	tt_bitset_index_create(&index, realloc);
+	struct tt_bitset_iterator it;
+	tt_bitset_iterator_create(&it, realloc);
+	struct tt_bitset_expr expr;
+	tt_bitset_expr_create(&expr, realloc);
+
+	const char *keys[] = {"a", "ab", "a\0", "a\0\0", ""};
+	size_t sizes[] = {1, 2, 2, 3, 0};
+	size_t count = lengthof(sizes);
+	for (size_t i = 0; i < count; i++) {
+		fail_unless(tt_bitset_index_insert(&index, keys[i], sizes[i],
+						   i) == 0);
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		fail_unless(tt_bitset_index_expr_equals(&expr, keys[i],
+							sizes[i]) == 0);
+		fail_unless(tt_bitset_index_init_iterator(&index, &it,
+							  &expr) == 0);
+		fail_unless(tt_bitset_iterator_next(&it) == i);
+		fail_unless(tt_bitset_iterator_next(&it) == SIZE_MAX);
+	}
+
+	tt_bitset_expr_destroy(&expr);
+	tt_bitset_iterator_destroy(&it);
+	tt_bitset_index_destroy(&index);
+
+	footer();
+}
+
 int main(void)
 {
 	setbuf(stdout, NULL);
@@ -307,6 +343,7 @@ int main(void)
 	test_all_set_simple();
 	test_any_set_simple();
 	test_equals_simple();
+	test_equals_var_len();
 
 	return 0;
 }
