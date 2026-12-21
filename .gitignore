@@ -88,6 +88,7 @@ extra/rpm.spec
 extra/rpm/tarantool.rpm.spec
 include/tarantool/config.h
 src/trivia/config.h
+src/sanitizer_defaults.h
 install_manifest.txt
 lcov
 src/box/bootstrap.h

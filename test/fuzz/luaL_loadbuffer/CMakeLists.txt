@@ -15,6 +15,10 @@ add_executable(luaL_loadbuffer_fuzzer
                luaL_loadbuffer_fuzzer.cc
                serializer.cc
                ${CMAKE_CURRENT_BINARY_DIR}/preamble.lua.c)
+if(ENABLE_ASAN)
+    target_sources(luaL_loadbuffer_fuzzer PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/sanitizer_defaults.c)
+endif()
 
 add_library(lua_grammar-proto)
 

@@ -428,6 +428,10 @@ add_executable(
     ${LIBUTIL_FREEBSD_SRC}/flopen.c
     ${LIBUTIL_FREEBSD_SRC}/pidfile.c)
 
+if(ENABLE_ASAN)
+    target_sources(tarantool PRIVATE sanitizer_defaults.c)
+endif()
+
 add_dependencies(tarantool build_bundled_libs preprocess_exports)
 
 # Re-link if exports changed

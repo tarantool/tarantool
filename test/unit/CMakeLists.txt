@@ -39,6 +39,9 @@ function(create_unit_test)
     "SOURCES;LIBRARIES;COMPILE_DEFINITIONS"
     ${ARGN}
   )
+  if(ENABLE_ASAN)
+    list(APPEND UNIT_SOURCES ${PROJECT_SOURCE_DIR}/src/sanitizer_defaults.c)
+  endif()
   add_executable(${UNIT_PREFIX}.test ${UNIT_SOURCES})
   target_compile_definitions(${UNIT_PREFIX}.test PRIVATE ${UNIT_COMPILE_DEFINITIONS})
   target_link_libraries(${UNIT_PREFIX}.test ${UNIT_LIBRARIES})
@@ -686,6 +689,10 @@ create_unit_test(PREFIX raft
 #
 # Client for popen.test
 add_executable(popen-child popen-child.c)
+if(ENABLE_ASAN)
+  target_sources(popen-child PRIVATE
+                 ${PROJECT_SOURCE_DIR}/src/sanitizer_defaults.c)
+endif()
 
 create_unit_test(PREFIX popen
                  SOURCES popen.c core_test_utils.c
