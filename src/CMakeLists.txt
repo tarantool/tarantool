@@ -106,6 +106,15 @@ lua_stub(varbinary FILES lua/varbinary.lua RETURN varbinary)
 lua_stub(fiber FILES lua/fiber.lua RETURN m)
 lua_stub(yaml FILES ../third_party/lua-yaml/yaml-stub.lua RETURN yaml)
 lua_stub(errno FILES lua/errno.lua RETURN errno)
+set(JIT_FILES
+    lua/jit_stub.lua
+    lua/jit_bc_stub.lua
+    lua/jit_dump_stub.lua
+    lua/jit_v_stub.lua
+    lua/jit_dis_x86_stub.lua
+    lua/jit_dis_x64_stub.lua
+)
+lua_stub(jit FILES ${JIT_FILES} RETURN jit)
 
 # 3rd party lua sources
 lua_source(lua_sources ../third_party/luafun/fun.lua fun_lua)
