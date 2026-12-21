@@ -76,6 +76,9 @@ function(create_fuzz_test)
     "SOURCES;LIBRARIES"
     ${ARGN}
   )
+  if(ENABLE_ASAN)
+    list(APPEND FUZZ_SOURCES ${PROJECT_SOURCE_DIR}/src/sanitizer_defaults.c)
+  endif()
   add_executable(${FUZZ_PREFIX}_fuzzer ${FUZZ_SOURCES})
   # XXX: The call produces both test and target
   # <${FUZZ_PREFIX}-deps> as a side effect.
