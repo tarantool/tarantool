@@ -76,6 +76,14 @@ tuple_format_map_is_empty(struct tuple_format_map *map)
 }
 
 /**
+ * Copy the tuple formats from @a src to @a dst and reference them.
+ * The destination format map must be uninitialized.
+ */
+void
+tuple_format_map_copy(struct tuple_format_map *dst,
+		      struct tuple_format_map *src);
+
+/**
  * Add a local tuple format to the tuple format map and reference it.
  */
 void

@@ -400,10 +400,50 @@ test_tuple_format_map_decode_from_msgpack(void)
 	return check_plan();
 }
 
+/**
+ * Checks that a copy of a tuple format map references all the formats of the
+ * original map and outlives it.
+ */
+static int
+test_tuple_format_map_copy(size_t format_count)
+{
+	plan(2 * format_count);
+	header();
+
+	struct tuple_format_map src;
+	tuple_format_map_create_empty(&src);
+	char buf[1024];
+	char *p = buf;
+	struct tuple_format *formats[TUPLE_FORMAT_MAP_CACHE_SIZE + 2];
+	assert(format_count <= lengthof(formats));
+	for (size_t i = 0; i < format_count; ++i) {
+		char num[32];
+		snprintf(num, lengthof(num), "%zu", i);
+		size_t len = mp_format(p, lengthof(buf) - (p - buf),
+				       "[{%s%s}]", "name", num);
+		formats[i] = runtime_tuple_format_new(p, len, false);
+		p += len;
+		tuple_format_map_add_format(&src, formats[i]->id);
+	}
+	struct tuple_format_map dst;
+	tuple_format_map_copy(&dst, &src);
+	tuple_format_map_destroy(&src);
+	for (size_t i = 0; i < format_count; ++i) {
+		is(tuple_format_map_find(&dst, formats[i]->id), formats[i],
+		   "copied map lookup works correctly");
+		is(formats[i]->refs, 1,
+		   "copied map references the format");
+	}
+	tuple_format_map_destroy(&dst);
+
+	footer();
+	return check_plan();
+}
+
 static int
 test_tuple_format_map(void)
 {
-	plan(7);
+	plan(9);
 	header();
 
 	test_empty_tuple_format_map();
@@ -413,6 +453,8 @@ test_tuple_format_map(void)
 	test_tuple_format_map_duplicate_few_formats();
 	test_tuple_format_map_duplicate_many_formats();
 	test_tuple_format_map_decode_from_msgpack();
+	test_tuple_format_map_copy(TUPLE_FORMAT_MAP_CACHE_SIZE);
+	test_tuple_format_map_copy(TUPLE_FORMAT_MAP_CACHE_SIZE + 2);
 
 	footer();
 	return check_plan();
