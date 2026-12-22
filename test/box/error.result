@@ -514,6 +514,7 @@ t;
  |   306: box.error.READ_VIEW_THROTTLED
  |   307: box.error.REPLICATION_MODE_MISMATCH
  |   310: box.error.VECTOR_WORK_LIMIT
+ |   311: box.error.SQL_BIND_NO_VALUE
  | ...
 
 test_run:cmd("setopt delimiter ''");

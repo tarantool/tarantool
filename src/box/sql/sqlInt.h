@@ -870,6 +870,12 @@ struct sql {
 					 */
 enum {
 	SQL_SeqScan = 0x00000008,
+	/**
+	 * Assign a `NULL` value to a named bind variable
+	 * if the corresponding parameter is not found,
+	 * instead of returning an error message.
+	 */
+	SQL_NamedVarDefaultNull = 0x00000010,
 	SQL_DEFAULT_FLAGS = SQL_EnableTrigger | SQL_AutoIndex |
 			    SQL_RecTriggers | SQL_SeqScan,
 };
