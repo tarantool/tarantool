@@ -11,6 +11,7 @@ local ffi = require('ffi')
 local clock = require('clock')
 local utils = require('internal.utils')
 local log = require('log')
+local json = require('json')
 
 local record_span = nil
 
@@ -133,9 +134,106 @@ local function call_span(name, func, ...)
     return unpack(results, 2, results.n)
 end
 
+local function check_required_fields(tbl, prefix, fields)
+    for _, field in ipairs(fields) do
+        local name, field_type = field[1], field[2]
+        if tbl[name] == nil then
+            box.error(box.error.ILLEGAL_PARAMS,
+                      prefix .. name .. " is required", 2)
+        end
+        utils.check_param(tbl[name], prefix .. name, field_type, 2)
+    end
+end
+
+local function convert_otlp(storage_spans, opts)
+    local span_required_fields = {
+        {"id", "number"},
+        {"name", "string"},
+        {"trace_id_root_span_id", "number"},
+        {"trace_id_root_fiber_id", "number"},
+        {"parent_id", "number"},
+        {"start_time", "number"},
+        {"end_time", "number"},
+    }
+
+    local opts_required_fields = {
+        {"service_name", "string"},
+        {"scope_name", "string"},
+        {"scope_version", "string"},
+    }
+
+    utils.check_param(storage_spans, "storage_spans", "table", 2)
+    utils.check_param(opts, "opts", "table", 2)
+    check_required_fields(opts, "opts.", opts_required_fields)
+
+    local storage_spans_otlp = {}
+
+    local ffi = require("ffi")
+
+    local function to_hex16(v)
+        if v == nil or v == 0 then return "" end
+        local u = ffi.cast("uint64_t", v)
+        local hi = tonumber(ffi.cast("uint32_t", u / 0x100000000ULL))
+        local lo = tonumber(ffi.cast("uint32_t", u % 0x100000000ULL))
+        return string.format("%08X%08X", hi, lo)
+    end
+
+    local function to_dec64(v)
+    local u = ffi.cast("uint64_t", v)
+    local hi = tonumber(ffi.cast("uint32_t", u / 0x100000000ULL))
+    local lo = tonumber(ffi.cast("uint32_t", u % 0x100000000ULL))
+    return tostring(hi) .. string.format("%010d", lo)
+end
+
+    for _, span in ipairs(storage_spans) do
+        utils.check_param(span, "span", "table", 2)
+        check_required_fields(span, "span.", span_required_fields)
+        local span_otlp = {
+            traceId           = to_hex16(span.trace_id_root_span_id) ..
+                                to_hex16(span.trace_id_root_fiber_id),
+            spanId            = to_hex16(span.id),
+            parentSpanId      = to_hex16(span.parent_id),
+            name              = span.name,
+            startTimeUnixNano = to_dec64(span.start_time),
+            endTimeUnixNano   = to_dec64(span.end_time),
+            kind              = 2,
+            attributes        = {},
+        }
+
+        table.insert(storage_spans_otlp, span_otlp)
+    end
+
+    local otlp_json = {
+        resourceSpans = {
+            {
+                resource = {
+                    attributes = {
+                        {
+                            key = "service.name",
+                            value = {stringValue = opts.service_name},
+                        },
+                    },
+                },
+                scopeSpans = {
+                    {
+                        scope = {
+                            name = opts.scope_name,
+                            version = opts.scope_version,
+                            attributes = {},
+                        },
+                        spans = storage_spans_otlp,
+                    },
+                },
+            },
+        },
+    }
+    return json.encode(otlp_json)
+end
+
 return {
     call_span = call_span,
     on_span_end = on_span_end,
     set_trace_probability = set_trace_probability,
     get_trace_probability = get_trace_probability,
+    convert_otlp = convert_otlp,
 }

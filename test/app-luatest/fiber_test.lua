@@ -134,7 +134,7 @@ g.test_trace_id = function()
     t.assert_equals(res1, trace_id_root_span_id)
     t.assert_equals(res2, trace_id_root_fiber_id)
 
-    -- A fiber created with fiber.new() inherits the parent's span_id.
+    -- A fiber created with fiber.new() inherits the parent's trace_id.
     local f_new = fiber.new(f1)
     res1, res2 = fiber._internal.get_trace_id(f_new)
     t.assert_equals(res1, trace_id_root_span_id)
