@@ -996,6 +996,47 @@ lbox_fiber_get_span_id(struct lua_State *L)
 	return 1;
 }
 
+/**
+ * Set the `storage.trace_id_root_span)id` and `storage.trace_id_root_fiber_id`
+ * values for the fiber.
+ */
+static int
+lbox_fiber_set_trace_id(struct lua_State *L)
+{
+	if (lua_gettop(L) != 3) {
+		diag_set(IllegalParams,
+			 "fiber.set_trace_id(id, trace_id_root_span_id, "
+			 "trace_id_root_fiber_id): bad arguments");
+		luaT_error(L);
+	}
+	struct fiber *fiber = lbox_checkfiber(L, 1);
+	uint64_t trace_id_root_span_id = luaL_touint64(L, 2);
+	uint64_t trace_id_root_fiber_id = luaL_touint64(L, 3);
+	fiber->storage.trace_id_root_span_id = trace_id_root_span_id;
+	fiber->storage.trace_id_root_fiber_id = trace_id_root_fiber_id;
+	return 0;
+}
+
+/**
+ * Get the `storage.trace_id_root_span_id` and `stotage.trace_id_root_span_id`
+ * values of the fiber.
+ */
+static int
+lbox_fiber_get_trace_id(struct lua_State *L)
+{
+	if (lua_gettop(L) != 1) {
+		diag_set(IllegalParams,
+			 "fiber.get_trace_id(id): bad arguments");
+		luaT_error(L);
+	}
+	struct fiber *fiber = lbox_checkfiber(L, 1);
+	uint64_t trace_id_root_span_id = fiber->storage.trace_id_root_span_id;
+	uint64_t trace_id_root_fiber_id = fiber->storage.trace_id_root_fiber_id;
+	luaL_pushuint64(L, trace_id_root_span_id);
+	luaL_pushuint64(L, trace_id_root_fiber_id);
+	return 2;
+}
+
 /** Helper for fiber slice parsing. */
 static struct fiber_slice
 lbox_fiber_slice_parse(struct lua_State *L, int idx)
@@ -1147,6 +1188,8 @@ static const struct luaL_Reg fiberlib[] = {
 	{"set_managed_shutdown", lbox_fiber_set_managed_shutdown},
 	{"set_span_id", lbox_fiber_set_span_id},
 	{"get_span_id", lbox_fiber_get_span_id},
+	{"set_trace_id", lbox_fiber_set_trace_id},
+	{"get_trace_id", lbox_fiber_get_trace_id},
 	{NULL, NULL}
 };
 
