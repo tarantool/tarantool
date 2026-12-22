@@ -2179,10 +2179,42 @@ end
 --------------------------------------------------------------------------------
 -- Tarantool 3.10.0
 --------------------------------------------------------------------------------
-local function downgrade_from_3_10_0(_issue_handler)
-    -- NoOp. We need the schema version only to switch between old and new
-    -- MemCS snapshot mechanisms.
-    return
+
+local function downgrade_from_3_10_0(issue_handler)
+    for _, index in box.space._index:pairs() do
+        if index.type:lower() == 'vector' then
+            issue_handler(
+                "VECTOR index '%s' is found in space '%s'. " ..
+                "It is supported starting from version 3.10.0.",
+                index.name, box.space[index.id].name)
+        end
+    end
+    for _, space in box.space._space:pairs() do
+        for _, field in ipairs(space.format) do
+            if field.type and field.type:lower() == 'embedding' then
+                issue_handler(
+                    "Field '%s' of type 'embedding' is found in space '%s'. " ..
+                    "It is supported starting from version 3.10.0.",
+                    field.name, space.name)
+            end
+        end
+    end
+    for _, func in box.space._func:pairs() do
+        if func.returns:lower() == 'embedding' then
+            issue_handler(
+                "Function '%s' has return type 'embedding'. " ..
+                "It is supported starting from version 3.10.0.",
+                func.name)
+        end
+        for i, param in ipairs(func.param_list) do
+            if param:lower() == 'embedding' then
+                issue_handler(
+                    "Parameter %d of function '%s' has type 'embedding'. " ..
+                    "It is supported starting from version 3.10.0.",
+                    i, func.name)
+            end
+        end
+    end
 end
 
 -- Versions should be ordered from newer to older.
