@@ -678,11 +678,15 @@ local fiber_set_system = fiber.set_system
 local fiber_set_managed_shutdown = fiber.set_managed_shutdown
 local fiber_set_span_id = fiber.set_span_id
 local fiber_get_span_id = fiber.get_span_id
+local fiber_set_trace_id = fiber.set_trace_id
+local fiber_get_trace_id = fiber.get_trace_id
 fiber.stall = nil
 fiber.set_system = nil
 fiber.set_managed_shutdown = nil
 fiber.set_span_id = nil
 fiber.get_span_id = nil
+fiber.set_trace_id = nil
+fiber.get_trace_id = nil
 
 local worker_next_task = nil
 local worker_last_task
@@ -1216,6 +1220,8 @@ fiber._internal.set_system = fiber_set_system
 fiber._internal.set_managed_shutdown = fiber_set_managed_shutdown
 fiber._internal.set_span_id = fiber_set_span_id
 fiber._internal.get_span_id = fiber_get_span_id
+fiber._internal.set_trace_id = fiber_set_trace_id
+fiber._internal.get_trace_id = fiber_get_trace_id
 fiber._internal.cord_is_main = C.cord_is_main()
 
 setmetatable(fiber, {__serialize = function(self)

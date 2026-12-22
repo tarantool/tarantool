@@ -804,6 +804,20 @@ struct fiber {
 		 * value - the ID of the current recorded span.
 		 */
 		uint64_t span_id;
+		/**
+		 * First part ID of the current trace - id of root span,
+		 * inherited by the fibers created by this one.
+		 * 0 - the fiber is not inside a trace,
+		 * another value - the ID of the current trace.
+		 */
+		uint64_t trace_id_root_span_id;
+		/**
+		 * Second part ID of the current trace - id of root fiber,
+		 * inherited by the fibers created by this one.
+		 * 0 - the fiber is not inside a trace,
+		 * another value - the ID of the current trace.
+		 */
+		uint64_t trace_id_root_fiber_id;
 	} storage;
 	/** An object to wait for incoming message or a reader. */
 	struct ipc_wait_pad *wait_pad;
