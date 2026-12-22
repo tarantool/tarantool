@@ -259,6 +259,18 @@ g.test_wrong_arguments = function(cg)
             type = "IllegalParams",
         }
         t.assert_error_covers(exp_err, tracer.call_span, 0, "asd")
+
+        exp_err = {
+            message = "storage_spans should be a table",
+            type = "IllegalParams",
+        }
+        t.assert_error_covers(exp_err, tracer.convert_otlp, 0, 0)
+
+        exp_err = {
+            message = "opts should be a table",
+            type = "IllegalParams",
+        }
+        t.assert_error_covers(exp_err, tracer.convert_otlp, {}, 0)
     end)
 end
 
@@ -394,6 +406,58 @@ g.test_check_trace_id = function(cg)
                         storage_span[2].trace_id_root_span_id)
         t.assert_equals(storage_span[1].trace_id_root_fiber_id,
                         storage_span[2].trace_id_root_fiber_id)
+    end)
+end
+
+g.test_check_convert_otlp = function(cg)
+    cg.server:exec(function()
+        local tracer = require('tracer')
+
+        local storage_span = {
+            {
+                id = 1,
+                name = "span_1",
+                parent_id = 0,
+                trace_id_root_span_id = 1,
+                trace_id_root_fiber_id = 104,
+                start_time = 1,
+                end_time = 5,
+            },
+            {
+                id = 2,
+                name = "span_2",
+                parent_id = 1,
+                trace_id_root_span_id = 1,
+                trace_id_root_fiber_id = 104,
+                start_time = 2,
+                end_time = 4,
+            },
+        }
+
+        local opts = {
+            service_name = "my.service",
+            scope_name = "my.library",
+            scope_version = "1.0.0",
+        }
+
+        local otlp_json = '{"resourceSpans":[{"resource":{"attributes":'..
+                          '[{"key":"service.name","value":{"stringValue":'..
+                          '"my.service"}}]},"scopeSpans":[{"scope":'..
+                          '{"attributes":[],"name":"my.library",'..
+                          '"version":"1.0.0"},"spans":[{"kind":2,'..
+                          '"endTimeUnixNano":"00000000005",'..
+                          '"spanId":"0000000000000001",'..
+                          '"traceId":"00000000000000010000000000000068",'..
+                          '"attributes":[],"startTimeUnixNano":"00000000001",'..
+                          '"name":"span_1","parentSpanId":""},'..
+                          '{"kind":2,"endTimeUnixNano":"00000000004",'..
+                          '"spanId":"0000000000000002",'..
+                          '"traceId":"00000000000000010000000000000068",'..
+                          '"attributes":[],"startTimeUnixNano":"00000000002",'..
+                          '"name":"span_2","parentSpanId":"0000000000000001"'..
+                          '}]}]}]}'
+        local res = tracer.convert_otlp(storage_span, opts)
+        t.assert_equals(res, otlp_json)
     end)
 end
 
