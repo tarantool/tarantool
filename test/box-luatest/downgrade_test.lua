@@ -1114,3 +1114,52 @@ g.test_downgrade_recovery_point = function(cg)
         check_after_downgrade()
     end)
 end
+
+------------------------------
+-- Check downgrade from 3.10.0
+------------------------------
+
+g.test_downgrade_vector = function(cg)
+    cg.server:exec(function()
+        local helper = require('test.box-luatest.downgrade_helper')
+        local version = helper.prev_version('3.10.0')
+        local s = box.schema.space.create('test')
+        s:create_index('pk')
+        local index = s:create_index('vec', {type = 'experimental.vector',
+                                             dimension = 2})
+        local msg = "VECTOR index 'vec' is found in space 'test'. " ..
+                    "It is supported starting from version 3.10.0."
+        t.assert_equals(box.schema.downgrade_issues(version), {msg})
+        t.assert_error_msg_contains(msg, box.schema.downgrade, version)
+        index:drop()
+
+        s:format({{name = 'id'}, {name = 'vec', type = 'Embedding'}})
+        msg = "Field 'vec' of type 'embedding' is found in space 'test'. " ..
+              "It is supported starting from version 3.10.0."
+        t.assert_equals(box.schema.downgrade_issues(version), {msg})
+        t.assert_error_msg_contains(msg, box.schema.downgrade, version)
+        s:format({})
+        box.schema.downgrade(version)
+    end)
+end
+
+g.test_downgrade_embedding_func = function(cg)
+    cg.server:exec(function()
+        local helper = require('test.box-luatest.downgrade_helper')
+        local version = helper.prev_version('3.10.0')
+        box.schema.func.create('f', {returns = 'Embedding'})
+        box.schema.func.create('g', {param_list = {'integer', 'embedding'}})
+        local issues = {
+            "Function 'f' has return type 'embedding'. " ..
+            "It is supported starting from version 3.10.0.",
+            "Parameter 2 of function 'g' has type 'embedding'. " ..
+            "It is supported starting from version 3.10.0.",
+        }
+        t.assert_equals(box.schema.downgrade_issues(version), issues)
+        t.assert_error_msg_contains(issues[1], box.schema.downgrade, version)
+        box.schema.func.drop('f')
+        t.assert_error_msg_contains(issues[2], box.schema.downgrade, version)
+        box.schema.func.drop('g')
+        box.schema.downgrade(version)
+    end)
+end
