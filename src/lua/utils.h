@@ -542,6 +542,23 @@ luaL_isnull(struct lua_State *L, int idx);
 /** \endcond public */
 
 /**
+ * Read integral non-negative integer from the given Lua stack index with
+ * boundary checks against size_t.
+ *
+ * Accept `number` (non-negative, no fractional part), `cdata<int64_t>`
+ * (non-negative), `cdata<uint64_t>`.
+ *
+ * The given prefix is added to error messages: a caller may add its function
+ * name, for example.
+ *
+ * Return 0 on success (and store the result in `res`).
+ * Return 1 (and set the diagnostics area) on failure.
+ */
+int
+luaT_tosize(struct lua_State *L, int idx, size_t *res,
+	    const char *error_prefix);
+
+/**
  * Convert the last value on the stack into Tarantool error and
  * set diagnostics.
  *
