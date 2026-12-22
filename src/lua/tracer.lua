@@ -51,6 +51,8 @@ end
 local function create_span(name, parent_span_id)
     local span = {
         id = ffi.C.real_random_in_range(2, MAX_INT64),
+        trace_id_root_span_id = 0,
+        trace_id_root_fiber_id = 0,
         parent_id = parent_span_id,
         name = name,
         start_time = clock.realtime64(),
@@ -83,6 +85,19 @@ local function call_span(name, func, ...)
     if trace_enable then
         span = create_span(name, parent_span_id)
         id = span.id
+        local trace_id_root_span_id
+        local trace_id_root_fiber_id
+        if parent_span_id == NO_SPAN_ID then
+            trace_id_root_span_id = id
+            trace_id_root_fiber_id = f:id()
+            fiber._internal.set_trace_id(f, trace_id_root_span_id,
+                                         trace_id_root_fiber_id)
+        else
+            trace_id_root_span_id, trace_id_root_fiber_id =
+                fiber._internal.get_trace_id(f)
+        end
+        span.trace_id_root_span_id = trace_id_root_span_id
+        span.trace_id_root_fiber_id = trace_id_root_fiber_id
     else
         id = UNRECORDED_SPAN_ID
     end
@@ -91,6 +106,9 @@ local function call_span(name, func, ...)
     local results = utils.table_pack(pcall(func, ...))
 
     fiber._internal.set_span_id(f, parent_span_id)
+    if parent_span_id == NO_SPAN_ID then
+        fiber._internal.set_trace_id(f, 0, 0)
+    end
 
     if trace_enable then
         span.end_time = span.start_time + clock.monotonic64() -

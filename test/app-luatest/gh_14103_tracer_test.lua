@@ -264,7 +264,7 @@ end
 
 --
 -- Verifying that the concurrent execution of different fibers does not
--- result in incorrect `parent_id` values.
+-- result in incorrect `parent_id` and `trace_id` values.
 --
 g.test_check_tracer_with_fibers_parallel = function(cg)
     cg.server:exec(function()
@@ -301,11 +301,15 @@ g.test_check_tracer_with_fibers_parallel = function(cg)
         t.assert_equals(#storage_span, 2)
         t.assert_equals(storage_span[1].parent_id, 0)
         t.assert_equals(storage_span[2].parent_id, 0)
+        t.assert_not_equals(storage_span[1].trace_id_root_span_id,
+                            storage_span[2].trace_id_root_span_id)
+        t.assert_not_equals(storage_span[1].trace_id_root_fiber_id,
+                            storage_span[2].trace_id_root_fiber_id)
     end)
 end
 
 --
--- Verify that `parent_id` is not lost
+-- Verify that `parent_id` and `trace_id` field are not lost
 -- when there are multiple nested fiber calls.
 --
 g.test_check_tracer_with_fibers_successive = function(cg)
@@ -353,6 +357,43 @@ g.test_check_tracer_with_fibers_successive = function(cg)
 
         t.assert_equals(#storage_span, 2)
         t.assert_equals(storage_span[1].parent_id, storage_span[2].id)
+        t.assert_equals(storage_span[1].trace_id_root_span_id,
+                        storage_span[2].trace_id_root_span_id)
+        t.assert_equals(storage_span[1].trace_id_root_fiber_id,
+                        storage_span[2].trace_id_root_fiber_id)
+    end)
+end
+
+--
+-- Verify that the `trace_id` field is present in the spans.
+--
+g.test_check_trace_id = function(cg)
+    cg.server:exec(function()
+        local storage_span = {}
+
+        local function record_span(span)
+            table.insert(storage_span, span)
+        end
+
+        local function f0()
+            require('fiber').sleep(0.1)
+        end
+
+        local function f1()
+            require("tracer").call_span("span_0", f0)
+        end
+
+        local tracer = require('tracer')
+        tracer.set_trace_probability(1)
+        tracer.on_span_end(record_span)
+
+        tracer.call_span("span_1", f1)
+
+        t.assert_equals(#storage_span, 2)
+        t.assert_equals(storage_span[1].trace_id_root_span_id,
+                        storage_span[2].trace_id_root_span_id)
+        t.assert_equals(storage_span[1].trace_id_root_fiber_id,
+                        storage_span[2].trace_id_root_fiber_id)
     end)
 end
 
