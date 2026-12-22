@@ -456,17 +456,16 @@ vy_read_iterator_scan_disk(struct vy_read_iterator *itr, uint32_t disk_src,
 }
 
 /**
- * Restore the position of the active in-memory tree iterator
- * after a yield caused by a disk read and update 'next'
- * if necessary.
+ * Restore an in-memory source after a disk read and update 'next'.
+ * A sealed mem may also change when a prepared statement completes.
  */
 static NODISCARD int
-vy_read_iterator_restore_mem(struct vy_read_iterator *itr,
+vy_read_iterator_restore_mem(struct vy_read_iterator *itr, uint32_t mem_src,
 			     struct vy_entry *next)
 {
 	int rc;
 	int cmp;
-	struct vy_read_src *src = &itr->src[itr->mem_src];
+	struct vy_read_src *src = &itr->src[mem_src];
 	struct vy_mem_iterator *src_itr = &src->mem_iterator;
 
 	if (!vy_read_iterator_src_is_visible(itr, src))
@@ -626,12 +625,14 @@ rescan_disk:
 		goto restart;
 	}
 	/*
-	 * The transaction write set couldn't change during the yield
-	 * as it is owned exclusively by the current fiber so the only
-	 * source to check is the active in-memory tree.
+	 * The write set belongs to this fiber and cannot change here.
+	 * Prepared statements may commit or roll back in any mem, including
+	 * sealed ones, while disk reads yield. Refresh their copied histories.
 	 */
-	if (vy_read_iterator_restore_mem(itr, &next) != 0)
-		return -1;
+	for (uint32_t i = itr->mem_src; i < itr->disk_src; i++) {
+		if (vy_read_iterator_restore_mem(itr, i, &next) != 0)
+			return -1;
+	}
 	/*
 	 * Scan the next range in case we transgressed the current
 	 * range's boundaries.
