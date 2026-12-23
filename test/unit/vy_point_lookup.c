@@ -291,7 +291,8 @@ test_basic()
 								 &tmpl_key);
 			struct vy_entry res;
 			rc = vy_point_lookup(pk, /*tx=*/NULL, &prv, key,
-					     /*keep_delete=*/false, &res);
+					     /*keep_delete=*/false,
+					     /*is_prepared_ok=*/false, &res);
 			tuple_unref(key.stmt);
 			if (rc != 0) {
 				has_errors = true;

@@ -301,6 +301,18 @@ vy_quota_release(struct vy_quota *q, size_t size)
 	vy_quota_signal(q);
 }
 
+bool
+vy_quota_try_use(struct vy_quota *q, enum vy_quota_consumer_type type,
+		 size_t size)
+{
+	/* Respect queued consumers even when the quota is available. */
+	if (size > q->limit || !rlist_empty(&q->wait_queue[type]) ||
+	    !vy_quota_may_use(q, type, size))
+		return false;
+	vy_quota_do_use(q, type, size);
+	return true;
+}
+
 int
 vy_quota_use(struct vy_quota *q, enum vy_quota_consumer_type type,
 	     size_t size, double timeout)
@@ -318,16 +330,8 @@ vy_quota_use(struct vy_quota *q, enum vy_quota_consumer_type type,
 	ERROR_INJECT_YIELD(ERRINJ_VY_QUOTA_DELAY);
 	q->n_blocked--;
 
-	/*
-	 * Proceed only if there is enough quota available *and*
-	 * the wait queue is empty. The latter is necessary to ensure
-	 * fairness and avoid starvation among fibers queued earlier.
-	 */
-	if (rlist_empty(&q->wait_queue[type]) &&
-	    vy_quota_may_use(q, type, size)) {
-		vy_quota_do_use(q, type, size);
+	if (vy_quota_try_use(q, type, size))
 		return 0;
-	}
 
 	/* Wait for quota. */
 	double wait_start = ev_monotonic_now(loop());

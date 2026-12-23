@@ -275,12 +275,14 @@ box.snapshot()
 test_run:cmd("setopt delimiter ';'")
 -- Create a secondary index. Delay dump.
 box.error.injection.set('ERRINJ_VY_DUMP_DELAY', true);
-ch = fiber.channel(1);
-_ = fiber.create(function()
+ddl_ch = fiber.channel(1);
+dml_ch = fiber.channel(1);
+ddl = fiber.create(function()
     local status, err = pcall(s.create_index, s, 'secondary',
                     {unique = true, parts = {2, 'unsigned'}})
-    ch:put(status or err)
+    ddl_ch:put(status or err)
 end);
+ddl:set_joinable(true);
 -- Wait for dump to start.
 test_run:wait_cond(function()
     return box.stat.vinyl().scheduler.tasks_inprogress > 0
@@ -290,16 +292,21 @@ end);
 box.error.injection.set('ERRINJ_VY_READ_PAGE_DELAY', true);
 _ = fiber.create(function()
     local status, err = pcall(s.replace, s, {2, 1})
-    ch:put(status or err)
+    dml_ch:put(status or err)
 end);
--- Wait for index creation to complete.
--- It must complete successfully.
+-- Finish the dump and wait for the builder to suspend again.
+-- It must abort the DML and wait for its uniqueness check to return.
+ddl_csw = ddl:csw();
 box.error.injection.set('ERRINJ_VY_DUMP_DELAY', false);
-ch:get();
--- Wait for the DML request to complete.
--- It must be aborted.
+test_run:wait_cond(function()
+    return box.stat.vinyl().scheduler.tasks_inprogress == 0 and
+           ddl:csw() > ddl_csw
+end);
+-- The builder cannot finish until this read releases its build context.
 box.error.injection.set('ERRINJ_VY_READ_PAGE_DELAY', false);
-ch:get();
+dml_ch:get();
+ddl_ch:get();
+ddl:join();
 test_run:cmd("setopt delimiter ''");
 
 s.index.primary:select()
@@ -329,7 +336,8 @@ test_run:cmd("setopt delimiter ''");
 box.cfg{vinyl_cache = default_vinyl_cache}
 
 --
--- Check that DDL fails if it fails to flush pending WAL writes.
+-- Format validation must fail if it cannot flush pending WAL writes.
+-- Index builds order their batches after prepared writers without wal_sync.
 -- Done in the scope of gh-1271.
 --
 s = box.schema.space.create('test', {engine = 'vinyl'})
@@ -348,8 +356,16 @@ box.error.injection.set('ERRINJ_WAL_DELAY', true)
 _ = fiber.create(function() s:replace{3, 4} end)
 
 s:format({{'a', 'unsigned'}, {'b', 'unsigned'}}) -- error
-_ = s:create_index('secondary', {parts = {2, 'unsigned'}}) -- error
+test_run:cmd("setopt delimiter ';'")
+ch = async(function()
+    s:create_index('secondary', {parts = {2, 'unsigned'}})
+    return true
+end);
+test_run:cmd("setopt delimiter ''");
 
 box.error.injection.set('ERRINJ_WAL_DELAY', false)
+ch:get() -- ok, even though ERRINJ_WAL_SYNC is still enabled
 box.error.injection.set('ERRINJ_WAL_SYNC', false)
+s.index.primary:select()
+s.index.secondary:select()
 s:drop()

@@ -2,7 +2,7 @@ local t = require('luatest')
 local server = require('luatest.server')
 
 local g = t.group('index_build_lifecycle', t.helpers.matrix{
-    engine = {'memtx'},
+    engine = {'memtx', 'vinyl'},
     interruption = {'cancel', 'timeout'},
     completion = {'commit', 'rollback'},
 })

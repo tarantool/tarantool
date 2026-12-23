@@ -12,10 +12,7 @@ s = box.schema.space.create('test', {engine = 'vinyl'})
 _ = s:create_index('pk', {parts = {1, 'unsigned'}})
 
 --
--- Purpose of this test is to trigger dump during secondary index build.
--- It is worth noting that dump must be triggered by exceeding memory
--- quota and not by invoking box.snapshot() since checkpoint process
--- is locked by DDL latch.
+-- Trigger a dump through quota pressure while building a secondary index.
 --
 
 MAX_KEY = 1000000
@@ -25,8 +22,14 @@ PADDING = string.rep('x', 100)
 test_run:cmd("setopt delimiter ';'")
 
 function gen_insert()
-    pcall(s.insert, s, {math.random(MAX_KEY), math.random(MAX_VAL),
-                        math.random(MAX_VAL), math.random(MAX_VAL), PADDING})
+    local ok, err = pcall(s.insert, s, {
+        math.random(MAX_KEY), math.random(MAX_VAL),
+        math.random(MAX_VAL), math.random(MAX_VAL), PADDING,
+    })
+    if not ok and err.code ~= box.error.TUPLE_FOUND and
+       err.code ~= box.error.TRANSACTION_CONFLICT then
+        error(err)
+    end
 end;
 
 function fill_L0_without_dump()
@@ -43,26 +46,26 @@ function insert_loop()
     while not stop do
         gen_insert()
     end
-    ch:put(true)
 end;
 
 function idx_build()
     _ = s:create_index('i1', {unique = false, parts = {2, 'unsigned', 3, 'unsigned'}})
-    ch:put(true)
 end;
 
 stop = false;
-ch = fiber.channel(2);
 
-_ = fiber.create(idx_build);
-_ = fiber.create(insert_loop);
+builder = fiber.new(idx_build);
+builder:set_joinable(true);
+loader = fiber.new(insert_loop);
+loader:set_joinable(true);
 
+-- Keep generating quota pressure for three seconds, then wait for both
+-- fibers to finish before checking the index or dropping the space.
 fiber.sleep(3);
 
 stop = true;
-for i = 1, ch:size() do
-    ch:get()
-end;
+assert(loader:join());
+assert(builder:join());
 
 test_run:cmd("setopt delimiter ''");
 assert(box.stat.vinyl().scheduler.dump_count > 0)

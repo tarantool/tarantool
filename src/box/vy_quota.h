@@ -279,6 +279,14 @@ void
 vy_quota_release(struct vy_quota *q, size_t size);
 
 /**
+ * Consume @size bytes without yielding if the quota and wait queue allow it.
+ * Return false without consuming quota if the caller would have to wait.
+ */
+bool
+vy_quota_try_use(struct vy_quota *q, enum vy_quota_consumer_type type,
+		 size_t size);
+
+/**
  * Try to consume @size bytes of memory, throttle the caller
  * if the limit is exceeded. @timeout specifies the maximal
  * time to wait. Return 0 on success, -1 on timeout.

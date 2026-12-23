@@ -429,6 +429,11 @@ vy_tx_track_point(struct vy_tx *tx, struct vy_lsm *lsm, struct vy_entry entry);
 int
 vy_tx_set(struct vy_tx *tx, struct vy_lsm *lsm, struct tuple *stmt);
 
+/** Add a secondary change to its original statement group. */
+int
+vy_tx_set_in_stmt(struct vy_tx *tx, struct txn_stmt *source,
+		  struct vy_lsm *lsm, struct tuple *stmt);
+
 /**
  * Send an active transaction to a read view such that its vlsn is less than
  * the given prepared statement LSN. The transaction is aborted immediately

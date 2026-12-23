@@ -2,7 +2,7 @@ local t = require('luatest')
 local server = require('luatest.server')
 
 local g = t.group('index_build', t.helpers.matrix{
-    engine = {'memtx'}, mvcc = {false, true},
+    engine = {'memtx', 'vinyl'}, mvcc = {false, true},
 })
 
 g.before_all(function(cg)
@@ -505,6 +505,7 @@ g.test_recovery = function(cg)
 end
 
 g.test_functional_rollback = function(cg)
+    t.skip_if(cg.params.engine ~= 'memtx', 'Functional indexes require Memtx')
     cg.server:exec(function()
         local s = box.space.test
         box.schema.func.create('build_key', {
@@ -555,6 +556,43 @@ g.test_prepared_source_rollback = function(cg)
     end)
 end
 
+g.test_dml_during_dump = function(cg)
+    t.skip_if(cg.params.engine ~= 'vinyl', 'Only Vinyl dumps its built index')
+    cg.server:exec(function()
+        local s = box.space.test
+        box.snapshot()
+        t.helpers.retrying({}, function()
+            t.assert_equals(box.stat.vinyl().scheduler.tasks_inprogress, 0)
+        end)
+        local dump_count = box.stat.vinyl().scheduler.dump_count
+        local f = _G.index_build_test.start()
+        box.error.injection.set('ERRINJ_VY_DUMP_DELAY', true)
+        box.error.injection.set('ERRINJ_BUILD_INDEX_DELAY', false)
+        t.helpers.retrying({}, function()
+            t.assert_equals(box.space._index_local:get{s.id, 1}, nil)
+            t.assert_gt(box.stat.vinyl().scheduler.tasks_inprogress, 0)
+            t.assert_equals(box.stat.vinyl().scheduler.dump_count, dump_count)
+        end)
+        -- The primary is already on disk, so the blocked task dumps the
+        -- hidden secondary index. Both writes must stay behind this dump.
+        s:replace{1, 101}
+        s:replace{100, 1000}
+        t.assert_equals(s.index.pk:stat().memory.rows, 2)
+        box.error.injection.set('ERRINJ_VY_DUMP_DELAY', false)
+        _G.index_build_test.finish(f)
+        t.assert_equals(s.index.sk:stat().disk.rows, 30)
+        t.assert_equals(s.index.sk:stat().memory.rows, 3)
+        t.assert_equals(s.index.pk:stat().memory.rows, 2)
+    end)
+    cg.server:restart()
+    cg.server:exec(function()
+        local s = box.space.test
+        t.assert_equals(s.index.sk:get{101}, {1, 101})
+        t.assert_equals(s.index.sk:get{1000}, {100, 1000})
+        t.assert_equals(s.index.sk:get{10}, nil)
+    end)
+end
+
 g.test_partial_prepare_failure = function(cg)
     cg.server:exec(function()
         local s = box.space.test
@@ -565,6 +603,23 @@ g.test_partial_prepare_failure = function(cg)
         t.assert_equals(box.space._index_local:select{}, {})
         s:create_index('sk', {parts = {{2, 'unsigned'}}})
         t.assert_equals(s.index.sk:select{}, s:select{})
+        box.snapshot()
+    end)
+end
+
+g.test_partial_multikey_failure = function(cg)
+    t.skip_if(cg.params.engine ~= 'vinyl', 'Direct Vinyl multikey insertion')
+    cg.server:exec(function()
+        local s = box.space.test
+        s:truncate()
+        s:insert{1, {10, 10, 20, 30}}
+        box.error.injection.set('ERRINJ_VY_BUILD_INSERT_COUNTDOWN', 1)
+        local opts = {parts = {{2, 'unsigned', path = '[*]'}}}
+        t.assert_error_covers({code = box.error.INJECTION}, s.create_index, s,
+                              'sk', opts)
+        t.assert_equals(s.index.sk, nil)
+        s:create_index('sk', opts)
+        t.assert_equals(s.index.sk:count(), 3)
         box.snapshot()
     end)
 end
