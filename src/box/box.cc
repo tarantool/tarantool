@@ -122,8 +122,7 @@ static char status[64] = "unconfigured";
  */
 static struct vclock instance_vclock_storage;
 
-/** box.stat rmean */
-struct rmean *rmean_box;
+__thread struct rmean *rmean_box;
 
 double on_shutdown_trigger_timeout = 3.0;
 
@@ -6651,8 +6650,6 @@ box_reset_space_stat(struct space *space, void *arg)
 void
 box_reset_stat(void)
 {
-	rmean_cleanup(rmean_box);
-	rmean_cleanup(rmean_error);
 	engine_reset_stat();
 	space_foreach(box_reset_space_stat, NULL);
 }

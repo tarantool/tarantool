@@ -43,9 +43,6 @@
 extern "C" {
 #endif /* defined(__cplusplus) */
 
-/** box statistics */
-extern struct rmean *rmean_box;
-
 /**
  * Incremental counter for psn (prepare sequence number) of a transaction.
  * The next prepared transaction will get psn == txn_next_psn++.

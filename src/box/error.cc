@@ -140,7 +140,7 @@ box_error_custom_type(const struct error *e)
 	return NULL;
 }
 
-struct rmean *rmean_error = NULL;
+__thread struct rmean *rmean_error;
 
 const char *rmean_error_strings[RMEAN_ERROR_LAST] = {
 	"ERROR"

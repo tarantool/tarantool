@@ -58,6 +58,10 @@ struct vclock;
 struct key_def;
 struct ballot;
 struct index_def;
+struct rmean;
+
+/** Request statistics of the current thread, used by box.stat. */
+extern __thread struct rmean *rmean_box;
 
 /**
  * Pointer to TX thread local vclock.

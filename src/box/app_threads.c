@@ -18,12 +18,14 @@
 #include "cord_buf.h"
 #include "call.h"
 #include "diag.h"
+#include "error.h"
 #include "event.h"
 #include "fiber.h"
 #include "fiber_pool.h"
 #include "mp_box_ctx.h"
 #include "msgpuck.h"
 #include "port.h"
+#include "rmean.h"
 #include "say.h"
 #include "schema_def.h"
 #include "tarantool_ev.h"
@@ -42,6 +44,16 @@ __thread int app_thread_id = -1;
 /** Array of application threads. */
 static struct cord *app_thread_cords;
 
+/**
+ * Names of box.stat request counters tracked in application threads.
+ * Requests that can't be executed in application threads are unnamed
+ * so that they are excluded from box.stat output.
+ */
+static const char *app_thread_rmean_box_strs[IPROTO_TYPE_STAT_MAX] = {
+	[IPROTO_EVAL] = "EVAL",
+	[IPROTO_CALL] = "CALL",
+};
+
 static int
 app_thread_on_destroy_f(struct trigger *trigger, void *event)
 {
@@ -51,6 +63,10 @@ app_thread_on_destroy_f(struct trigger *trigger, void *event)
 	tuple_free();
 	event_free();
 	cord_buf_free();
+	rmean_delete(rmean_box);
+	rmean_box = NULL;
+	rmean_delete(rmean_error);
+	rmean_error = NULL;
 	trigger_clear(trigger);
 	free(trigger);
 	return 0;
@@ -63,6 +79,8 @@ app_thread_f(va_list ap)
 	assert(app_thread_id >= 1 && app_thread_id <= app_thread_count);
 	fiber_set_system(fiber(), true);
 	coio_enable();
+	rmean_box = rmean_new(app_thread_rmean_box_strs, IPROTO_TYPE_STAT_MAX);
+	rmean_error = rmean_new(rmean_error_strings, RMEAN_ERROR_LAST);
 	event_init();
 	tuple_init();
 	app_thread_lua_init();
@@ -135,6 +153,7 @@ app_threads_stop(void)
 int
 app_thread_process_call(struct call_request *request, struct port *port)
 {
+	rmean_collect(rmean_box, IPROTO_CALL, 1);
 	const char *name = request->name;
 	uint32_t name_len = mp_decode_strl(&name);
 	struct runtime_credentials *runtime_cr =
@@ -165,6 +184,7 @@ app_thread_process_call(struct call_request *request, struct port *port)
 int
 app_thread_process_eval(struct call_request *request, struct port *port)
 {
+	rmean_collect(rmean_box, IPROTO_EVAL, 1);
 	struct runtime_credentials *runtime_cr =
 			fiber()->storage.runtime_credentials;
 	assert(runtime_cr != NULL);

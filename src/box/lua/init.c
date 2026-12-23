@@ -1116,6 +1116,7 @@ void
 box_lua_init_minimal(struct lua_State *L)
 {
 	box_lua_error_init(L);
+	box_lua_stat_init(L);
 	box_lua_tuple_format_init(L);
 	box_lua_tuple_init(L);
 	box_lua_call_init(L);
@@ -1174,7 +1175,6 @@ box_lua_init(struct lua_State *L)
 	box_lua_sequence_init(L);
 	box_lua_misc_init(L);
 	box_lua_info_init(L);
-	box_lua_stat_init(L);
 	box_lua_ctl_init(L);
 	box_lua_session_init(L);
 	box_lua_xlog_init(L);

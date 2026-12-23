@@ -32,6 +32,7 @@
 
 #include "assoc.h"
 #include "bind.h"
+#include "box.h"
 #include "iproto_constants.h"
 #include "sql/sqlInt.h"
 #include "sql/sqlLimit.h"
