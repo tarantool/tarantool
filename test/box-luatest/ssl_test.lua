@@ -1134,6 +1134,61 @@ g.before_test('test_reload_replication', function()
         }
     })
     g.replica:start()
+
+    g.replica:exec(function()
+        t.helpers.retrying({}, function()
+            t.assert(box.info.replication[1].upstream)
+            t.assert_equals(box.info.replication[1].upstream.status,
+                            'follow')
+        end)
+    end)
+    -- A space to check that replication is functional.
+    g.master:exec(function()
+        local s = box.schema.space.create('ssl_keep')
+        s:create_index('pk')
+    end)
+    g.replica:exec(function()
+        t.helpers.retrying({}, function()
+            t.assert_not_equals(box.space.ssl_keep, nil)
+        end)
+    end)
+
+    -- Replication connection state primitives. The master's
+    -- box.stat.net.CONNECTIONS.total counter is incremented on each
+    -- accepted connection, so it grows exactly when the replica
+    -- reconnects its upstream.
+    local function master_connections()
+        return g.master:exec(function()
+            return box.stat.net.CONNECTIONS.total
+        end)
+    end
+
+    g.save_connections_total = function()
+        g.connections_total = master_connections()
+    end
+
+    local seq = 0
+    g.assert_repl_connection_kept = function()
+        -- Check that replication works...
+        seq = seq + 1
+        g.master:exec(function(key)
+            box.space.ssl_keep:insert{key}
+        end, {seq})
+        g.replica:exec(function(key)
+            t.helpers.retrying({}, function()
+                t.assert_equals(box.space.ssl_keep:get(key), {key})
+            end)
+        end, {seq})
+        -- ...via the same connection: no new connections were accepted
+        -- by the master.
+        t.assert_equals(master_connections(), g.connections_total)
+    end
+
+    g.assert_repl_connection_updates = function()
+        local total = master_connections()
+        t.assert(total > g.connections_total)
+        g.connections_total = total
+    end
 end)
 
 g.after_test('test_reload_replication', function()
@@ -1141,21 +1196,36 @@ g.after_test('test_reload_replication', function()
     g.cluster = nil
     g.master = nil
     g.replica = nil
+    g.connections_total = nil
+    g.save_connections_total = nil
+    g.assert_repl_connection_kept = nil
+    g.assert_repl_connection_updates = nil
     fio.unlink(TMP_CERT_FILE)
     fio.unlink(TMP_KEY_FILE)
 end)
 
 --
 -- Checks that reconfiguring box.cfg.replication with the same URI triggers
--- reloading of SSL certificate files.
+-- reloading of SSL certificate files. Also checks that existing replication
+-- connections survive SSL context updates on the master and the replica,
+-- and that a reconnection happens only after the existing connection is
+-- broken.
 --
 g.test_reload_replication = function()
+    g.save_connections_total()
     -- Update CA on the master.
     g.master:exec(function(ca_file)
         local listen = table.deepcopy(box.cfg.listen)
         listen.params.ssl_ca_file = ca_file
         box.cfg({listen = listen})
     end, {CA2_FILE})
+    g.assert_repl_connection_kept()
+    -- Reapplying the same replication only reloads the files and doesn't
+    -- reconnect.
+    g.replica:exec(function()
+        box.cfg({replication = box.cfg.replication})
+    end)
+    g.assert_repl_connection_kept()
     -- Try to restart replication on the replica with the same SSL certificate.
     -- It must fail because the certificate doesn't match the new CA.
     g.replica:exec(function()
@@ -1176,12 +1246,14 @@ g.test_reload_replication = function()
             t.assert_equals(box.info.replication[1].upstream.status, 'follow')
         end)
     end)
+    g.assert_repl_connection_updates()
     -- Update CA on the master again.
     g.master:exec(function(ca_file)
         local listen = table.deepcopy(box.cfg.listen)
         listen.params.ssl_ca_file = ca_file
         box.cfg({listen = listen})
     end, {CA_FILE})
+    g.assert_repl_connection_kept()
     -- Break the replica connection by temporarily setting a huge replication
     -- timeout on the master, which makes it stop sending heartbeats.
     -- Check that it fails to reconnect because its certificate doesn't match
@@ -1198,18 +1270,24 @@ g.test_reload_replication = function()
         end)
         box.cfg({replication_timeout = 0.1})
     end)
+    g.replica:exec(function()
+        t.helpers.retrying({}, function()
+            t.assert(box.info.replication[1].upstream)
+            t.assert_not_equals(box.info.replication[1].upstream.status,
+                'follow')
+        end)
+    end)
     -- Update the SSL certificate on the replica and check that it reconnects.
     t.assert(fio.copyfile(CLIENT_CERT_FILE, TMP_CERT_FILE))
     t.assert(fio.copyfile(CLIENT_KEY_FILE, TMP_KEY_FILE))
     g.replica:exec(function()
-        t.assert(box.info.replication[1].upstream)
-        t.assert_not_equals(box.info.replication[1].upstream.status, 'follow')
         box.cfg({replication = box.cfg.replication})
         t.helpers.retrying({}, function()
             t.assert(box.info.replication[1].upstream)
             t.assert_equals(box.info.replication[1].upstream.status, 'follow')
         end)
     end)
+    g.assert_repl_connection_updates()
 end
 
 g.before_test('test_console', function(cg)
