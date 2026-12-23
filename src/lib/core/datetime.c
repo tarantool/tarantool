@@ -114,8 +114,9 @@ datetime_to_tm(const struct datetime *date, struct tnt_tm *tm)
 {
 	struct tm t;
 	memset(&t, 0, sizeof(t));
-	tm->tm_epoch = local_secs(date);
-	dt_to_struct_tm(local_dt(tm->tm_epoch), &t);
+	int64_t secs = local_secs(date);
+	tm->tm_epoch = date->epoch;
+	dt_to_struct_tm(local_dt(secs), &t);
 	tm->tm_year = t.tm_year;
 	tm->tm_mon = t.tm_mon;
 	tm->tm_mday = t.tm_mday;
@@ -126,7 +127,7 @@ datetime_to_tm(const struct datetime *date, struct tnt_tm *tm)
 	tm->tm_tzindex = date->tzindex;
 	tm->tm_nsec = date->nsec;
 
-	int seconds_of_day = MOD(tm->tm_epoch, SECS_PER_DAY);
+	int seconds_of_day = MOD(secs, SECS_PER_DAY);
 	tm->tm_hour = (seconds_of_day / 3600) % 24;
 	tm->tm_min = (seconds_of_day / 60) % 60;
 	tm->tm_sec = seconds_of_day % 60;
