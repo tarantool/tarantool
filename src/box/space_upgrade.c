@@ -46,6 +46,20 @@ space_upgrade_def_delete(struct space_upgrade_def *def)
 }
 
 void
+space_pin_upgrade_func(struct space *space)
+{
+	assert(space->upgrade == NULL);
+	(void)space;
+}
+
+void
+space_unpin_upgrade_func(struct space *space)
+{
+	assert(space->upgrade == NULL);
+	(void)space;
+}
+
+void
 space_upgrade_run(struct space *space)
 {
 	assert(space->def->opts.upgrade_def == NULL);
