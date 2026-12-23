@@ -206,18 +206,22 @@ struct on_access_denied_ctx {
 	const char *object_name;
 };
 
-#if defined(__cplusplus)
-} /* extern "C" */
-#include "exception.h"
-
 struct rmean;
-extern "C" struct rmean *rmean_error;
+
+/** Error statistics of the current thread, used by box.stat. */
+extern __thread struct rmean *rmean_error;
 
 enum rmean_error_name {
 	RMEAN_ERROR,
 	RMEAN_ERROR_LAST
 };
+
+/** Names of rmean_error counters. */
 extern const char *rmean_error_strings[RMEAN_ERROR_LAST];
+
+#if defined(__cplusplus)
+} /* extern "C" */
+#include "exception.h"
 
 class ClientError: public Exception
 {

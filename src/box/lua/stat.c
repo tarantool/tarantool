@@ -41,16 +41,14 @@
 #include "box/box.h"
 #include "box/iproto.h"
 #include "box/engine.h"
+#include "box/error.h"
 #include "box/vinyl.h"
 #include "box/sql.h"
 #include "box/memtx_engine.h"
 #include "info/info.h"
+#include "fiber.h"
 #include "lua/info.h"
 #include "lua/utils.h"
-
-extern struct rmean *rmean_box;
-extern struct rmean *rmean_error;
-extern struct rmean *rmean_tx_wal_bus;
 
 /**
  * Function gets table by it's @name from the table which located
@@ -130,7 +128,8 @@ seek_stat_item(const char *name, int rps, int64_t total, void *cb_ctx)
 static bool
 filter_box_stat_item(const char *name)
 {
-	return strcmp(name, "OK") != 0 &&
+	return name != NULL &&
+	       strcmp(name, "OK") != 0 &&
 	       strcmp(name, "CALL_16") != 0 &&
 	       strcmp(name, "NOP") != 0;
 }
@@ -204,8 +203,12 @@ static int
 lbox_stat_reset(struct lua_State *L)
 {
 	(void)L;
-	box_reset_stat();
-	iproto_reset_stat();
+	rmean_cleanup(rmean_box);
+	rmean_cleanup(rmean_error);
+	if (cord_is_main()) {
+		box_reset_stat();
+		iproto_reset_stat();
+	}
 	return 0;
 }
 
@@ -363,20 +366,28 @@ static const struct luaL_Reg lbox_stat_memtx_meta[] = {
 void
 box_lua_stat_init(struct lua_State *L)
 {
-	static const struct luaL_Reg statlib [] = {
-		{"vinyl", lbox_stat_vinyl},
+	static const struct luaL_Reg statlib_common[] = {
 		{"reset", lbox_stat_reset},
+		{NULL, NULL}
+	};
+	static const struct luaL_Reg statlib_main[] = {
+		{"vinyl", lbox_stat_vinyl},
 		{"sql", lbox_stat_sql},
 		{NULL, NULL}
 	};
 
 	luaL_findtable(L, LUA_GLOBALSINDEX, "box.stat", 0);
-	luaL_setfuncs(L, statlib, 0);
+	luaL_setfuncs(L, statlib_common, 0);
+	if (cord_is_main())
+		luaL_setfuncs(L, statlib_main, 0);
 
 	lua_newtable(L);
 	luaL_setfuncs(L, lbox_stat_meta, 0);
 	lua_setmetatable(L, -2);
 	lua_pop(L, 1); /* stat module */
+
+	if (!cord_is_main())
+		return;
 
 	luaL_findtable(L, LUA_GLOBALSINDEX, "box.stat.net", 0);
 	lua_newtable(L);
