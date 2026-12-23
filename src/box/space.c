@@ -390,6 +390,7 @@ space_pin_dependencies(struct space *space)
 	space_reattach_constraints(space);
 	space_pin_collations(space);
 	space_pin_defaults(space);
+	space_pin_upgrade_func(space);
 }
 
 void
@@ -398,6 +399,7 @@ space_unpin_dependencies(struct space *space)
 	space_detach_constraints(space);
 	space_unpin_collations(space);
 	space_unpin_defaults(space);
+	space_unpin_upgrade_func(space);
 }
 
 /**
