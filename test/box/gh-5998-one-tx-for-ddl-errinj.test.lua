@@ -9,7 +9,7 @@ s2 = box.schema.space.create('s2')
 _ = s1:create_index('pk')
 _ = s2:create_index('pk')
 
--- Both index builds must yield before either can finish.
+-- Both builds must have more than one batch so they can be paused together.
 for i = 0, 10 do s1:replace{i} end
 for i = 0, 100 do s2:replace{i} end
 
@@ -25,13 +25,20 @@ function create_sk_in_tx(space, name)
 end;
 
 errinj.set('ERRINJ_BUILD_INDEX_DELAY', true);
-f1 = fiber.create(create_sk_in_tx, s1, 'sk1');
+f1 = fiber.new(create_sk_in_tx, s1, 'sk1');
 f1:set_joinable(true);
-f2 = fiber.create(create_sk_in_tx, s2, 'sk2');
+f2 = fiber.new(create_sk_in_tx, s2, 'sk2');
 f2:set_joinable(true);
+test_run:wait_cond(function()
+    return box.space._index_local:get{s1.id, 1} ~= nil and
+           box.space._index_local:get{s2.id, 1} ~= nil
+end);
+box.ctl.wal_sync();
+assert(box.space._index_local:get{s1.id, 1}[3][1] == 9);
+assert(box.space._index_local:get{s2.id, 1}[3][1] == 9);
 
 -- Both original DDL transactions are active. Publishing either index
--- aborts the other active DDL transaction.
+-- aborts the other DDL transaction even while it is detached from its fiber.
 errinj.set('ERRINJ_BUILD_INDEX_DELAY', false);
 ok1, err1 = f1:join();
 ok2, err2 = f2:join();
@@ -40,6 +47,8 @@ err = ok1 and err2 or err1;
 assert(err.code == box.error.TRANSACTION_CONFLICT);
 assert((s1.index.sk1 ~= nil) == ok1);
 assert((s2.index.sk2 ~= nil) == ok2);
+assert(box.space._index_local:get{s1.id, 1} == nil);
+assert(box.space._index_local:get{s2.id, 1} == nil);
 
 -- The aborted DDL must release its build state so a new transaction can
 -- create the missing index. Both indexes must then contain every source row.
