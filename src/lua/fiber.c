@@ -997,6 +997,24 @@ lbox_fiber_get_span_id(struct lua_State *L)
 }
 
 /**
+ * Get the `storage.span_id` value of the current fiber.
+ *
+ * Unlike `get_span_id(fiber.self())`, this doesn't go through the fiber
+ * registry.
+ */
+static int
+lbox_fiber_get_current_span_id(struct lua_State *L)
+{
+	if (lua_gettop(L) != 0) {
+		diag_set(IllegalParams,
+			 "fiber.get_current_span_id(): bad arguments");
+		luaT_error(L);
+	}
+	luaL_pushuint64(L, fiber()->storage.span_id);
+	return 1;
+}
+
+/**
  * Set the `storage.trace_id_root_span)id` and `storage.trace_id_root_fiber_id`
  * values for the fiber.
  */
@@ -1188,6 +1206,7 @@ static const struct luaL_Reg fiberlib[] = {
 	{"set_managed_shutdown", lbox_fiber_set_managed_shutdown},
 	{"set_span_id", lbox_fiber_set_span_id},
 	{"get_span_id", lbox_fiber_get_span_id},
+	{"get_current_span_id", lbox_fiber_get_current_span_id},
 	{"set_trace_id", lbox_fiber_set_trace_id},
 	{"get_trace_id", lbox_fiber_get_trace_id},
 	{NULL, NULL}

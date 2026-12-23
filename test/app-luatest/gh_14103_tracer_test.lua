@@ -513,21 +513,94 @@ g.test_check_tracer_with_iproto = function(cg)
         tracer.set_trace_probability(0)
         tracer.call_span("span_2", f2)
         tracer.call_span("span_3", f3)
-        t.assert_equals(#storage_span, 4)
+
+        t.assert_equals(#storage_span, 6)
         t.assert_equals(storage_span[1].name, "span_f0")
-        t.assert_equals(storage_span[2].name, "span_f2")
-        t.assert_equals(storage_span[1].parent_id, storage_span[2].id)
-        t.assert_equals(storage_span[1].trace_id_root_span_id,
-                        storage_span[2].trace_id_root_span_id)
-        t.assert_equals(storage_span[1].trace_id_root_fiber_id,
-                        storage_span[2].trace_id_root_fiber_id)
-        t.assert_equals(storage_span[3].name, "span_f00")
-        t.assert_equals(storage_span[4].name, "span_f3")
-        t.assert_equals(storage_span[3].parent_id, storage_span[4].id)
-        t.assert_equals(storage_span[3].trace_id_root_span_id,
-                        storage_span[4].trace_id_root_span_id)
-        t.assert_equals(storage_span[3].trace_id_root_fiber_id,
-                        storage_span[4].trace_id_root_fiber_id)
+        t.assert_equals(storage_span[2].name, "f1")
+        t.assert_equals(storage_span[3].name, "span_f2")
+        t.assert_equals(storage_span[2].parent_id, storage_span[3].id)
+        t.assert_equals(storage_span[2].trace_id_root_span_id,
+                        storage_span[3].trace_id_root_span_id)
+        t.assert_equals(storage_span[2].trace_id_root_fiber_id,
+                        storage_span[3].trace_id_root_fiber_id)
+        t.assert_equals(storage_span[4].name, "span_f00")
+
+        local name_span = 'eval: require("tracer").call_span("spa...'
+        t.assert_equals(storage_span[5].name, name_span)
+        t.assert_equals(storage_span[6].name, "span_f3")
+        t.assert_equals(storage_span[5].parent_id, storage_span[6].id)
+        t.assert_equals(storage_span[5].trace_id_root_span_id,
+                        storage_span[6].trace_id_root_span_id)
+        t.assert_equals(storage_span[5].trace_id_root_fiber_id,
+                        storage_span[6].trace_id_root_fiber_id)
+    end)
+end
+
+--
+-- Verify that `call` and `eval` trigger the automatic creation of a span
+-- with a name corresponding to the function name.
+--
+g.test_automatic_creation_of_spans = function(cg)
+    cg.server:exec(function()
+        local storage_span = {}
+
+        local function record_span(span)
+            table.insert(storage_span, span)
+        end
+
+        local function f_call()
+            box.schema.func.create('f0', {
+                if_not_exists = true,
+                body = [[
+                    function()
+                        require('fiber').sleep(0.1)
+                    end
+                ]]
+            })
+            local net_box = require('net.box')
+            local cn = net_box.connect(box.cfg.listen,
+                                       {user = 'test_user', password = 'test'})
+            cn:call('f0', {})
+        end
+
+        local function f_eval(eval_str)
+            local net_box = require('net.box')
+            local cn = net_box.connect(box.cfg.listen,
+                                       {user = 'test_user', password = 'test'})
+            cn:eval(eval_str, {})
+        end
+
+        box.schema.user.create('test_user', {password = 'test'})
+        box.schema.user.grant('test_user', 'read, write, execute', 'universe')
+        box.schema.user.grant('test_user', 'create', 'space')
+
+        local tracer = require('tracer')
+        tracer.set_trace_probability(1)
+        tracer.on_span_end(record_span)
+
+        tracer.call_span("span_call", f_call)
+
+        local eval_str = "local function f0() require('fiber').sleep(0.1) end"
+        tracer.call_span("span_eval", f_eval, eval_str)
+
+        eval_str = "    return(1 + 1)"
+        tracer.call_span("span_eval", f_eval, eval_str)
+
+        eval_str = [[local res = 1 + 1
+                     return res]]
+        tracer.call_span("span_eval", f_eval, eval_str)
+
+        t.assert_equals(#storage_span, 8)
+        t.assert_equals(storage_span[1].name, "f0")
+
+        local name_span = "eval: local function f0() require('fib..."
+        t.assert_equals(storage_span[3].name, name_span)
+
+        name_span = "eval: return(1 + 1)"
+        t.assert_equals(storage_span[5].name, name_span)
+
+        name_span = "eval: local res = 1 + 1..."
+        t.assert_equals(storage_span[7].name, name_span)
     end)
 end
 
