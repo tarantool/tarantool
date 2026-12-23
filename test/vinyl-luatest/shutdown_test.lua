@@ -56,7 +56,7 @@ end
 -- Case 2. Snapshot is in progress.
 g.test_shutdown_vinyl_dump_during_snapshot = function(cg)
     t.tarantool.skip_if_not_debug()
-    cg.server:exec(function()
+    local dump_count = cg.server:exec(function()
         local fiber = require('fiber')
         box.schema.create_space('test', {engine = 'vinyl'})
         box.space.test:create_index('pk')
@@ -67,25 +67,44 @@ g.test_shutdown_vinyl_dump_during_snapshot = function(cg)
         end
         box.commit()
         box.error.injection.set('ERRINJ_VY_RUN_WRITE_STMT_TIMEOUT', 0.01)
+        local dump_count = box.stat.vinyl().scheduler.dump_count
         fiber.new(function()
             box.snapshot()
         end)
+        return dump_count
     end)
     t.helpers.retrying({}, function()
         t.assert(cg.server:grep_log('vinyl checkpoint started'))
     end)
-    cg.server:exec(function()
+    cg.server:exec(function(dump_count)
         local fiber = require('fiber')
-        fiber.new(function()
-            box.space.test:create_index('sk', {parts = {2}})
+        local s = box.space.test
+        local builder
+        local cursor_commit_csw
+        local function on_progress(old, new)
+            if old ~= nil and old[1] == s.id and new == nil then
+                box.on_commit(function()
+                    cursor_commit_csw = builder:csw()
+                end)
+            end
+        end
+        box.space._index_local:on_replace(on_progress)
+        builder = fiber.new(function()
+            s:create_index('sk', {parts = {2}})
         end)
-    end)
-    -- Sleep to pass building index and reach sleep in dump on waiting
-    -- checkpoint to finish. If we fail to pass index code we will
-    -- be able to pass the test as index building loop is cancellable.
-    -- Yet this test is not aimed to test the cancellability of index
-    -- building loop.
-    fiber.sleep(3)
+        -- After cursor deletion commits, the builder's next yield waits
+        -- for the checkpoint in vy_scheduler_dump(). Reach that wait so
+        -- shutdown cannot pass merely by cancelling the batch scan.
+        -- The unchanged dump count proves Vinyl's checkpoint is still pending.
+        t.helpers.retrying({timeout = 60}, function()
+            t.assert_is_not(cursor_commit_csw, nil)
+            t.assert_equals(builder:status(), 'suspended')
+            t.assert_gt(builder:csw(), cursor_commit_csw)
+            t.assert_equals(box.stat.vinyl().scheduler.dump_count, dump_count)
+            t.assert(box.info.gc().checkpoint_is_in_progress)
+        end)
+        box.space._index_local:on_replace(nil, on_progress)
+    end, {dump_count})
     test_no_hang_on_shutdown(cg.server)
 end
 

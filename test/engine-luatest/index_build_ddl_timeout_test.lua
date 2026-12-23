@@ -2,7 +2,7 @@ local t = require('luatest')
 local server = require('luatest.server')
 
 local g = t.group('index_build_ddl_timeout', t.helpers.matrix{
-    engine = {'memtx'},
+    engine = {'memtx', 'vinyl'},
 })
 
 g.before_each(function(cg)

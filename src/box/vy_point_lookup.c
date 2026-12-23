@@ -217,7 +217,7 @@ int
 vy_point_lookup(struct vy_lsm *lsm, struct vy_tx *tx,
 		const struct vy_read_view **rv,
 		struct vy_entry key, bool keep_delete,
-		struct vy_entry *ret)
+		bool is_prepared_ok, struct vy_entry *ret)
 {
 	/* All key parts must be set for a point lookup. */
 	assert(vy_stmt_is_full_key(key.stmt, lsm->cmp_def));
@@ -236,7 +236,6 @@ vy_point_lookup(struct vy_lsm *lsm, struct vy_tx *tx,
 	if (rc != 0 || vy_history_is_terminal(&history))
 		goto done;
 
-	bool is_prepared_ok = tx != NULL ? vy_tx_is_prepared_ok(tx) : false;
 	rc = vy_point_lookup_scan_cache(lsm, rv, is_prepared_ok, key, &history);
 	if (rc != 0 || vy_history_is_terminal(&history))
 		goto done;

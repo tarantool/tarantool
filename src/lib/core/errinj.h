@@ -176,6 +176,7 @@ struct errinj {
 	_(ERRINJ_VECTOR_WORK_LIMIT, ERRINJ_INT, {.iparam = -1}) \
 	_(ERRINJ_VYRUN_DATA_READ, ERRINJ_BOOL, {.bparam = false}) \
 	_(ERRINJ_VY_COMPACTION_DELAY, ERRINJ_BOOL, {.bparam = false}) \
+	_(ERRINJ_VY_BUILD_INSERT_COUNTDOWN, ERRINJ_INT, {.iparam = -1}) \
 	_(ERRINJ_VY_DUMP_DELAY, ERRINJ_BOOL, {.bparam = false}) \
 	_(ERRINJ_VY_GC, ERRINJ_BOOL, {.bparam = false}) \
 	_(ERRINJ_VY_INDEX_DUMP, ERRINJ_INT, {.iparam = -1}) \

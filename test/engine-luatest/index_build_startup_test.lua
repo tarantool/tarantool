@@ -2,7 +2,7 @@ local t = require('luatest')
 local server = require('luatest.server')
 
 local g = t.group('index_build_startup', t.helpers.matrix{
-    engine = {'memtx'}, force_recovery = {false, true},
+    engine = {'memtx', 'vinyl'}, force_recovery = {false, true},
 })
 
 g.before_each(function(cg)

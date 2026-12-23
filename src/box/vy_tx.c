@@ -1069,6 +1069,47 @@ vy_tx_set(struct vy_tx *tx, struct vy_lsm *lsm, struct tuple *stmt)
 	return 0;
 }
 
+int
+vy_tx_set_in_stmt(struct vy_tx *tx, struct txn_stmt *source,
+		  struct vy_lsm *lsm, struct tuple *stmt)
+{
+	assert(lsm->index_id != 0);
+	assert(source->txn == tx->txn);
+	struct stailq_entry *boundary = stailq_last(&tx->log);
+	struct stailq_entry *next = stailq_next(&source->next);
+	for (; next != NULL; next = stailq_next(next)) {
+		struct txn_stmt *next_stmt =
+			stailq_entry(next, struct txn_stmt, next);
+		if (next_stmt->engine == source->engine) {
+			boundary = next_stmt->engine_savepoint;
+			break;
+		}
+	}
+	assert(boundary != NULL);
+	struct stailq_entry *tail = stailq_last(&tx->log);
+	int rc = vy_tx_set(tx, lsm, stmt);
+	/* A failed multikey insert may have appended a partial group. */
+	if (stailq_last(&tx->log) == tail)
+		return rc;
+	struct stailq added, following;
+	stailq_cut_tail(&tx->log, tail, &added);
+	struct stailq_entry *last = stailq_last(&added);
+	stailq_cut_tail(&tx->log, boundary, &following);
+	stailq_concat(&tx->log, &added);
+	stailq_concat(&tx->log, &following);
+	/* Empty statements following the source share its old boundary. */
+	for (; next != NULL; next = stailq_next(next)) {
+		struct txn_stmt *next_stmt =
+			stailq_entry(next, struct txn_stmt, next);
+		if (next_stmt->engine != source->engine)
+			continue;
+		if (next_stmt->engine_savepoint != boundary)
+			break;
+		next_stmt->engine_savepoint = last;
+	}
+	return rc;
+}
+
 void
 vy_tx_manager_abort_writers_for_ddl(struct space *space, bool *need_wal_sync)
 {
