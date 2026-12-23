@@ -1300,11 +1300,14 @@ I['failover.replicasets.*.max_data_loss'] = format_text([[
     `compat.box_cfg_replication_mode = new`. The option is unset by
     default, so no confirmed transactions can be lost.
 
-    The value is a number of journal rows. For now any value only enables
-    such appointments. It doesn't limit the amount of lost data.
-
     An instance that still has the lost transactions can't follow the
-    new leader until it drops them.
+    new leader. The coordinator makes it drop them and exit, so something
+    has to restart it. The value is the maximum number of journal rows
+    dropped this way. An instance with more rows is left as is and
+    reported in an alert. The value doesn't limit the appointments.
+
+    A transaction takes a row per changed tuple, and synchronous
+    replication adds its own rows.
 
     This option is implemented in Tarantool Enterprise Edition.
 ]])

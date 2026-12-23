@@ -2269,7 +2269,7 @@ return schema.new('instance_config', schema.record({
                     default = 1,
                 }),
                 -- Allows to appoint a master that may lack confirmed
-                -- transactions. The value isn't used as a limit yet.
+                -- transactions. Limits the rows dropped by a repair.
                 max_data_loss = schema.scalar({
                     type = 'integer',
                     validate = validators[
