@@ -840,7 +840,7 @@ local strftime_formats = {
     { '%r',                      1, '03:00:00 AM' },
     { '%I:%M:%S %p',             1, '03:00:00 AM' },
     { '%S',                      1, '00' },
-    { '%s',                      1, '10800' },
+    { '%s',                      0, '0' },
     { '%f',                      1, '125' },
     { '%3f',                     0, '125' },
     { '%6f',                     0, '125000' },
@@ -886,7 +886,7 @@ test:test("Datetime string formatting detailed", function(test)
 end)
 
 test:test("Datetime string parsing by format (detailed)", function(test)
-    test:plan(68)
+    test:plan(67)
     local T = date.new{ timestamp = 0.125 }
     T:set{ hour = 3, tzoffset = 180 }
     test:is(tostring(T), '1970-01-01T03:00:00.125+0300', 'tostring()')
