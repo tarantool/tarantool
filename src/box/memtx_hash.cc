@@ -322,9 +322,8 @@ memtx_hash_index_count(struct index *base, enum iterator_type type,
 }
 
 static int
-memtx_hash_index_get_internal(struct index *base, const char *key,
-			      uint32_t part_count, struct tuple **result,
-			      bool is_rw)
+memtx_hash_index_get_raw(struct index *base, const char *key,
+			 uint32_t part_count, struct tuple **result)
 {
 	struct memtx_hash_index *index = (struct memtx_hash_index *)base;
 
@@ -332,19 +331,30 @@ memtx_hash_index_get_internal(struct index *base, const char *key,
 	       part_count == base->def->key_def->part_count);
 	(void) part_count;
 
-	struct space *space = space_by_id(base->def->space_id);
-	struct txn *txn = in_txn();
-	*result = NULL;
 	uint32_t h = key_hash(key, base->def->key_def);
 	uint32_t k = light_index_find_key(&index->hash_table, h, key);
-	if (k != light_index_end) {
-		struct tuple *tuple = light_index_get(&index->hash_table, k);
-		*result = is_rw ?
-			memtx_tx_tuple_clarify_rw(txn, space, base, tuple) :
-			memtx_tx_tuple_clarify(txn, space, base, tuple);
-	} else {
+	*result = k == light_index_end ? NULL :
+		light_index_get(&index->hash_table, k);
+	return 0;
+}
+
+/** Look up a tuple visible to the transaction and track the read in MVCC. */
+static int
+memtx_hash_index_get_internal(struct index *base, const char *key,
+			      uint32_t part_count, struct tuple **result,
+			      bool is_rw)
+{
+	if (memtx_hash_index_get_raw(base, key, part_count, result) != 0)
+		return -1;
+	struct space *space = space_by_id(base->def->space_id);
+	struct txn *txn = in_txn();
+	if (*result == NULL) {
 		memtx_tx_track_point(txn, space, base, key);
+		return 0;
 	}
+	*result = is_rw ?
+		memtx_tx_tuple_clarify_rw(txn, space, base, *result) :
+		memtx_tx_tuple_clarify(txn, space, base, *result);
 	return 0;
 }
 
@@ -814,6 +824,7 @@ static const struct memtx_index_vtab memtx_hash_index_vtab = {
 	/* .get_internal = */ memtx_hash_index_get_internal,
 	/* .replace_entry = */ memtx_hash_index_replace,
 	/* .delete_entry = */ memtx_hash_index_delete,
+	/* .get_raw = */ memtx_hash_index_get_raw,
 	/* .begin_build = */ generic_memtx_index_begin_build,
 	/* .reserve = */ generic_memtx_index_reserve,
 	/* .build_next = */ generic_memtx_index_build_next,
