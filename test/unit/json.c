@@ -3,6 +3,7 @@
 #include "trivia/util.h"
 #include <string.h>
 #include <stdbool.h>
+#include <limits.h>
 
 #define INDEX_BASE 1
 
@@ -595,11 +596,40 @@ test_path_multikey()
 	footer();
 }
 
+void
+test_tree_huge_index()
+{
+	header();
+	plan(2);
+
+	struct json_tree tree;
+	json_tree_create(&tree);
+
+	/*
+	 * The largest index the lexer accepts must not overflow the
+	 * children capacity doubling in json_tree_add(); it is
+	 * reported as out of memory instead.
+	 */
+	struct json_token token;
+	memset(&token, 0, sizeof(token));
+	token.type = JSON_TOKEN_NUM;
+	token.num = INT_MAX - 1;
+	is(json_tree_add(&tree, &tree.root, &token), -1,
+	   "huge index is rejected");
+	is(tree.root.children_capacity, 0,
+	   "children capacity is unchanged");
+
+	json_tree_destroy(&tree);
+
+	check_plan();
+	footer();
+}
+
 int
 main()
 {
 	header();
-	plan(6);
+	plan(7);
 
 	test_basic();
 	test_errors();
@@ -607,6 +637,7 @@ main()
 	test_path_cmp();
 	test_path_snprint();
 	test_path_multikey();
+	test_tree_huge_index();
 
 	int rc = check_plan();
 	footer();
