@@ -519,3 +519,63 @@ g.test_empty_stmt_tuple_ref = function(cg)
         t.assert_equals(s:select{}, {{1}, {2}, {3}, {4}, {5}})
     end)
 end
+
+-- gh-13674
+for _, index_type in ipairs({'tree', 'hash'}) do
+    g['test_tuple_stat_after_delete_and_truncate_' .. index_type] = function(cg)
+        t.tarantool.skip_if_not_debug()
+        cg.server:exec(function(pk_type)
+            local fiber = require('fiber')
+            local s = box.schema.space.create('s')
+            s:create_index('pk', {type = pk_type})
+            local empty_stat = s:stat().tuple
+            s:insert{1}
+            s:insert{2}
+
+            box.error.injection.set('ERRINJ_WAL_DELAY', true)
+            local delete = fiber.create(function() s:delete{1} end)
+            delete:set_joinable(true)
+            local truncate = fiber.create(function() s:truncate() end)
+            truncate:set_joinable(true)
+
+            box.error.injection.set('ERRINJ_WAL_DELAY', false)
+            t.assert(delete:join(5))
+            t.assert(truncate:join(5))
+
+            s = box.space.s
+            t.assert_equals(s:select(), {})
+            t.assert_equals(s:bsize(), 0)
+            t.assert_equals(s:stat().tuple, empty_stat)
+
+            local tuple = s:insert{3}
+            t.assert_equals(s:bsize(), tuple:bsize())
+            s:delete{3}
+            t.assert_equals(s:bsize(), 0)
+            t.assert_equals(s:stat().tuple, empty_stat)
+        end, {index_type})
+    end
+
+    g['test_tuple_stat_after_pk_rebuild_' .. index_type] = function(cg)
+        cg.server:exec(function(pk_type)
+            local txn_proxy = require('test.box.lua.txn_proxy')
+            local s = box.schema.space.create('s')
+            s:create_index('pk', {type = pk_type})
+            local tuple = s:insert{3, 33}
+            local stat = s:stat().tuple
+
+            -- Neither uncommitted insert belongs in the rebuilt index or in
+            -- the tuple statistics. Only the committed tuple is carried over.
+            local tx = txn_proxy.new()
+            tx:begin()
+            t.assert_equals(tx('box.space.s:insert{1, 11}'), {{1, 11}})
+            t.assert_equals(tx('box.space.s:insert{2, 22}'), {{2, 22}})
+            s.index.pk:alter{parts = {{2, 'unsigned'}}}
+            tx:rollback()
+
+            t.assert_equals(s:get{33}, tuple)
+            t.assert_equals(s:select(), {tuple})
+            t.assert_equals(s:bsize(), tuple:bsize())
+            t.assert_equals(s:stat().tuple, stat)
+        end, {index_type})
+    end
+end
