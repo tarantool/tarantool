@@ -341,6 +341,26 @@ void iter_test3() {
 	footer();
 }
 
+void csv_escape_bounds() {
+	header();
+	struct csv csv;
+	csv_create(&csv);
+	char buf[8];
+	/* Too small: header promises -1, nothing may be written past buf. */
+	fail_unless(csv_escape_field(&csv, "a,b,c,d,e,f", 11, buf,
+				     sizeof(buf)) == (size_t)-1);
+	/* field_len bounds the input; no NUL terminator is required. */
+	fail_unless(csv_escape_field(&csv, "abcd", 2, buf, sizeof(buf)) == 2);
+	fail_unless(strcmp(buf, "ab") == 0);
+	/* Embedded NUL bytes are part of the field. */
+	const char field[] = {'a', '\0', 'b', ',', 'c'};
+	fail_unless(csv_escape_field(&csv, field, sizeof(field), buf,
+				     sizeof(buf)) == 7);
+	fail_unless(memcmp(buf, "\"a\0b,c\"", 7) == 0);
+	csv_destroy(&csv);
+	footer();
+}
+
 void csv_out() {
 	header();
 
@@ -426,6 +446,7 @@ int main() {
 	iter_test3();
 
 	//output test
+	csv_escape_bounds();
 	csv_out();
 	return 0;
 }
