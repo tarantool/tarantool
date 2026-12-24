@@ -200,5 +200,6 @@ fiber_pool_shutdown(struct fiber_pool *pool)
 void
 fiber_pool_destroy(struct fiber_pool *pool)
 {
+	ev_timer_stop(pool->consumer, &pool->idle_timer);
 	fiber_cond_destroy(&pool->worker_cond);
 }

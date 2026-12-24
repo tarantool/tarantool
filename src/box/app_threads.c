@@ -88,6 +88,7 @@ app_thread_f(va_list ap)
 		panic("cannot gracefully shutdown client fibers");
 	}
 	fiber_pool_shutdown(&fiber_pool);
+	fiber_pool_destroy(&fiber_pool);
 	return 0;
 }
 
