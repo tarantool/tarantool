@@ -36,7 +36,8 @@ g.after_test('test_sys_events_no_override', function(cg)
 end)
 
 g.test_sys_events_no_override = function(cg)
-    local sys_events = {'box.id', 'box.status', 'box.election', 'box.schema'}
+    local sys_events = {'box.id', 'box.status', 'box.election', 'box.schema',
+                        'internal.ballot', 'internal.iproto_features'}
 
     for _, val in ipairs(sys_events) do
         t.assert_error_msg_content_equals("System event can't be override",
