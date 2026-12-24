@@ -93,7 +93,8 @@ enum popen_flag_bits {
 	POPEN_FLAG_CLOSE_FDS		= (1 << POPEN_FLAG_CLOSE_FDS_BIT),
 
 	/*
-	 * Restore signal handlers to default.
+	 * Preserve startup ignores, reset other dispositions, and unblock
+	 * signals.
 	 */
 	POPEN_FLAG_RESTORE_SIGNALS_BIT	= 15,
 	POPEN_FLAG_RESTORE_SIGNALS	= (1 << POPEN_FLAG_RESTORE_SIGNALS_BIT),
@@ -265,6 +266,10 @@ popen_delete(struct popen_handle *handle);
 
 extern struct popen_handle *
 popen_new(struct popen_opts *opts);
+
+/** Save inherited signal ignores before installing any signal handlers. */
+extern void
+popen_save_inherited_ignores(void);
 
 extern void
 popen_init(void);

@@ -1005,6 +1005,8 @@ main(int argc, char **argv)
 	main_argc = argc;
 	main_argv = argv;
 
+	/* libev installs a SIGCHLD handler during fiber initialization. */
+	popen_save_inherited_ignores();
 	fiber_init(fiber_cxx_invoke);
 	popen_init();
 	coio_init();
