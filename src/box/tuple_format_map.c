@@ -146,6 +146,27 @@ tuple_format_map_move(struct tuple_format_map *dst,
 }
 
 void
+tuple_format_map_copy(struct tuple_format_map *dst,
+		      struct tuple_format_map *src)
+{
+	tuple_format_map_create_empty(dst);
+	if (src->hash_table == NULL) {
+		for (ssize_t i = 0; i <= src->cache_last_index; ++i)
+			tuple_format_map_add_format_impl(dst, src->cache[i].key,
+							 src->cache[i].val);
+	} else {
+		struct mh_i32ptr_t *h = src->hash_table;
+		mh_int_t k;
+		mh_foreach(h, k) {
+			const struct mh_i32ptr_node_t *node =
+				mh_i32ptr_node(h, k);
+			tuple_format_map_add_format_impl(dst, node->key,
+							 node->val);
+		}
+	}
+}
+
+void
 tuple_format_map_add_format(struct tuple_format_map *map, uint16_t format_id)
 {
 	struct tuple_format *format = tuple_format_by_id(format_id);
