@@ -34,14 +34,17 @@
 #include <sys/types.h>
 #include <fcntl.h>
 
+#include <dirent.h>
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <errno.h>
 #include <lib/bit/bit.h>
 
+#include "diag.h"
 #include <say.h>
 #include "tt_static.h"
 
@@ -65,6 +68,90 @@ fio_fdatasync(int fd)
 #else
 	return fio_fsync(fd);
 #endif
+}
+
+int
+fio_make_pipe(int pfd[2])
+{
+#if TARGET_OS_LINUX
+	if (pipe2(pfd, O_CLOEXEC) != 0) {
+		diag_set(SystemError, "Can't create pipe2");
+		return -1;
+	}
+#else
+	if (pipe(pfd) != 0) {
+		diag_set(SystemError, "Can't create pipe");
+		return -1;
+	}
+	if (fcntl(pfd[0], F_SETFD, FD_CLOEXEC) != 0 ||
+	    fcntl(pfd[1], F_SETFD, FD_CLOEXEC) != 0) {
+		int saved_errno = errno;
+		diag_set(SystemError, "Can't unblock pipe");
+		close(pfd[0]), pfd[0] = -1;
+		close(pfd[1]), pfd[1] = -1;
+		errno = saved_errno;
+		return -1;
+	}
+#endif
+	return 0;
+}
+
+int
+fio_close_inherited_fds(const int *skip_fds, size_t nr_skip_fds)
+{
+#if TARGET_OS_LINUX
+	static const char path[] = "/proc/self/fd";
+#else
+	static const char path[] = "/dev/fd";
+#endif
+	struct dirent *de;
+	int fd_no, fd_dir;
+	DIR *dir;
+	size_t i;
+
+	dir = opendir(path);
+	if (!dir) {
+		diag_set(SystemError, "fdin: Can't open %s", path);
+		return -1;
+	}
+	fd_dir = dirfd(dir);
+
+	for (de = readdir(dir); de; de = readdir(dir)) {
+		if (!strcmp(de->d_name, ".") ||
+		    !strcmp(de->d_name, ".."))
+			continue;
+
+		fd_no = atoi(de->d_name);
+
+		if (fd_no == fd_dir)
+			continue;
+
+		/* We don't expect many numbers here */
+		for (i = 0; i < nr_skip_fds; i++) {
+			if (fd_no == skip_fds[i]) {
+				fd_no = -1;
+				break;
+			}
+		}
+
+		if (fd_no == -1)
+			continue;
+
+		say_debug("fio: close inherited fd [%d]", fd_no);
+		if (close(fd_no)) {
+			int saved_errno = errno;
+			diag_set(SystemError, "fdin: Can't close %d", fd_no);
+			closedir(dir);
+			errno = saved_errno;
+			return -1;
+		}
+	}
+
+	if (closedir(dir)) {
+		diag_set(SystemError, "fdin: Can't close %s", path);
+		return -1;
+	}
+	return 0;
 }
 
 const char *
