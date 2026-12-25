@@ -1031,3 +1031,20 @@ g.after_test('test_fiber_new_in_gc', function(cg)
     cg.server2:drop()
     cg.server2 = nil
 end)
+
+g.test_thread_id_in_stream = function(cg)
+    local conn = net.connect(cg.server.net_box_uri,
+                             cg.server.net_box_credentials)
+    local stream = conn:new_stream()
+    local futures = {}
+    for i = 1, 4 do
+        local f = stream:eval([[return require('threads').thread_id]], {},
+                              {is_async = true, _thread_id = i})
+        table.insert(futures, f)
+    end
+    for i = 1, 4 do
+        local f = futures[i]
+        t.assert_equals({f:wait_result(5)}, {{i}})
+    end
+    conn:close()
+end
