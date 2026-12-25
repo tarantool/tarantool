@@ -2268,6 +2268,13 @@ return schema.new('instance_config', schema.record({
                     type = 'integer',
                     default = 1,
                 }),
+                -- Allows to appoint a master that may lack confirmed
+                -- transactions. Limits the rows dropped by a repair.
+                max_data_loss = schema.scalar({
+                    type = 'integer',
+                    validate = validators[
+                        'failover.replicasets.*.max_data_loss'],
+                }),
             }),
         }),
         log = schema.record({

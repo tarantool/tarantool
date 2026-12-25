@@ -1290,6 +1290,28 @@ I['failover.replicasets.*.synchro_min_quorum'] = format_text([[
     `true`.
 ]])
 
+I['failover.replicasets.*.max_data_loss'] = format_text([[
+    Lets the supervised coordinator appoint a leader when too few
+    instances are alive to be sure that it has all the confirmed
+    transactions. The replicaset stays writable after several failures
+    in a row, but confirmed transactions may be lost. It requires
+    synchronous replication: `synchro_mode: true`, or
+    `replication.mode: sync` under
+    `compat.box_cfg_replication_mode = new`. The option is unset by
+    default, so no confirmed transactions can be lost.
+
+    An instance that still has the lost transactions can't follow the
+    new leader. The coordinator makes it drop them and exit, so something
+    has to restart it. The value is the maximum number of journal rows
+    dropped this way. An instance with more rows is left as is and
+    reported in an alert. The value doesn't limit the appointments.
+
+    A transaction takes a row per changed tuple, and synchronous
+    replication adds its own rows.
+
+    This option is implemented in Tarantool Enterprise Edition.
+]])
+
 I['failover.replicasets.*.synchro_mode'] = format_text([[
     Legacy supervised replication policy. Explicit values, including `false`,
     are rejected under `compat.box_cfg_replication_mode = new`. Use
@@ -1430,19 +1452,21 @@ I['failover.replicasets.*.synchro_mode'] = format_text([[
       quorum.
     - The new leader is chosen using a quorum based algorithm
       and it is guaranteed to have all the quorum approved
-      transactions[^4].
+      transactions[^4], unless `max_data_loss` is set.
     - N/2+1 available replicas are necessary for a successful
-      appoint. It means that there is more room for the situation,
-      when the whole replicaset is read-only: we can't choose a
-      new leader if we can't reach N/2+1 replicas.
+      appoint, unless `max_data_loss` is set. It means that there
+      is more room for the situation, when the whole replicaset is
+      read-only: we can't choose a new leader if we can't reach
+      N/2+1 replicas.
     - The new leader claims synchro queue ownership when becoming
       a leader[^5].
     - There is no room for a conflict, when the connectivity is
       repaired: each transaction either approved by the quorum or
-      rolled back[^6].
+      rolled back[^6], unless `max_data_loss` is set.
     - The conflict detection strategy is strict: any divergence in
       the journals is considered a conflict. However, it shouldn't
-      occur by the construction[^6].
+      occur by the construction[^6], unless `max_data_loss` is
+      set.
     - The conflict resolution strategy is the same as for
       `synchro_mode` = `false`.
 
@@ -1464,7 +1488,8 @@ I['failover.replicasets.*.synchro_mode'] = format_text([[
     required. However, if a redundancy factor lowers the N/2+1
     bound, the whole replicaset is read-only. A strict conflict
     detection strategy adds an extra layer of protection against
-    consistency violations.
+    consistency violations. With `max_data_loss` set, confirmed
+    transactions may be lost and the read-only case is rarer.
 
     [^7]: You may also be interested in the txn_isolation =
           'linearizable' box.begin/box.atomic option for
