@@ -731,6 +731,32 @@ verify_dt(int64_t dt)
 	return verify_range(dt, INT_MIN, INT_MAX);
 }
 
+/**
+ * Convert local time to UTC, taking timezone transitions into account.
+ * An ambiguous local time keeps the current offset. A local time skipped by
+ * a transition is moved out of the gap.
+ * @param[in] secs local time (in seconds).
+ * @param[in] tzindex timezone index.
+ * @param[in,out] offset timezone offset (in minutes).
+ * @retval UTC time (in seconds).
+ */
+static int64_t
+local_to_utc_secs(int64_t secs, int16_t tzindex, int *offset)
+{
+	int isdst = 0;
+	long gmtoff = *offset * 60;
+	int64_t epoch = utc_secs(secs, *offset);
+	epoch_timezone_lookup(epoch, tzindex, &gmtoff, &isdst);
+	int new_offset = gmtoff / 60;
+	if (new_offset == *offset)
+		return epoch;
+
+	*offset = new_offset;
+	int64_t new_epoch = utc_secs(secs, new_offset);
+	epoch_timezone_lookup(new_epoch, tzindex, &gmtoff, &isdst);
+	return gmtoff / 60 == new_offset ? new_epoch : epoch;
+}
+
 int
 datetime_increment_by(struct datetime *self, int direction,
 		      const struct interval *ival)
@@ -825,13 +851,8 @@ datetime_increment_by(struct datetime *self, int direction,
 	if (rc != 0)
 		return rc;
 
-	if (tzindex != 0) {
-		int isdst = 0;
-		long gmtoff = offset * 60;
-		epoch_timezone_lookup(secs, tzindex, &gmtoff, &isdst);
-		offset = gmtoff / 60;
-	}
-	self->epoch = utc_secs(secs, offset);
+	if (secs != local_secs(self))
+		self->epoch = local_to_utc_secs(secs, tzindex, &offset);
 	self->nsec = nsec;
 	self->tzoffset = offset;
 	return 0;

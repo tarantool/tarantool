@@ -3187,3 +3187,65 @@ pg_10363.test_tz_behavior_time_units_with_tz = function()
 end
 
 -- }}} Compat option for applying timezones test (gh-10363).
+
+-- {{{ Interval arithmetic near DST transitions (gh-14122).
+
+local pg_14122 = t.group('pg14122')
+
+pg_14122.after_each(function()
+    compat.datetime_apply_timezone_action = 'default'
+end)
+
+pg_14122.test_interval_arithmetic_near_dst = function()
+    compat.datetime_apply_timezone_action = 'new'
+
+    local berlin = 'Europe/Berlin'
+    local cases = {
+        -- 02:00+0100 -> 03:00+0200 at 1711846800.
+        {berlin, 1711845000, {year = 0}, 1711845000, 60},
+        {berlin, 1711845000, {month = 0}, 1711845000, 60},
+        {berlin, 1711845000, {week = 0}, 1711845000, 60},
+        {berlin, 1711845000, {day = 0}, 1711845000, 60},
+        {berlin, 1711845000, {hour = 0}, 1711845000, 60},
+        {berlin, 1711845000, {min = 0}, 1711845000, 60},
+        {berlin, 1711845000, {sec = 0}, 1711845000, 60},
+        {berlin, 1711845000, {nsec = 0}, 1711845000, 60},
+        {berlin, 1711845000, {min = 10}, 1711845600, 60},
+        -- The local time 02:30 does not exist.
+        {berlin, 1711845000, {hour = 1}, 1711848600, 120},
+        {berlin, 1711848600, {hour = -1}, 1711845000, 60},
+        {berlin, 1711762200, {day = 1}, 1711848600, 120},
+        -- 03:00+0200 -> 02:00+0100 at 1729990800.
+        {berlin, 1729989000, {day = 0}, 1729989000, 120},
+        {berlin, 1729992600, {day = 0}, 1729992600, 60},
+        {berlin, 1729989000, {min = 10}, 1729989600, 120},
+        {berlin, 1729992600, {min = -10}, 1729992000, 60},
+        {berlin, 1729989000, {day = 1}, 1730079000, 60},
+        -- 02:00-0500 -> 03:00-0400 at 1710054000.
+        {'America/New_York', 1710055800, {hour = 2}, 1710063000, -240},
+    }
+    for _, case in ipairs(cases) do
+        local tz, from, op, timestamp, tzoffset = unpack(case)
+        local unit, value = next(op)
+        local neg_op = {[unit] = -value}
+        local function new_base()
+            return dt.new{timestamp = from, tz = tz}
+        end
+        for _, d in ipairs({new_base() + op, new_base() - neg_op,
+                            new_base():add(op), new_base():sub(neg_op)}) do
+            local msg = ('%s %d %s=%d'):format(tz, from, unit, value)
+            t.assert_equals(d.timestamp, timestamp, msg)
+            t.assert_equals(d.tzoffset, tzoffset, msg)
+        end
+    end
+end
+
+pg_14122.test_zero_interval_on_dst_day = function()
+    local base = dt.new{year = 2024, month = 3, day = 31, hour = 12,
+                        tz = 'Europe/Berlin'}
+    local d = base + {day = 0}
+    t.assert_equals(d.timestamp, base.timestamp)
+    t.assert_equals(d.tzoffset, base.tzoffset)
+end
+
+-- }}} Interval arithmetic near DST transitions (gh-14122).
