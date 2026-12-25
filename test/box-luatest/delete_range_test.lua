@@ -304,21 +304,25 @@ g.test_background_index_build = function(cg)
                 s:replace{i}
             end
 
-            -- Start the background index build and make us
-            -- able to check when the index build is finished.
+            -- Run the builder until the first batch waits for WAL. Check
+            -- its prepared cursor without yielding so the builder cannot
+            -- finish before the concurrent DML starts.
             local index_built = false
-            local f = fiber.new(function()
+            local f = fiber.create(function()
                 s:create_index('sk')
                 index_built = true
             end)
             f:set_joinable(true)
-            fiber.yield() -- Start the background index build.
+            local marker = box.space._index_local:get{s.id, 1}
+            t.assert(marker)
+            t.assert_ge(marker[3][1], 10)
+            t.assert_le(marker[3][1], 1000)
 
             -- Do the test.
+            t.assert_not(index_built)
             test_function()
 
             -- Wait until the build completes.
-            assert(not index_built)
             local ok, err = f:join()
             t.assert(ok, err)
             t.assert(index_built)
@@ -379,50 +383,52 @@ g.test_background_index_build_errinj = function(cg)
 
         -- Start the background index build and make us
         -- able to check when the index build is finished.
+        local errinj = box.error.injection
+        errinj.set('ERRINJ_BUILD_INDEX_DELAY', true)
         local index_built = false
         local index_builder = fiber.new(function()
             s:create_index('sk')
             index_built = true
         end)
         index_builder:set_joinable(true)
-        fiber.yield() -- Start the background index build.
+        t.helpers.retrying({}, function()
+            local marker = box.space._index_local:get{s.id, 1}
+            t.assert(marker)
+            t.assert_ge(marker[3][1], 10)
+            t.assert_le(marker[3][1], 1000)
+        end)
 
-        -- Rollback a concurrent delete of a tuple range before and after the
-        -- build cursor, but advance the cursor further before the rollback:
-        -- 1. Create a fiber and wait till it yields on commit. The background
-        --    SK build cursor makes it further while the fiber waits for WAL.
-        -- 2. Make that fiber continue, but inject an error, so it fails to
-        --    commit. This will cause it to roll back. But the index build has
-        --    advanced its cursor since the on_replace has been fired for the
-        --    range delete, so now we roll back more deletes than we've applied
-        --    during the `memtx_build_on_replace`.
-        -- 3. Drop the injection so the background index build can successfully
-        --    commit itself and check that the range delete is rolled back
-        --    correctly.
-        local errinj = box.error.injection
+        -- Hold the prepared range delete while the next batch skips its
+        -- deleted rows. The batch must roll back together with its source
+        -- if WAL fails after the prepared cursor has advanced.
+        errinj.set('ERRINJ_WAL_DELAY', true)
         local range_deleter = fiber.new(function()
             t.assert_error_msg_content_equals('Failed to write to disk',
                                               box.space.test.delete_range,
                                               box.space.test, {6}, {1501})
         end)
         range_deleter:set_joinable(true)
-        -- Let the fiber do the range delete and start commit.
-        fiber.yield()
-        -- Make the fiber fail to commit and roll back.
-        -- Don't complete the index build yet.
-        errinj.set('ERRINJ_BUILD_INDEX_DELAY', true)
-        errinj.set('ERRINJ_WAL_WRITE', true)
-        range_deleter:join()
-
-        -- Let the SK build end successfully.
-        assert(not index_built)
+        t.helpers.retrying({}, function()
+            t.assert_equals(s:get{6}, nil)
+        end)
         errinj.set('ERRINJ_BUILD_INDEX_DELAY', false)
-        errinj.set('ERRINJ_WAL_WRITE', false)
-        local ok, err = index_builder:join()
-        t.assert(ok, err)
-        t.assert(index_built)
+        t.helpers.retrying({}, function()
+            local marker = box.space._index_local:get{s.id, 1}
+            t.assert(marker)
+            t.assert_gt(marker[3][1], 1500)
+        end)
+        errinj.set('ERRINJ_WAL_WRITE', true)
+        errinj.set('ERRINJ_WAL_DELAY', false)
+        t.assert(range_deleter:join())
+        t.assert_not(index_builder:join())
+        t.assert_not(index_built)
 
-        -- Check the resulting SK contents (should match with PK).
+        errinj.set('ERRINJ_WAL_WRITE', false)
+        t.assert_equals(s:count(), 2000)
+        t.assert_equals(s:get{6}, {6})
+        t.assert_equals(s:get{1500}, {1500})
+        t.assert_equals(s.index.sk, nil)
+        s:create_index('sk')
         t.assert_equals(s.index.sk:select(), s.index.pk:select())
     end)
 end

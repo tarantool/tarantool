@@ -570,6 +570,9 @@ memtx_engine_recover_snapshot_row(struct memtx_engine *memtx,
 	}
 	RegionGuard region_guard(&fiber()->gc);
 	struct request *request = &entry->dml;
+	/* A hidden index cannot be resumed from its saved build cursor. */
+	if (request->space_id == BOX_INDEX_LOCAL_ID)
+		return 0;
 	struct space *space = space_cache_find(request->space_id);
 	if (space == NULL)
 		goto log_request;

@@ -1536,6 +1536,24 @@ local function create_recovery_point()
     _index:insert{space_id, 0, 'primary', 'tree', {unique = true}, parts}
 end
 
+local function create_index_local_space()
+    local _space = box.space[box.schema.SPACE_ID]
+    local _index = box.space[box.schema.INDEX_ID]
+    local space_id = box.schema.INDEX_LOCAL_ID
+    local opts = {group_id = 1}
+
+    log.info("create space _index_local")
+    local format = {{name = 'space_id', type = 'unsigned'},
+                    {name = 'index_id', type = 'unsigned'},
+                    {name = 'cursor', type = 'array'}}
+    _space:insert{space_id, ADMIN, '_index_local', 'memtx', 0, opts,
+                  format}
+
+    log.info("create primary index for space _index_local")
+    _index:insert{space_id, 0, 'primary', 'tree', { unique = true },
+                  {{0, 'unsigned'}, {1, 'unsigned'}}}
+end
+
 local function upgrade_to_3_8_0()
     create_recovery_point()
 end
@@ -1544,9 +1562,9 @@ end
 -- Tarantool 3.10.0
 --------------------------------------------------------------------------------
 local function upgrade_to_3_10_0()
-    -- NoOp. We need to bump the schema version to switch between old and new
-    -- MemCS snapshot mechanisms.
-    return
+    -- This schema version also switches between old and new MemCS snapshot
+    -- mechanisms.
+    create_index_local_space()
 end
 
 --------------------------------------------------------------------------------
@@ -2172,6 +2190,24 @@ local function drop_recovery_point(issue_handler)
     _space:delete{space_id}
 end
 
+local function drop_index_local_space(issue_handler)
+    -- _index_local only stores transient build progress, so it can be
+    -- dropped unconditionally.
+    if issue_handler.dry_run then
+        return
+    end
+
+    local _space = box.space[box.schema.SPACE_ID]
+    local _index = box.space[box.schema.INDEX_ID]
+    local space_id = box.schema.INDEX_LOCAL_ID
+
+    log.info("drop primary index of _index_local")
+    _index:delete{space_id, 0}
+
+    log.info("drop space _index_local")
+    _space:delete{space_id}
+end
+
 local function downgrade_from_3_8_0(issue_handler)
     drop_recovery_point(issue_handler)
 end
@@ -2215,6 +2251,7 @@ local function downgrade_from_3_10_0(issue_handler)
             end
         end
     end
+    drop_index_local_space(issue_handler)
 end
 
 -- Versions should be ordered from newer to older.

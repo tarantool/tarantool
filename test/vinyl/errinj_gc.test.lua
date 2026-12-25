@@ -104,12 +104,26 @@ s = box.schema.space.create('test', {engine = 'vinyl'})
 _ = s:create_index('pk')
 _ = s:insert{1, 1}
 
-box.error.injection.set('ERRINJ_WAL_DELAY', true)
-ch = fiber.channel(1)
-_ = fiber.create(function() pcall(s.create_index, s, 'sk', {parts = {2, 'unsigned'}}) ch:put(true) end)
-
--- wait for ALTER to stall on WAL after preparing the new index
-while s.index.pk:stat().disk.dump.count == 0 do fiber.sleep(0.001) end
+test_run:cmd("setopt delimiter ';'")
+-- Finish earlier tasks so the next dump belongs to this index build.
+test_run:wait_cond(function()
+    return box.stat.vinyl().scheduler.tasks_inprogress == 0
+end);
+-- Let batches commit before blocking the final DDL transaction in WAL.
+box.error.injection.set('ERRINJ_VY_DUMP_DELAY', true);
+ch = fiber.channel(1);
+_ = fiber.create(function()
+    pcall(s.create_index, s, 'sk', {parts = {2, 'unsigned'}})
+    ch:put(true)
+end);
+test_run:wait_cond(function()
+    return box.stat.vinyl().scheduler.tasks_inprogress > 0
+end);
+box.error.injection.set('ERRINJ_WAL_DELAY', true);
+box.error.injection.set('ERRINJ_VY_DUMP_DELAY', false);
+-- The index becomes visible after the dump, before DDL commits to WAL.
+test_run:wait_cond(function() return s.index.sk ~= nil end);
+test_run:cmd("setopt delimiter ''");
 
 box.error.injection.set('ERRINJ_VY_GC', true)
 box.error.injection.set('ERRINJ_VY_LOG_FLUSH', true);

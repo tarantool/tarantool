@@ -71,6 +71,9 @@
 #include "column_mask.h"
 #include "trigger.h"
 #include "wal.h" /* wal_mode() */
+#include "index_build.h"
+#include "box.h"
+#include "qsort_arg.h"
 
 /**
  * Yield after iterating over this many objects (e.g. ranges).
@@ -1344,6 +1347,7 @@ vy_is_committed(struct vy_env *env, struct vy_lsm *lsm)
  * @param lsm         LSM tree from which the tuple was read.
  * @param tx          Current transaction.
  * @param rv          Read view.
+ * @param is_prepared_ok Whether prepared statements are visible.
  * @param entry       Tuple read from a secondary index.
  * @param[out] result The found tuple is stored here. Must be
  *                    unreferenced after usage.
@@ -1358,7 +1362,7 @@ vy_is_committed(struct vy_env *env, struct vy_lsm *lsm)
  */
 static int
 vy_get_by_secondary_tuple(struct vy_lsm *lsm, struct vy_tx *tx,
-			  const struct vy_read_view **rv,
+			  const struct vy_read_view **rv, bool is_prepared_ok,
 			  struct vy_entry entry, struct vy_entry *result,
 			  int64_t *skipped_lsn)
 {
@@ -1391,7 +1395,7 @@ vy_get_by_secondary_tuple(struct vy_lsm *lsm, struct vy_tx *tx,
 
 	struct vy_entry pk_entry;
 	if (vy_point_lookup(lsm->pk, tx, rv, key, /*keep_delete=*/true,
-			    &pk_entry) != 0) {
+			    is_prepared_ok, &pk_entry) != 0) {
 		rc = -1;
 		goto out;
 	}
@@ -1473,6 +1477,7 @@ out:
  * @param lsm         LSM tree in which search.
  * @param tx          Current transaction.
  * @param rv          Read view.
+ * @param is_prepared_ok Whether prepared statements are visible.
  * @param key_stmt    Key statement.
  * @param[out] result The found tuple is stored here. Must be
  *                    unreferenced after usage.
@@ -1482,14 +1487,12 @@ out:
  */
 static int
 vy_get(struct vy_lsm *lsm, struct vy_tx *tx,
-       const struct vy_read_view **rv,
+       const struct vy_read_view **rv, bool is_prepared_ok,
        struct tuple *key_stmt, struct tuple **result)
 {
 	double start_time = ev_monotonic_now(loop());
-	/*
-	 * tx can be NULL, for example, if an user calls
-	 * space.index.get({key}).
-	 */
+	/* A transactionless iterator reads prepared statements. */
+	assert(tx != NULL || is_prepared_ok);
 	assert(tx == NULL || tx->state == VINYL_TX_READY);
 	/*
 	 * Make sure the LSM tree isn't deleted while we are
@@ -1514,10 +1517,11 @@ vy_get(struct vy_lsm *lsm, struct vy_tx *tx,
 		if (tx != NULL)
 			vy_tx_track_point(tx, lsm, key);
 		if (vy_point_lookup(lsm, tx, rv, key, /*keep_delete=*/false,
-				    &partial) != 0)
+				    is_prepared_ok, &partial) != 0)
 			goto fail;
 		if (lsm->index_id > 0 && partial.stmt != NULL) {
-			rc = vy_get_by_secondary_tuple(lsm, tx, rv, partial,
+			rc = vy_get_by_secondary_tuple(lsm, tx, rv,
+						       is_prepared_ok, partial,
 						       &entry, &skipped_lsn);
 			tuple_unref(partial.stmt);
 			if (rc != 0)
@@ -1539,8 +1543,8 @@ vy_get(struct vy_lsm *lsm, struct vy_tx *tx,
 				tuple_ref(entry.stmt);
 			break;
 		}
-		rc = vy_get_by_secondary_tuple(lsm, tx, rv, partial, &entry,
-					       &skipped_lsn);
+		rc = vy_get_by_secondary_tuple(lsm, tx, rv, is_prepared_ok,
+					       partial, &entry, &skipped_lsn);
 		if (rc != 0 || entry.stmt != NULL)
 			break;
 	}
@@ -1575,6 +1579,7 @@ fail:
  * @param lsm         LSM tree in which search.
  * @param tx          Current transaction.
  * @param rv          Read view.
+ * @param is_prepared_ok Whether prepared statements are visible.
  * @param key_raw     MsgPack array of key fields.
  * @param part_count  Count of parts in the key.
  * @param[out] result The found tuple is stored here. Must be
@@ -1585,7 +1590,7 @@ fail:
  */
 static int
 vy_get_by_raw_key(struct vy_lsm *lsm, struct vy_tx *tx,
-		  const struct vy_read_view **rv,
+		  const struct vy_read_view **rv, bool is_prepared_ok,
 		  const char *key_raw, uint32_t part_count,
 		  struct tuple **result)
 {
@@ -1593,7 +1598,7 @@ vy_get_by_raw_key(struct vy_lsm *lsm, struct vy_tx *tx,
 				       key_raw, part_count);
 	if (key == NULL)
 		return -1;
-	int rc = vy_get(lsm, tx, rv, key, result);
+	int rc = vy_get(lsm, tx, rv, is_prepared_ok, key, result);
 	tuple_unref(key);
 	return rc;
 }
@@ -1618,7 +1623,7 @@ vy_check_is_unique_primary(struct vy_tx *tx, const struct vy_read_view **rv,
 	assert(vy_stmt_type(stmt) == IPROTO_INSERT);
 
 	struct tuple *found;
-	if (vy_get(lsm, tx, rv, stmt, &found))
+	if (vy_get(lsm, tx, rv, vy_tx_is_prepared_ok(tx), stmt, &found))
 		return -1;
 	if (found != NULL) {
 		diag_set(ClientError, ER_TUPLE_FOUND, lsm->base.def->name,
@@ -1648,7 +1653,7 @@ vy_check_is_unique_secondary_one(struct vy_tx *tx, const struct vy_read_view **r
 	if (key == NULL)
 		return -1;
 	struct tuple *found;
-	int rc = vy_get(lsm, tx, rv, key, &found);
+	int rc = vy_get(lsm, tx, rv, vy_tx_is_prepared_ok(tx), key, &found);
 	tuple_unref(key);
 	if (rc != 0)
 		return -1;
@@ -1823,6 +1828,7 @@ vy_delete(struct vy_env *env, struct vy_tx *tx, struct txn_stmt *stmt,
 	    lsm->index_id > 0 || space_has_on_replace_triggers(space) ||
 	    space->wal_ext != NULL) {
 		if (vy_get_by_raw_key(lsm, tx, vy_tx_read_view(tx),
+				      vy_tx_is_prepared_ok(tx),
 				      key, part_count, &stmt->old_tuple) != 0)
 			return -1;
 		if (stmt->old_tuple == NULL)
@@ -1969,7 +1975,8 @@ vy_update(struct vy_env *env, struct vy_tx *tx, struct txn_stmt *stmt,
 		return -1;
 
 	if (vy_get_by_raw_key(lsm, tx, vy_tx_read_view(tx),
-			      key, part_count, &stmt->old_tuple) != 0)
+			      vy_tx_is_prepared_ok(tx), key, part_count,
+			      &stmt->old_tuple) != 0)
 		return -1;
 	/* Nothing to update. */
 	if (stmt->old_tuple == NULL)
@@ -2237,7 +2244,8 @@ vy_upsert(struct vy_env *env, struct vy_tx *tx, struct txn_stmt *stmt,
 					MULTIKEY_NONE);
 	if (key == NULL)
 		return -1;
-	int rc = vy_get(pk, tx, vy_tx_read_view(tx), key, &stmt->old_tuple);
+	int rc = vy_get(pk, tx, vy_tx_read_view(tx), vy_tx_is_prepared_ok(tx),
+			key, &stmt->old_tuple);
 	tuple_unref(key);
 	if (rc != 0)
 		return -1;
@@ -2283,7 +2291,7 @@ vy_upsert(struct vy_env *env, struct vy_tx *tx, struct txn_stmt *stmt,
 		/*
 		 * Upsert is skipped, to match the semantics of
 		 * vy_lsm_upsert(). Clear the statement so that
-		 * vy_build_on_replace() doesn't try to apply it.
+		 * index_build_on_replace() doesn't try to apply it.
 		 */
 		tuple_unref(stmt->old_tuple);
 		tuple_unref(stmt->new_tuple);
@@ -2391,7 +2399,8 @@ vy_replace(struct vy_env *env, struct vy_tx *tx, struct txn_stmt *stmt,
 	if ((space->index_count > 1 && !vy_defer_deletes(space, pk)) ||
 	    space_has_on_replace_triggers(space) || space->wal_ext != NULL) {
 		if (vy_get(pk, tx, vy_tx_read_view(tx),
-			   stmt->new_tuple, &stmt->old_tuple) != 0)
+			   vy_tx_is_prepared_ok(tx), stmt->new_tuple,
+			   &stmt->old_tuple) != 0)
 			return -1;
 		if (stmt->old_tuple == NULL) {
 			/*
@@ -3076,17 +3085,21 @@ vinyl_engine_end_recovery(struct engine *engine)
 		vy_recovery_delete(e->recovery);
 		e->recovery = NULL;
 		/*
-		 * During recovery we skip statements that have
-		 * been dumped to disk - see vy_is_committed() -
-		 * so it may turn out that vy_tx_manager::lsn stays
-		 * behind the instance vclock while we need it
-		 * to be up-to-date once recovery is complete,
-		 * because we use it while building an index to
-		 * skip statements inserted after build began -
-		 * see vinyl_space_build_index() - so we reset
-		 * it upon recovery completion.
+		 * Recovery skips dumped statements, so the transaction manager
+		 * may not have seen their LSNs. New read views must include
+		 * these versions, but exclude pending synchronous transactions:
+		 * they can still commit with their original WAL signatures.
 		 */
-		e->xm->lsn = vclock_sum(e->recovery_vclock);
+		int64_t lsn = vclock_sum(e->recovery_vclock);
+		if (!rlist_empty(&e->xm->prepared)) {
+			struct vy_tx *tx =
+				rlist_first_entry(&e->xm->prepared,
+						  struct vy_tx, in_prepared);
+			assert(tx->txn->signature > 0);
+			lsn = MIN(lsn, tx->txn->signature - 1);
+		}
+		assert(e->xm->lsn <= lsn);
+		e->xm->lsn = lsn;
 		e->recovery_vclock = NULL;
 		break;
 	case VINYL_FINAL_RECOVERY_REMOTE:
@@ -3522,7 +3535,7 @@ vy_squash_process(struct vy_squash *squash)
 	struct vy_entry result;
 	if (vy_point_lookup(lsm, NULL, &env->xm->p_committed_read_view,
 			    squash->entry, /*keep_delete=*/false,
-			    &result) != 0)
+			    /*is_prepared_ok=*/false, &result) != 0)
 		return -1;
 	if (result.stmt == NULL)
 		return 0;
@@ -3858,7 +3871,8 @@ next:
 	}
 	/* Get the full tuple from the primary index. */
 	if (vy_get_by_secondary_tuple(lsm, it->tx, vy_tx_read_view(it->tx),
-				      partial, &entry, &skipped_lsn) != 0)
+				      vy_tx_is_prepared_ok(it->tx), partial,
+				      &entry, &skipped_lsn) != 0)
 		goto fail;
 	if (entry.stmt == NULL)
 		goto next;
@@ -4033,7 +4047,8 @@ vinyl_index_get(struct index *index, const char *key,
 	if (vy_tx_check_can_yield(tx) != 0)
 		return -1;
 	int rc = vy_get_by_raw_key(lsm, tx, vy_tx_read_view(tx),
-				   key, part_count, ret);
+				   vy_tx_is_prepared_ok(tx), key,
+				   part_count, ret);
 	if (tx == &tx_autocommit)
 		vy_tx_destroy(tx);
 	if (rc != 0)
@@ -4049,88 +4064,349 @@ vinyl_index_get(struct index *index, const char *key,
 
 /* {{{ Index build */
 
-/** Argument passed to vy_build_on_replace(). */
-struct vy_build_ctx {
-	/** LSM tree under construction. */
-	struct vy_lsm *lsm;
-	/** Format to check new tuples against. */
-	struct tuple_format *format;
-	/**
-	 * Check the unique constraint of the new index
-	 * if this flag is set.
-	 */
-	bool check_unique_constraint;
-	/** Set in case a build error occurred. */
-	bool is_failed;
-	/** Container for storing errors. */
-	struct diag diag;
+/** A direct build insertion, owned by its batch rather than vy_tx. */
+struct vinyl_index_build_state {
+	/** Replacement in the destination format, referenced. */
+	struct tuple *stmt;
+	/** Actual lsregion copy used by all inserted entries. */
+	struct tuple *region_stmt;
+	/** Internal commit hook for a copied prepared source. */
+	struct trigger on_source_commit;
+	/** Pinned destination, which may cease to be lsm->mem. */
+	struct vy_mem *mem;
+	/** Reserved quota not yet converted to actual memory consumption. */
+	size_t reserved;
+	/** Number of distinct entries collected before prepare. */
+	uint32_t count;
+	/** Successfully inserted prefix, including partial prepare failures. */
+	uint32_t inserted;
+	/** Distinct multikey entries. Their hints survive until cleanup. */
+	struct vy_entry entries[];
 };
 
+static int
+vinyl_index_build_entry_compare(const void *a, const void *b, void *arg)
+{
+	return vy_entry_compare(*(const struct vy_entry *)a,
+				*(const struct vy_entry *)b, arg);
+}
+
 /**
- * This is an on_replace trigger callback that forwards DML requests
- * to the index that is currently being built.
+ * Copy the committed source's LSN into the batch's private statement.
+ * The batch follows its source through WAL and limbo, and commit triggers
+ * must not yield, so this runs before the batch's commit callback.
+ * An already inserted region_stmt is finalized only by the batch itself.
  */
 static int
-vy_build_on_replace(struct trigger *trigger, void *event)
+vinyl_index_build_on_source_commit(struct trigger *trigger, void *event)
 {
+	struct vinyl_index_build_state *s =
+		container_of(trigger, struct vinyl_index_build_state,
+			     on_source_commit);
 	struct txn_stmt *stmt = event;
-	struct vy_build_ctx *ctx = trigger->data;
-	struct tuple_format *format = ctx->format;
-	struct vy_lsm *lsm = ctx->lsm;
-	struct vy_tx *tx = stmt->txn->engines_tx[lsm->base.engine->id];
-
-	if (ctx->is_failed)
-		return 0; /* already failed, nothing to do */
-
-	/* Check new tuples for conformity to the new format. */
-	if (stmt->new_tuple != NULL &&
-	    tuple_validate(format, stmt->new_tuple) != 0)
-		goto err;
-
-	/* Check key uniqueness if necessary. */
-	if (ctx->check_unique_constraint && stmt->new_tuple != NULL &&
-	    vy_check_is_unique_secondary(tx, vy_tx_read_view(tx),
-					 lsm, stmt->new_tuple) != 0)
-		goto err;
-
-	/* Forward the statement to the new LSM tree. */
-	if (stmt->old_tuple != NULL) {
-		struct tuple *delete = vy_stmt_new_surrogate_delete(format,
-							stmt->old_tuple);
-		if (delete == NULL)
-			goto err;
-		int rc = vy_tx_set(tx, lsm, delete);
-		tuple_unref(delete);
-		if (rc != 0)
-			goto err;
-	}
-	if (stmt->new_tuple != NULL) {
-		uint32_t data_len;
-		const char *data = tuple_data_range(stmt->new_tuple, &data_len);
-		struct tuple *insert = vy_stmt_new_insert(format, data,
-							  data + data_len);
-		if (insert == NULL)
-			goto err;
-		int rc = vy_tx_set(tx, lsm, insert);
-		tuple_unref(insert);
-		if (rc != 0)
-			goto err;
-	}
-	return 0;
-err:
-	/*
-	 * No need to abort the DDL request if this transaction
-	 * has been aborted as its changes won't be applied to
-	 * the space anyway. Besides, it might have been aborted
-	 * by the DDL request itself, in which case the build
-	 * context isn't valid and so we must not modify it.
-	 */
-	if (tx->state == VINYL_TX_ABORT)
-		return 0;
-	ctx->is_failed = true;
-	diag_move(diag_get(), &ctx->diag);
+	struct txn *txn = stmt->txn;
+	assert(txn->status == TXN_COMMITTED);
+	assert(txn->signature >= 0 && txn->signature < MAX_LSN);
+	vy_stmt_set_lsn(s->stmt, txn->signature);
+	trigger_clear(trigger);
 	return 0;
 }
+
+/**
+ * Bind source completion before quota waits can yield or destroy the source.
+ */
+static int
+vinyl_index_build_prepare_main(struct index *index, struct tuple *tuple,
+			       bool is_first_row, void **state)
+{
+	struct vy_lsm *lsm = vy_lsm(index);
+	struct vy_env *env = vy_env(index->engine);
+	uint32_t count = lsm->cmp_def->is_multikey ?
+		tuple_multikey_count(tuple, lsm->cmp_def) : 1;
+	struct vinyl_index_build_state *s =
+		xcalloc(1, sizeof(*s) + count * sizeof(s->entries[0]));
+	*state = s;
+	trigger_create(&s->on_source_commit,
+		       vinyl_index_build_on_source_commit, NULL, NULL);
+	int64_t lsn = vy_stmt_lsn(tuple);
+	uint32_t size;
+	const char *data = tuple_data_range(tuple, &size);
+	s->stmt = vy_stmt_new_replace(lsm->format, data, data + size);
+	if (s->stmt == NULL)
+		return -1;
+	vy_stmt_set_lsn(s->stmt, lsn);
+	if (lsn >= MAX_LSN) {
+		/*
+		 * The iterator tuple is a copy whose prepared LSN is not
+		 * updated when the source commits. The iterator may yield
+		 * while reading disk after copying a statement from a sealed
+		 * mem. After iterator_next(), tuple validation may also yield
+		 * when checking a foreign key against a Vinyl space. Either
+		 * yield lets the source finish before we reach this code,
+		 * leaving the copy with its prepared LSN.
+		 *
+		 * Find the source transaction by PSN and subscribe to its
+		 * completion before the first quota wait. If it has already
+		 * finished, retry the batch.
+		 */
+		struct vy_tx *source;
+		rlist_foreach_entry_reverse(source, &env->xm->prepared,
+					    in_prepared) {
+			if (source->txn->psn <= lsn - MAX_LSN)
+				break;
+		}
+		if (rlist_entry_is_head(source, &env->xm->prepared,
+					in_prepared) ||
+		    source->txn->psn != lsn - MAX_LSN) {
+			/*
+			 * An iterator can reinsert its last_cached tuple after
+			 * the source commits and invalidates the cache. Evict
+			 * this key from the primary cache so the retry does not
+			 * read the same obsolete prepared LSN again.
+			 */
+			struct vy_entry entry = {
+				.stmt = tuple,
+				.hint = vy_stmt_hint(tuple, lsm->pk->cmp_def),
+			};
+			vy_cache_on_write(&lsm->pk->cache, entry, NULL);
+			txn_abort_with_conflict(in_txn());
+			diag_set(ClientError, ER_TRANSACTION_CONFLICT);
+			return -1;
+		}
+		txn_on_commit(source->txn, &s->on_source_commit);
+	}
+	struct vy_entry entry;
+	vy_stmt_foreach_entry(entry, s->stmt, lsm->cmp_def)
+		s->entries[s->count++] = entry;
+	if (s->count == 0)
+		return 0;
+	if (s->count > 1) {
+		qsort_arg(s->entries, s->count, sizeof(s->entries[0]),
+			  vinyl_index_build_entry_compare, lsm->cmp_def);
+		uint32_t count = s->count;
+		s->count = 1;
+		for (uint32_t i = 1; i < count; i++) {
+			if (vy_entry_compare(s->entries[i],
+					     s->entries[s->count - 1],
+					     lsm->cmp_def) != 0)
+				s->entries[s->count++] = s->entries[i];
+		}
+	}
+	/* All multikey entries share one tuple in the lsregion. */
+	size_t reserve = tuple_size(s->stmt);
+	/*
+	 * Only the first row may wait for quota. Reservations for earlier
+	 * rows could prevent the wait from completing: those rows cannot
+	 * be dumped to release quota until they are inserted and the batch
+	 * commits. Finish the batch instead if a later row cannot reserve.
+	 */
+	if (is_first_row) {
+		/*
+		 * Wait for existing quota usage to fall within the limit,
+		 * then allow this row to exceed it. Even a single tuple may
+		 * be larger than the limit. The batch must commit before
+		 * its copy can be dumped to release quota.
+		 */
+		if (vy_quota_use(&env->quota, VY_QUOTA_CONSUMER_DDL,
+				 0, env->timeout) != 0)
+			return -1;
+		vy_quota_force_use(&env->quota, VY_QUOTA_CONSUMER_DDL,
+				   reserve);
+	} else if (!vy_quota_try_use(&env->quota, VY_QUOTA_CONSUMER_DDL,
+				     reserve)) {
+		return 1;
+	}
+	s->reserved = reserve;
+	return 0;
+}
+
+/** Pin the actual destination and retain each successful multikey insertion. */
+static int
+vinyl_index_build_insert_main(struct index *index, struct tuple *tuple,
+			      void *state)
+{
+	(void)tuple;
+	struct vinyl_index_build_state *s = state;
+	if (s->count == 0)
+		return 0;
+	struct vy_lsm *lsm = vy_lsm(index);
+	struct vy_env *env = vy_env(index->engine);
+	if (vy_lsm_rotate_mem_if_required(lsm) != 0)
+		return -1;
+	s->mem = lsm->mem;
+	vy_mem_pin(s->mem);
+	for (uint32_t i = 0; i < s->count; i++) {
+		struct vy_mem_tree_key key = {
+			.entry = s->entries[i], .lsn = vy_stmt_lsn(s->stmt),
+		};
+		if (vy_mem_tree_find(&s->mem->tree, &key) != NULL) {
+			diag_set(IllegalParams,
+				 "duplicate index build version");
+			return -1;
+		}
+	}
+	size_t before = lsregion_used(&env->mem_env.allocator);
+	int rc = 0;
+	for (; s->inserted < s->count; s->inserted++) {
+		ERROR_INJECT_COUNTDOWN(ERRINJ_VY_BUILD_INSERT_COUNTDOWN, {
+			diag_set(ClientError, ER_INJECTION,
+				 "index build entry");
+			rc = -1;
+			break;
+		});
+		if (rc != 0)
+			break;
+		if (vy_lsm_set(lsm, s->mem, s->entries[s->inserted],
+			       &s->region_stmt) != 0) {
+			rc = -1;
+			break;
+		}
+	}
+	vy_quota_adjust(&env->quota, VY_QUOTA_CONSUMER_DDL, s->reserved,
+			lsregion_used(&env->mem_env.allocator) - before);
+	s->reserved = 0;
+	vy_regulator_check_dump_watermark(&env->regulator);
+	return rc;
+}
+
+static void
+vinyl_index_build_state_delete(struct index *index,
+			       struct vinyl_index_build_state *s)
+{
+	struct vy_env *env = vy_env(index->engine);
+	/*
+	 * Source rollback removes this unused commit hook. If the batch ends
+	 * first, detach it before freeing the captured statement.
+	 */
+	trigger_clear(&s->on_source_commit);
+	if (s->mem != NULL)
+		vy_mem_unpin(s->mem);
+	if (s->stmt != NULL)
+		tuple_unref(s->stmt);
+	vy_quota_release(&env->quota, s->reserved);
+	free(s);
+}
+
+/** Resolve the source commit LSN before releasing the batch's mem pins. */
+static void
+vinyl_index_build_commit(struct index *index, void *state)
+{
+	struct vinyl_index_build_state *s = state;
+	if (s == NULL)
+		return;
+	int64_t lsn = vy_stmt_lsn(s->stmt);
+	assert(lsn < MAX_LSN);
+	if (s->region_stmt != NULL)
+		vy_stmt_set_lsn(s->region_stmt, lsn);
+	for (uint32_t i = 0; i < s->inserted; i++) {
+		struct vy_entry entry = s->entries[i];
+		entry.stmt = s->region_stmt;
+		vy_lsm_commit_stmt(vy_lsm(index), s->mem, entry);
+	}
+	vinyl_index_build_state_delete(index, s);
+}
+
+/** Undo a copied row's insertions and release its reserved resources. */
+static int
+vinyl_index_build_rollback_main(struct index *index, struct tuple *tuple,
+				bool is_applied, void *state)
+{
+	(void)tuple;
+	(void)is_applied;
+	struct vinyl_index_build_state *s = state;
+	if (s == NULL)
+		return 0;
+	for (uint32_t i = 0; i < s->inserted; i++) {
+		struct vy_entry entry = s->entries[i];
+		entry.stmt = s->region_stmt;
+		vy_lsm_rollback_stmt(vy_lsm(index), s->mem, entry);
+	}
+	vinyl_index_build_state_delete(index, s);
+	return 0;
+}
+
+/**
+ * Uniqueness checks must see prepared owners in both the secondary index and
+ * the primary lookup used to resolve deferred deletes, regardless of the
+ * writer's isolation level. Own changes are overlaid by the common builder.
+ */
+static int
+vinyl_index_build_get_prepared(struct index *index, const char *key,
+			       uint32_t part_count, struct tuple **result)
+{
+	struct vy_env *env = vy_env(index->engine);
+	int rc = vy_get_by_raw_key(vy_lsm(index), NULL,
+				   &env->xm->p_global_read_view,
+				   /*is_prepared_ok=*/true, key, part_count,
+				   result);
+	if (rc == 0 && *result != NULL) {
+		tuple_bless(*result);
+		tuple_unref(*result);
+	}
+	return rc;
+}
+
+static int
+vinyl_index_build_reserve_concurrent(struct index *index, struct txn_stmt *stmt)
+{
+	struct vy_tx *tx = stmt->txn->engines_tx[index->engine->id];
+	return vy_reserve(vy_env(index->engine), tx, stmt);
+}
+
+/** Keep building-index changes next to their original primary statement. */
+static int
+vinyl_index_build_replace_concurrent(struct index *index, struct txn_stmt *stmt,
+				     struct tuple *old_tuple,
+				     struct tuple *new_tuple, void *state)
+{
+	(void)state;
+	struct vy_lsm *lsm = vy_lsm(index);
+	struct vy_tx *tx = stmt->txn->engines_tx[index->engine->id];
+	if (old_tuple != NULL) {
+		struct tuple *del = vy_stmt_new_surrogate_delete(lsm->format,
+								 old_tuple);
+		if (del == NULL)
+			return -1;
+		int rc = vy_tx_set_in_stmt(tx, stmt, lsm, del);
+		tuple_unref(del);
+		if (rc != 0)
+			return -1;
+	}
+	if (new_tuple != NULL) {
+		uint32_t size;
+		const char *data = tuple_data_range(new_tuple, &size);
+		struct tuple *ins = vy_stmt_new_insert(lsm->format, data,
+						       data + size);
+		if (ins == NULL)
+			return -1;
+		int rc = vy_tx_set_in_stmt(tx, stmt, lsm, ins);
+		tuple_unref(ins);
+		if (rc != 0)
+			return -1;
+	}
+	return 0;
+}
+
+static int
+vinyl_index_build_finish(struct index *index)
+{
+	if (vy_lsm_is_empty(vy_lsm(index)))
+		return 0;
+	return vy_scheduler_dump(&vy_env(index->engine)->scheduler);
+}
+
+static const struct index_build_vtab vinyl_index_build_vtab = {
+	.iterator_next = iterator_next,
+	.prepare_main = vinyl_index_build_prepare_main,
+	.insert_main = vinyl_index_build_insert_main,
+	.commit = vinyl_index_build_commit,
+	.rollback_main = vinyl_index_build_rollback_main,
+	.get_prepared = vinyl_index_build_get_prepared,
+	.reserve_concurrent = vinyl_index_build_reserve_concurrent,
+	.replace_concurrent = vinyl_index_build_replace_concurrent,
+	.iter_stmt = generic_index_build_iter_stmt,
+	.finish = vinyl_index_build_finish,
+};
 
 /**
  * Insert a single statement into the LSM tree that is currently
@@ -4155,90 +4431,6 @@ vy_build_insert_stmt(struct vy_lsm *lsm, struct vy_mem *mem,
 }
 
 /**
- * Insert a tuple fetched from the space into the LSM tree that
- * is currently being built.
- */
-static int
-vy_build_insert_tuple(struct vy_env *env, struct vy_lsm *lsm,
-		      struct tuple_format *new_format,
-		      bool check_unique_constraint, struct tuple *tuple)
-{
-	int rc;
-	struct vy_mem *mem = lsm->mem;
-	int64_t lsn = vy_stmt_lsn(tuple);
-
-	/* Check the tuple against the new space format. */
-	if (tuple_validate(new_format, tuple) != 0)
-		return -1;
-
-	/* Reallocate the new tuple using the new space format. */
-	uint32_t data_len;
-	const char *data = tuple_data_range(tuple, &data_len);
-	struct tuple *stmt = vy_stmt_new_replace(new_format, data,
-						 data + data_len);
-	if (stmt == NULL)
-		return -1;
-
-	/*
-	 * Check unique constraint if necessary.
-	 *
-	 * Note, this operation may yield, which opens a time
-	 * window for a concurrent fiber to insert a newer tuple
-	 * version. It's OK - we won't overwrite it, because the
-	 * LSN we use is less. However, we do need to make sure
-	 * we insert the tuple into the in-memory index that was
-	 * active before the yield, otherwise we might break the
-	 * invariant according to which newer in-memory indexes
-	 * store statements with greater LSNs. So we pin the
-	 * in-memory index that is active now and insert the tuple
-	 * into it after the yield.
-	 *
-	 * Also note that this operation is semantically a REPLACE
-	 * while the original tuple may have INSERT type. Since the
-	 * uniqueness check helper is sensitive to the statement
-	 * type, we must not use the original tuple for the check.
-	 */
-	if (check_unique_constraint) {
-		vy_mem_pin(mem);
-		rc = vy_check_is_unique_secondary(
-			NULL, &env->xm->p_committed_read_view, lsm, stmt);
-		vy_mem_unpin(mem);
-		if (rc != 0) {
-			tuple_unref(stmt);
-			return -1;
-		}
-	}
-	/*
-	 * Despite the fact that we protected mem from being
-	 * dumped, its generation still may bump due to rotation
-	 * in vy_tx_write_prepare() (insertions during index build
-	 * are still handled by on_replace_trigger). This may happen
-	 * if dump process is triggered (vy_scheduler_trigger_dump()).
-	 * Hence, to get right mem (during mem rotation it becomes
-	 * sealed i.e. read-only) we should fetch it from lsm again.
-	 */
-	if (vy_lsm_rotate_mem_if_required(lsm) != 0) {
-		tuple_unref(stmt);
-		return -1;
-	}
-	mem = lsm->mem;
-
-	/* Insert the new tuple into the in-memory index. */
-	size_t mem_used_before = lsregion_used(&env->mem_env.allocator);
-	rc = vy_build_insert_stmt(lsm, mem, stmt, lsn);
-	tuple_unref(stmt);
-
-	/* Consume memory quota. Throttle if it is exceeded. */
-	size_t mem_used_after = lsregion_used(&env->mem_env.allocator);
-	assert(mem_used_after >= mem_used_before);
-	vy_quota_force_use(&env->quota, VY_QUOTA_CONSUMER_DDL,
-			   mem_used_after - mem_used_before);
-	vy_regulator_check_dump_watermark(&env->regulator);
-	vy_quota_wait(&env->quota, VY_QUOTA_CONSUMER_DDL);
-	return rc;
-}
-
-/**
  * Recover a single statement that was inserted into the space
  * while the newly built index was dumped to disk.
  */
@@ -4256,7 +4448,8 @@ vy_build_recover_stmt(struct vy_lsm *lsm, struct vy_lsm *pk,
 	const struct vy_read_view *p_rv = &rv;
 	struct vy_entry old;
 	if (vy_point_lookup(pk, /*tx=*/NULL, &p_rv, mem_entry,
-			    /*keep_delete=*/false, &old) != 0)
+			    /*keep_delete=*/false, /*is_prepared_ok=*/false,
+			    &old) != 0)
 		return -1;
 	/*
 	 * Create DELETE + INSERT statements corresponding to
@@ -4416,13 +4609,11 @@ vinyl_space_build_index(struct space *src_space, struct index *new_index,
 		return vy_build_recover(env, new_lsm, pk);
 
 	/*
-	 * Transactions started before the space alter request can't
-	 * be checked with on_replace trigger so we abort them.
+	 * Prepared changes are already counted in the LSM. If it is empty,
+	 * no scan is needed. There is no yield before publication, so remaining
+	 * unprepared writers can be aborted when the old space is invalidated.
 	 */
-	bool need_wal_sync;
-	vy_tx_manager_abort_writers_for_ddl(src_space, &need_wal_sync);
-
-	if (!need_wal_sync && vy_lsm_is_empty(pk))
+	if (vy_lsm_is_empty(pk))
 		return 0; /* space is empty, nothing to do */
 
 	if (new_index->def->iid == 0) {
@@ -4435,107 +4626,29 @@ vinyl_space_build_index(struct space *src_space, struct index *new_index,
 		return -1;
 
 	/*
-	 * Iterate over all tuples stored in the space and insert
-	 * each of them into the new LSM tree. Since read iterator
-	 * may yield, we install an on_replace trigger to forward
-	 * DML requests issued during the build.
+	 * The new procedure handles concurrent transactions itself and runs
+	 * in its own batched transactions, so it must be detached from the
+	 * DDL transaction. During remote recovery, the applier completes this
+	 * DDL before applying the next transaction, so no concurrent DML hooks
+	 * or separate batch transactions are needed. Reads, quota reservation,
+	 * and the final dump may still yield. Local recovery is handled by
+	 * vy_build_recover() above.
 	 */
-	struct trigger on_replace;
-	struct vy_build_ctx ctx;
-	ctx.lsm = new_lsm;
-	ctx.format = new_format;
-	ctx.check_unique_constraint = check_unique_constraint;
-	ctx.is_failed = false;
-	diag_create(&ctx.diag);
-	trigger_create(&on_replace, vy_build_on_replace, &ctx, NULL);
-	trigger_add(&src_space->on_replace, &on_replace);
+	bool can_yield = box_is_configured();
 
-	/*
-	 * Flush transactions waiting on WAL after installing on_replace
-	 * trigger so that changes made by newer transactions are checked
-	 * by the trigger callback.
-	 */
-	int rc;
-	if (need_wal_sync) {
-		rc = journal_sync(NULL);
-		if (rc != 0)
-			goto out;
+	if (can_yield) {
+		trigger_clear(&txn->fiber_on_yield);
+		fiber_set_txn(fiber(), NULL);
+	}
+	int rc = index_build(src_space, new_index, new_format,
+			     check_unique_constraint,
+			     &vinyl_index_build_vtab,
+			     can_yield, VY_YIELD_LOOPS);
+	if (can_yield) {
+		trigger_add(&fiber()->on_yield, &txn->fiber_on_yield);
+		fiber_set_txn(fiber(), txn);
 	}
 
-	struct vy_read_iterator itr;
-	vy_read_iterator_open(&itr, pk, NULL, ITER_GE, pk->env->empty_key,
-			      &env->xm->p_committed_read_view);
-	int loops = 0;
-	struct vy_entry entry;
-	int64_t build_lsn = env->xm->lsn;
-	while ((rc = vy_read_iterator_next(&itr, &entry)) == 0) {
-		struct tuple *tuple = entry.stmt;
-		if (tuple == NULL)
-			break;
-		/*
-		 * Insert the tuple into the new index unless it
-		 * was inserted into the space after we started
-		 * building the new index - in the latter case
-		 * the new tuple has already been inserted by the
-		 * on_replace trigger.
-		 *
-		 * Note, yield is not allowed between reading the
-		 * tuple from the primary index and inserting it
-		 * into the new index. If we yielded, the tuple
-		 * could be overwritten by a concurrent transaction,
-		 * in which case we would insert an outdated tuple.
-		 */
-		if (vy_stmt_lsn(tuple) <= build_lsn) {
-			rc = vy_build_insert_tuple(env, new_lsm, new_format,
-						   check_unique_constraint,
-						   tuple);
-			if (rc != 0)
-				break;
-		}
-		ERROR_INJECT_DOUBLE(ERRINJ_BUILD_INDEX_TIMEOUT, inj->dparam > 0,
-				    thread_sleep(inj->dparam));
-		/*
-		 * Read iterator yields only when it reads runs.
-		 * Yield periodically in order not to stall the
-		 * tx thread in case there are a lot of tuples in
-		 * mems or cache.
-		 */
-		if (++loops % VY_YIELD_LOOPS == 0) {
-			fiber_sleep(0);
-			if (fiber_is_cancelled()) {
-				diag_set(FiberIsCancelled);
-				rc = -1;
-				break;
-			}
-		}
-		if (ctx.is_failed) {
-			diag_move(&ctx.diag, diag_get());
-			rc = -1;
-			break;
-		}
-		/*
-		 * Sleep after one tuple is inserted to test
-		 * on_replace triggers for index build.
-		 */
-		ERROR_INJECT_YIELD(ERRINJ_BUILD_INDEX_DELAY);
-	}
-	vy_read_iterator_close(&itr);
-
-	/*
-	 * Dump the new index upon build completion so that we don't
-	 * have to rebuild it on recovery. No need to trigger dump if
-	 * the space happens to be empty.
-	 */
-	if (rc == 0 && !vy_lsm_is_empty(new_lsm))
-		rc = vy_scheduler_dump(&env->scheduler);
-
-	if (rc == 0 && ctx.is_failed) {
-		diag_move(&ctx.diag, diag_get());
-		rc = -1;
-	}
-out:
-	diag_destroy(&ctx.diag);
-	trigger_clear(&on_replace);
 	return rc;
 }
 

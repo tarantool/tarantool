@@ -53,6 +53,9 @@ double too_long_threshold;
  */
 int64_t txn_next_psn = TXN_MIN_PSN;
 
+/** Oldest read view compatible with the published schema. */
+static int64_t txn_schema_psn = TXN_MIN_PSN;
+
 enum txn_isolation_level txn_default_isolation = TXN_ISOLATION_BEST_EFFORT;
 
 const char *txn_isolation_level_strs[txn_isolation_level_MAX] = {
@@ -275,10 +278,15 @@ txn_add_redo(struct txn *txn, struct txn_stmt *stmt, struct request *request)
 	 * header, and for the ones who have it. This is because
 	 * even if a request has a header, the group id could be
 	 * omitted in it, and is default - 0. Even if the space's
-	 * real group id is different.
+	 * real group id is different. A recovered NOP has no space, but
+	 * must retain its header group: a local LSN cannot acknowledge
+	 * the instance's global synchronous replication clock.
 	 */
 	struct space *space = stmt->space;
-	row->group_id = space != NULL ? space_group_id(space) : 0;
+	if (space != NULL)
+		row->group_id = space_group_id(space);
+	else if (request->header == NULL)
+		row->group_id = GROUP_DEFAULT;
 	if (space != NULL && space->wal_ext != NULL)
 		space_wal_ext_process_request(space->wal_ext, stmt, request);
 	struct region *txn_region = tx_region_acquire(txn);
@@ -324,8 +332,10 @@ txn_stmt_destroy(struct txn_stmt *stmt)
 {
 	assert(stmt->add_story == NULL && stmt->del_stories == NULL);
 
-	if (stmt->has_triggers)
+	if (stmt->has_triggers) {
 		trigger_destroy(&stmt->on_rollback);
+		trigger_destroy(&stmt->on_prepare);
+	}
 	if (stmt->old_tuple != NULL)
 		tuple_unref(stmt->old_tuple);
 	if (stmt->new_tuple != NULL)
@@ -461,6 +471,7 @@ void
 txn_free(struct txn *txn)
 {
 	assert(txn->limbo_entry == NULL);
+	assert(txn->index_build_keys == NULL);
 	if (txn->rollback_timer != NULL)
 		ev_timer_stop(loop(), txn->rollback_timer);
 	memtx_tx_clean_txn(txn);
@@ -525,6 +536,7 @@ txn_begin(void)
 	txn->signature = TXN_SIGNATURE_UNKNOWN;
 	memset(&txn->engines, 0, sizeof(txn->engines));
 	memset(&txn->engines_tx, 0, sizeof(txn->engines_tx));
+	txn->index_build_keys = NULL;
 	txn->is_schema_changed = false;
 	rlist_create(&txn->savepoints);
 	txn->fiber = NULL;
@@ -565,7 +577,8 @@ txn_begin_in_engine(struct engine *engine, struct txn *txn)
 		return 0;
 	}
 	bool has_mvcc = (engine->flags & ENGINE_SUPPORTS_MVCC) != 0;
-	if (unlikely(txn_has_flag(txn, TXN_IS_STARTED_IN_ENGINE) &&
+	if (unlikely(!txn_has_flag(txn, TXN_IS_INDEX_BUILD) &&
+		     txn_has_flag(txn, TXN_IS_STARTED_IN_ENGINE) &&
 		     txn_has_flag(txn, TXN_SUPPORTS_MVCC) != has_mvcc)) {
 		struct engine *other = NULL;
 		for (int i = 0; i < MAX_TX_ENGINE_COUNT; i++) {
@@ -592,7 +605,7 @@ txn_begin_in_engine(struct engine *engine, struct txn *txn)
 	engine_begin(engine, txn);
 	txn->engines[engine->id] = engine;
 	txn_set_flags(txn, TXN_IS_STARTED_IN_ENGINE);
-	if (!has_mvcc)
+	if (!has_mvcc && !txn_has_flag(txn, TXN_IS_INDEX_BUILD))
 		txn_clear_flags(txn, TXN_SUPPORTS_MVCC);
 	return 0;
 }
@@ -602,6 +615,8 @@ txn_begin_stmt(struct txn *txn, struct space *space, uint16_t type)
 {
 	assert(txn == in_txn());
 	assert(txn != NULL);
+	assert(!txn_has_flag(txn, TXN_IS_INDEX_BUILD) ||
+	       (space != NULL && space->def->id == BOX_INDEX_LOCAL_ID));
 	assert(!txn_has_flag(txn, TXN_STMT_ROLLBACK));
 	if (txn->in_sub_stmt > TXN_SUB_STMT_MAX) {
 		diag_set(ClientError, ER_SUB_STMT_MAX);
@@ -1043,6 +1058,46 @@ txn_journal_entry_new(struct txn *txn)
 	return req;
 }
 
+/** Defer cleanup until a yielding prepare callback has returned. */
+static int
+txn_prepare_on_yield(struct trigger *trigger, void *event)
+{
+	(void)event;
+	struct txn *txn = trigger->data;
+	txn->status = TXN_ABORTED;
+	txn_set_flags(txn, TXN_IS_ABORTED_BY_YIELD);
+	return 0;
+}
+
+/**
+ * Run statement hooks in execution order before engine prepare assigns PSNs.
+ */
+static int
+txn_run_prepare_triggers(struct txn *txn)
+{
+	struct trigger on_yield;
+	trigger_create(&on_yield, txn_prepare_on_yield, txn, NULL);
+	trigger_add(&fiber()->on_yield, &on_yield);
+	struct txn_stmt *stmt;
+	int rc = 0;
+	stailq_foreach_entry(stmt, &txn->stmts, next) {
+		if (!stmt->has_triggers)
+			continue;
+		rc = trigger_run_reverse(&stmt->on_prepare, stmt);
+		if (rc == 0)
+			rc = txn_check_can_continue(txn);
+		if (rc != 0)
+			break;
+		trigger_destroy(&stmt->on_prepare);
+	}
+	trigger_clear(&on_yield);
+	if (rc != 0) {
+		txn->status = TXN_ABORTED;
+		return -1;
+	}
+	return 0;
+}
+
 int
 txn_prepare(struct txn *txn)
 {
@@ -1062,6 +1117,10 @@ txn_prepare(struct txn *txn)
 	 * Transaction can be aborted by a yield in the `before_commit' trigger.
 	 */
 	if (txn_check_can_continue(txn) != 0)
+		return -1;
+
+	if (txn_has_flag(txn, TXN_HAS_STMT_PREPARE_TRIGGERS) &&
+	    txn_run_prepare_triggers(txn) != 0)
 		return -1;
 
 	assert(txn->psn == 0);
@@ -1278,6 +1337,25 @@ txn_abort(struct txn *txn)
 	txn_rollback(txn);
 }
 
+bool
+txn_read_view_is_valid(int64_t psn)
+{
+	return psn >= txn_schema_psn;
+}
+
+void
+txn_invalidate_read_views(struct txn *except)
+{
+	txn_schema_psn = txn_next_psn;
+	struct txn *txn;
+	rlist_foreach_entry(txn, &txns, in_txns) {
+		if (txn != except && txn_has_flag(txn, TXN_SUPPORTS_MVCC) &&
+		    (txn->status == TXN_INPROGRESS ||
+		     txn->status == TXN_IN_READ_VIEW))
+			txn_abort_with_conflict(txn);
+	}
+}
+
 void
 txn_send_to_read_view(struct txn *txn, int64_t psn)
 {
@@ -1287,6 +1365,10 @@ txn_send_to_read_view(struct txn *txn, int64_t psn)
 	assert(txn->status == TXN_INPROGRESS ||
 	       txn->status == TXN_IN_READ_VIEW);
 	assert(txn_has_flag(txn, TXN_SUPPORTS_MVCC));
+	if (!txn_read_view_is_valid(psn)) {
+		txn_abort_with_conflict(txn);
+		return;
+	}
 	if (!stailq_empty(&txn->stmts)) {
 		/*
 		 * If a transaction intends to write, abort it now because it
@@ -1325,7 +1407,8 @@ txn_abort_with_conflict(struct txn *txn)
 	assert(txn_has_flag(txn, TXN_SUPPORTS_MVCC));
 	for (int i = 0; i < MAX_TX_ENGINE_COUNT; i++) {
 		struct engine *engine = txn->engines[i];
-		if (engine != NULL)
+		if (engine != NULL &&
+		    (engine->flags & ENGINE_SUPPORTS_MVCC))
 			engine_abort_with_conflict(engine, txn);
 	}
 	txn->status = TXN_ABORTED;

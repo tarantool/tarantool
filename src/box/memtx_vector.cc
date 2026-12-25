@@ -1694,6 +1694,7 @@ static const struct memtx_index_vtab memtx_vector_index_vtab = {
 	/* .get_internal = */ generic_memtx_index_get_internal,
 	/* .replace_entry = */ memtx_vector_index_replace_entry,
 	/* .delete_entry = */ memtx_vector_index_delete_entry,
+	/* .get_raw = */ NULL,
 	/* .begin_build = */ generic_memtx_index_begin_build,
 	/* .reserve = */ generic_memtx_index_reserve,
 	/* .build_next = */ generic_memtx_index_build_next,

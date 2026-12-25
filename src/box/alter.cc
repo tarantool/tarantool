@@ -1094,6 +1094,13 @@ alter_space_do(struct txn_stmt *stmt, struct alter_space *alter)
 		op->prepare(alter);
 
 	/*
+	 * Index building may detach this transaction while committing batches.
+	 * Its timeout can expire independently of those batches.
+	 */
+	if (txn_check_can_continue(stmt->txn) != 0)
+		diag_raise();
+
+	/*
 	 * This function must not throw exceptions or yield after
 	 * this point.
 	 */
@@ -1115,6 +1122,7 @@ alter_space_do(struct txn_stmt *stmt, struct alter_space *alter)
 	 * The new space is ready. Time to update the space
 	 * cache with it.
 	 */
+	txn_invalidate_read_views(stmt->txn);
 	space_finish_alter(alter->old_space, alter->new_space);
 	space_cache_replace(alter->old_space, alter->new_space);
 	space_detach_constraints(alter->old_space);
