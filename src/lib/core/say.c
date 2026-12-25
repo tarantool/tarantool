@@ -32,14 +32,17 @@
 #include "fiber.h"
 #include "assoc.h"
 #include "errinj.h"
+#include "fio.h"
 #include "trivia/util.h"
 #include "tt_pthread.h"
 #include "tt_strerror.h"
 
 #include <sys/uio.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -482,6 +485,85 @@ say_logrotate()
 }
 
 /**
+ * Parse a decimal file descriptor number at the beginning of str.
+ * Return the number or -1 if str doesn't start with a valid number.
+ */
+static int
+say_parse_fd(const char *str, const char **end)
+{
+	if (*str < '0' || *str > '9')
+		return -1;
+	unsigned long value = 0;
+	while (*str >= '0' && *str <= '9') {
+		unsigned long digit = *str - '0';
+		if (value > (unsigned long)(INT_MAX - digit) / 10)
+			return -1;
+		value = value * 10 + digit;
+		++str;
+	}
+	*end = str;
+	return (int)value;
+}
+
+/**
+ * Add a file descriptor to the skip list if it is not there yet.
+ */
+static void
+say_add_skip_fd(int **fds, size_t *nr_fds, size_t *cap, int fd)
+{
+	for (size_t i = 0; i < *nr_fds; ++i) {
+		if ((*fds)[i] == fd)
+			return;
+	}
+	if (*nr_fds == *cap) {
+		*cap = *cap == 0 ? 8 : *cap * 2;
+		*fds = xrealloc(*fds, *cap * sizeof(**fds));
+	}
+	(*fds)[(*nr_fds)++] = fd;
+}
+
+/**
+ * Collect descriptors that should be kept open in the logger pipe child:
+ * stdin, stdout, stderr and descriptors referenced by the logger command
+ * explicitly (for example, /dev/fd/N or shell redirection >&N).
+ */
+static int *
+say_collect_pipe_skip_fds(const char *init_str, size_t *nr_fds)
+{
+	int *fds = NULL;
+	size_t cap = 0;
+	*nr_fds = 0;
+	say_add_skip_fd(&fds, nr_fds, &cap, STDIN_FILENO);
+	say_add_skip_fd(&fds, nr_fds, &cap, STDOUT_FILENO);
+	say_add_skip_fd(&fds, nr_fds, &cap, STDERR_FILENO);
+
+	static const char dev_fd[] = "/dev/fd/";
+	static const char proc_fd[] = "/proc/self/fd/";
+	const char *p = init_str;
+	while (*p != '\0') {
+		const char *num = NULL;
+		if (strncmp(p, dev_fd, sizeof(dev_fd) - 1) == 0) {
+			num = p + sizeof(dev_fd) - 1;
+		} else if (strncmp(p, proc_fd, sizeof(proc_fd) - 1) == 0) {
+			num = p + sizeof(proc_fd) - 1;
+		} else if ((p[0] == '>' || p[0] == '<') && p[1] == '&') {
+			num = p + 2;
+		}
+		if (num != NULL) {
+			const char *end;
+			int fd = say_parse_fd(num, &end);
+			if (fd >= 0) {
+				say_add_skip_fd(&fds, nr_fds, &cap, fd);
+				p = end;
+				continue;
+			}
+		}
+		++p;
+	}
+	return fds;
+}
+
+/**
  * Initialize the logger pipe: a standalone
  * process which is fed all log messages.
  */
@@ -489,6 +571,8 @@ static int
 log_pipe_init(struct log *log, const char *init_str)
 {
 	int pipefd[2];
+	int *skip_fds;
+	size_t nr_skip_fds;
 	char cmd[] = { "/bin/sh" };
 	char args[] = { "-c" };
 	char *argv[] = { cmd, args, (char *) init_str, NULL };
@@ -500,10 +584,11 @@ log_pipe_init(struct log *log, const char *init_str)
 	if (pthread_sigmask(SIG_BLOCK, &mask, NULL) == -1)
 		say_syserror("pthread_sigmask");
 
-	if (pipe(pipefd) == -1) {
+	if (fio_make_pipe(pipefd) != 0) {
 		diag_set(SystemError, "failed to create pipe");
 		return -1;
 	}
+	skip_fds = say_collect_pipe_skip_fds(init_str, &nr_skip_fds);
 
 	/* flush buffers to avoid multiple output */
 	/* https://github.com/tarantool/tarantool/issues/366 */
@@ -513,6 +598,9 @@ log_pipe_init(struct log *log, const char *init_str)
 	log->pid = fork();
 	if (log->pid == -1) {
 		diag_set(SystemError, "failed to create process");
+		close(pipefd[0]);
+		close(pipefd[1]);
+		free(skip_fds);
 		return -1;
 	}
 
@@ -522,7 +610,16 @@ log_pipe_init(struct log *log, const char *init_str)
 		pthread_sigmask(SIG_UNBLOCK, &mask, NULL);
 
 		close(pipefd[1]);
-		dup2(pipefd[0], STDIN_FILENO);
+		if (dup2(pipefd[0], STDIN_FILENO) == -1) {
+			diag_set(SystemError, "failed to dup2 stdin");
+			_exit(1);
+		}
+		if (pipefd[0] != STDIN_FILENO)
+			close(pipefd[0]);
+		if (fio_close_inherited_fds(skip_fds, nr_skip_fds) != 0) {
+			diag_log();
+			_exit(1);
+		}
 		/*
 		 * Move to an own process group, to not
 		 * receive signals from the controlling
@@ -533,8 +630,9 @@ log_pipe_init(struct log *log, const char *init_str)
 		setpgid(0, 0);
 		execv(argv[0], argv); /* does not return */
 		diag_set(SystemError, "can't start logger: %s", init_str);
-		return -1;
+		_exit(1);
 	}
+	free(skip_fds);
 #if !TARGET_OS_DARWIN
 	/*
 	 * A courtesy to a DBA who might have

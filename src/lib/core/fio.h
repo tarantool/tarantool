@@ -63,6 +63,23 @@ fio_fsync(int fd);
 int
 fio_fdatasync(int fd);
 
+/**
+ * Create a pipe with close-on-exec flag set on both descriptors.
+ * Return 0 on success, or -1 and set diag on failure.
+ */
+int
+fio_make_pipe(int pfd[2]);
+
+/**
+ * Close all inherited file descriptors except those listed in skip_fds.
+ *
+ * @param skip_fds array of descriptors to keep open.
+ * @param nr_skip_fds number of elements in skip_fds.
+ * @return 0 on success, or -1 and set diag on failure.
+ */
+int
+fio_close_inherited_fds(const int *skip_fds, size_t nr_skip_fds);
+
 struct iovec;
 
 /**

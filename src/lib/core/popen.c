@@ -7,10 +7,10 @@
 #include <poll.h>
 
 #include <sys/types.h>
-#include <dirent.h>
 #include <sys/wait.h>
 
 #include "popen.h"
+#include "fio.h"
 #include "trivia/util.h"
 #include "small/region.h"
 #include "fiber.h"
@@ -918,102 +918,6 @@ popen_delete(struct popen_handle *handle)
 	return rc;
 }
 
-/**
- * Create O_CLOEXEC pipes.
- */
-static int
-make_pipe(int pfd[2])
-{
-#if TARGET_OS_LINUX
-	if (pipe2(pfd, O_CLOEXEC)) {
-		diag_set(SystemError, "Can't create pipe2");
-		return -1;
-	}
-#else
-	if (pipe(pfd)) {
-		diag_set(SystemError, "Can't create pipe");
-		return -1;
-	}
-	if (fcntl(pfd[0], F_SETFD, FD_CLOEXEC) ||
-	    fcntl(pfd[1], F_SETFD, FD_CLOEXEC)) {
-		int saved_errno = errno;
-		diag_set(SystemError, "Can't unblock pipe");
-		close(pfd[0]), pfd[0] = -1;
-		close(pfd[1]), pfd[1] = -1;
-		errno = saved_errno;
-		return -1;
-	}
-#endif
-	return 0;
-}
-
-/**
- * Close inherited file descriptors.
- *
- * @a skip_fds is an array of @a nr_skip_fds elements
- * with descriptors which should be kept opened.
- *
- * Returns 0 at success, otherwise -1 and set a diag.
- */
-static int
-close_inherited_fds(int *skip_fds, size_t nr_skip_fds)
-{
-# if TARGET_OS_LINUX
-	static const char path[] = "/proc/self/fd";
-# else
-	static const char path[] = "/dev/fd";
-# endif
-	struct dirent *de;
-	int fd_no, fd_dir;
-	DIR *dir;
-	size_t i;
-
-	dir = opendir(path);
-	if (!dir) {
-		diag_set(SystemError, "fdin: Can't open %s", path);
-		return -1;
-	}
-	fd_dir = dirfd(dir);
-
-	for (de = readdir(dir); de; de = readdir(dir)) {
-		if (!strcmp(de->d_name, ".") ||
-		    !strcmp(de->d_name, ".."))
-			continue;
-
-		fd_no = atoi(de->d_name);
-
-		if (fd_no == fd_dir)
-			continue;
-
-		/* We don't expect many numbers here */
-		for (i = 0; i < nr_skip_fds; i++) {
-			if (fd_no == skip_fds[i]) {
-				fd_no = -1;
-				break;
-			}
-		}
-
-		if (fd_no == -1)
-			continue;
-
-		say_debug("popen: close inherited fd [%s:%d]",
-			  stdX_str(fd_no), fd_no);
-		if (close(fd_no)) {
-			int saved_errno = errno;
-			diag_set(SystemError, "fdin: Can't close %d", fd_no);
-			closedir(dir);
-			errno = saved_errno;
-			return -1;
-		}
-	}
-
-	if (closedir(dir)) {
-		diag_set(SystemError, "fdin: Can't close %s", path);
-		return -1;
-	}
-	return 0;
-}
-
 extern char **environ;
 
 /**
@@ -1283,7 +1187,7 @@ popen_new(struct popen_opts *opts)
 
 	for (i = 0; i < lengthof(pfd_map); i++) {
 		if (opts->flags & pfd_map[i].mask) {
-			if (make_pipe(pfd[i]))
+			if (fio_make_pipe(pfd[i]))
 				goto out_err;
 
 			/*
@@ -1379,7 +1283,8 @@ popen_new(struct popen_opts *opts)
 		}
 
 		if (opts->flags & POPEN_FLAG_CLOSE_FDS) {
-			if (close_inherited_fds(skip_fds, nr_skip_fds) != 0) {
+			if (fio_close_inherited_fds(skip_fds,
+						    nr_skip_fds) != 0) {
 				diag_log();
 				say_syserror("child: close inherited fds");
 				goto exit_child;
