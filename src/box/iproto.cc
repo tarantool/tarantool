@@ -3731,14 +3731,14 @@ iproto_msg_finish_processing_in_stream(struct iproto_msg *msg)
 		 * If there are new messages for this stream
 		 * then schedule their processing.
 		 */
-		stream->current = stailq_shift_entry(&stream->pending_requests,
-						     struct iproto_msg,
-						     in_stream);
-		assert(stream->current != NULL);
-		stream->current->wpos = con->srv[msg->srv_id].wpos;
+		msg = stailq_shift_entry(&stream->pending_requests,
+					 struct iproto_msg, in_stream);
+		assert(msg != NULL);
+		stream->current = msg;
+		msg->wpos = con->srv[msg->srv_id].wpos;
 		con->iproto_thread->requests_in_stream_queue--;
 		cpipe_push(&con->iproto_thread->srv[msg->srv_id].pipe,
-			   &stream->current->base);
+			   &msg->base);
 	}
 }
 
