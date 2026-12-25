@@ -1,7 +1,8 @@
 #!/usr/bin/env tarantool
 -- This file contains testcases which can only be valudated in debug mode.
 local test = require("sqltester")
-test:plan(30)
+test:plan(0, 'SQLite date/time functions are not supported')
+test:finish_test()
 
 local ffi = require("ffi")
 
@@ -119,5 +120,3 @@ test:do_execsql_test(
     })
 
 ffi.C.sql_current_time = 0
-
-test:finish_test()

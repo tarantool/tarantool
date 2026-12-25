@@ -66,6 +66,7 @@ local function server_set_replication(server, replication)
 end
 
 g.before_all(function(g)
+    t.tarantool.skip_if_not_debug()
     g.cluster = cluster:new({})
     local box_cfg = {
         replication_synchro_timeout = 1000,
@@ -413,6 +414,8 @@ g.test_old_leader_txn_during_promote_write_complex = function(g)
     server_set_replication(g.server2, {server3_uri})
     server_set_replication(g.server3, {server2_uri, server5_uri})
     server_set_replication(g.server4, {server1_uri})
+    wait_pair_sync(g.server2, g.server3)
+    wait_pair_sync(g.server3, g.server5)
     --
     -- Server3 bumps raft term, gets stuck writing PROMOTE to WAL.
     --

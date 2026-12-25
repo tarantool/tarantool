@@ -62,30 +62,6 @@ foreach(test_path ${tests})
     LABELS "${TEST_SUITE_NAME};regression"
     DEPENDS ${TEST_SUITE_NAME}-deps
     FAIL_REGULAR_EXPRESSION "${CTEST_FAIL_REGEXP}"
+    SKIP_REGULAR_EXPRESSION "${CTEST_SKIP_REGEXP}"
   )
 endforeach()
-
-# See test/app-tap/suite.ini.
-if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-  set_tests_properties(
-    test/app-tap/gh-2717-no-quit-sigint.test.lua
-    PROPERTIES DISABLED TRUE
-  )
-endif()
-
-# See console.skipcond, disabled on FreeBSD due to fail #4271.
-if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
-  set_tests_properties(
-    test/app-tap/console.test.lua
-    PROPERTIES DISABLED TRUE
-  )
-endif()
-
-# See fail_main.skipcond and popen.skipcond, disabled on OpenBSD.
-if(CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
-  set_tests_properties(
-    test/app-tap/fail_main.test.lua
-    test/app-tap/popen.test.lua
-    PROPERTIES DISABLED TRUE
-  )
-endif()

@@ -882,10 +882,10 @@ test:do_execsql_test(
 -- Test the ability to have default values of CURRENT_TIME, CURRENT_DATE
 -- and CURRENT_TIMESTAMP.
 --
---  Disabled until #3694 is resolved.
+-- SQLite date/time functions are not supported.
 --
-local is_gh_3694_closed = false
-if is_gh_3694_closed then
+local is_sqlite_datetime_supported = false
+if is_sqlite_datetime_supported then
 test:do_execsql_test(
     "table-13.1",
     [[

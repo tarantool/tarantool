@@ -1,6 +1,7 @@
 #!/usr/bin/env tarantool
 local test = require("sqltester")
-test:plan(18)
+test:plan(0, 'ANALYZE statement is not supported')
+test:finish_test()
 
 --!./tcltestrunner.lua
 -- 2015-03-12
@@ -131,6 +132,3 @@ for test_number, where in ipairs(where_clauses_x) do
             res
         })
 end
-
-
-test:finish_test()

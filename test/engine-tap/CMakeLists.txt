@@ -39,6 +39,7 @@ foreach(test_path ${tests})
     LABELS "${TEST_SUITE_NAME};regression"
     DEPENDS ${TEST_SUITE_NAME}-deps
     FAIL_REGULAR_EXPRESSION "${CTEST_FAIL_REGEXP}"
+    SKIP_REGULAR_EXPRESSION "${CTEST_SKIP_REGEXP}"
   )
 
   set(TEST_TITLE "test/${TEST_SUITE_NAME}/${test_name}${TEST_PARAM_DELIM}vinyl")
@@ -54,5 +55,6 @@ foreach(test_path ${tests})
     LABELS "${TEST_SUITE_NAME};regression"
     DEPENDS ${TEST_SUITE_NAME}-deps
     FAIL_REGULAR_EXPRESSION "${CTEST_FAIL_REGEXP}"
+    SKIP_REGULAR_EXPRESSION "${CTEST_SKIP_REGEXP}"
   )
 endforeach()

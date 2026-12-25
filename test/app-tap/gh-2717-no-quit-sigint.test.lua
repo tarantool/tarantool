@@ -6,6 +6,7 @@ local process_timeout = require('process_timeout')
 local fio = require('fio')
 local clock = require('clock')
 local fiber = require('fiber')
+local tarantool = require('tarantool')
 
 --
 -- gh-2717: tarantool console quit on sigint.
@@ -17,6 +18,11 @@ local prompt = 'tarantool> '
 
 local TARANTOOL_PATH = arg[-1]
 local test = tap.test('gh-2717-no-quit-sigint')
+
+if not tarantool.build.target:match('%-Debug$') then
+    test:plan(0, 'build type is not Debug')
+    os.exit(0)
+end
 
 -- Unset XDG_STATE_HOME and HOME environment variables to skip readline
 -- history file write. Otherwise it clogs user's own history.

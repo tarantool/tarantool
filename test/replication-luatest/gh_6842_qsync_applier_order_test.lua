@@ -7,6 +7,7 @@ local wait_timeout = 120
 local g = luatest.group('gh-6842')
 
 local function cluster_create(g)
+    luatest.tarantool.skip_if_not_debug()
     g.cluster = cluster:new({})
     local box_cfg = {
         replication_timeout = 0.1,
