@@ -391,7 +391,8 @@ restart: /* used by MP_EXT of unidentified subtype */
 			if (luaL_convertfield(L, cfg, top, field) != 0)
 				goto error;
 			/* handled by luaL_convertfield */
-			assert(field->type != MP_EXT);
+			assert(field->type != MP_EXT ||
+			       field->ext_type != MP_UNKNOWN_EXTENSION);
 			assert(lua_gettop(L) == top);
 			goto restart;
 		}}
