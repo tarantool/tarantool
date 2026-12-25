@@ -388,6 +388,7 @@ local tarantool_type = {
     },
     ['int64'] = {
         generator = function()
+            ---@diagnostic disable-next-line: redundant-parameter
             local v = math.random(-2^63, 2^63 - 1)
             return ffi.cast('int64_t', v)
         end,

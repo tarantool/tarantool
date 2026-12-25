@@ -41,7 +41,7 @@ local C = ffi.C
 --- print('Fiber already started')
 --- ```
 ---
----@field create fun<T>(func: fun(...: T...), ...: T...): fiber_object
+---@field create fun(func: function, ...: any): fiber_object
 ---Create a fiber but do not start it.
 ---
 ---The created fiber starts after the fiber creator (that is, the job that
@@ -57,7 +57,7 @@ local C = ffi.C
 ---To join the fiber, you need to make it joinable using
 ---`fiber_object:set_joinable()`.
 ---
----@field new fun<T>(func: fun(...: T...), ...: T...): fiber_object
+---@field new fun(func: function, ...: any): fiber_object
 ---Get the currently scheduled fiber.
 ---
 ---@field self fun(): fiber_object
@@ -394,7 +394,7 @@ local C = ffi.C
 ---@alias fiber.name_options {truncate?: boolean}
 
 ---@class fiber_object: userdata
----@field id fun(self: fiber_object): number # fiber id
+---@field id fun(self?: fiber_object): number # fiber id
 ---Get a fiber's ID.
 ---
 ---@field name fun(self: fiber_object, name?: string,

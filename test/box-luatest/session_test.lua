@@ -33,6 +33,7 @@ g.test_sanity_check_session = function(cg)
         t.assert_equals(session.peer(session.id()), 'unix/:(socket)',
                         'session.peer')
         t.assert(session.exists(), 'session.exists')
+        ---@diagnostic disable-next-line: redundant-parameter
         local _, err = pcall(session.exists, 1, 2, 3)
         t.assert_equals(tostring(err), 'session.exists(sid): bad arguments',
                         'exists bad args #2')

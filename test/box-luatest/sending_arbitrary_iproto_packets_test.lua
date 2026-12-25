@@ -83,8 +83,10 @@ g.test_box_iproto_send_errors = function(cg)
         -- Checks that invalid argument counts are handled correctly.
         local usage_err_msg = "Usage: box.iproto.send(sid, header[, body])"
         t.assert_error_msg_content_equals(usage_err_msg,
+---@diagnostic disable-next-line: missing-parameter
                                           function() box.iproto.send() end)
         t.assert_error_msg_content_equals(usage_err_msg,
+---@diagnostic disable-next-line: missing-parameter
                                           function() box.iproto.send(0) end)
         -- Checks that invalid session identifiers are handled correctly.
         t.assert_error_msg_content_equals("expected uint64_t as 1 argument",

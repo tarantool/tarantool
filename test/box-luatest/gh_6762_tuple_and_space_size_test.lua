@@ -118,10 +118,12 @@ end
 g1.test_errors = function()
     t.assert_error_msg_content_equals(
         'Usage: tuple:info()',
+        ---@diagnostic disable-next-line: missing-parameter
         function() box.tuple.new{0}.info() end
     )
     t.assert_error_msg_content_equals(
         'Usage: tuple:info()',
+        ---@diagnostic disable-next-line: redundant-parameter
         function() box.tuple.new{0}:info('xxx') end
     )
     t.assert_error_msg_equals(
@@ -219,12 +221,15 @@ g2.test_errors = function(cg)
         local s = box.schema.space.create('memtx')
         t.assert_error_msg_content_equals(
             'Usage: space:stat()',
+            ---@diagnostic disable-next-line: missing-parameter
             function() s.stat() end
         )
         t.assert_error_msg_content_equals(
             'Usage: space:stat()',
+            ---@diagnostic disable-next-line: redundant-parameter
             function() s:stat('xxx') end
         )
+        ---@diagnostic disable-next-line: missing-fields
         t.assert_equals({s.stat{id = 'xxx'}},
                         {nil, "Space with id '0' doesn't exist"})
     end)

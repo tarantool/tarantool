@@ -37,6 +37,24 @@ lua_stub(console FILES lua/console.lua RETURN M)
 lua_stub(xlog FILES lua/xlog.lua RETURN xlog)
 lua_stub(net_box FILES lua/net_box.lua RETURN m OUTPUT net/box.lua)
 lua_stub(experimental/connpool FILES lua/connpool.lua RETURN connpool)
+lua_stub(key_def FILES lua/key_def.lua RETURN key_def)
+set(BOX_FILES
+    lua/backup.lua
+    lua/box_stub.lua
+    lua/cfg_stub.lua
+    lua/ctl_stub.lua
+    lua/error_stub.lua
+    lua/index_stub.lua
+    lua/info_stub.lua
+    lua/iproto_stub.lua
+    lua/read_view.lua
+    lua/session.lua
+    lua/slab_stub.lua
+    lua/space_stub.lua
+    lua/stat_stub.lua
+    lua/tuple_stub.lua
+)
+lua_stub(box FILES ${BOX_FILES} RETURN box)
 lua_stub(config FILES lua/config/init.lua RETURN m)
 
 # {{{ config

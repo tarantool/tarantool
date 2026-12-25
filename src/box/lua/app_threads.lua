@@ -356,6 +356,7 @@ local function iproto_features_init()
 end
 
 local function box_session_init()
+    ---@diagnostic disable-next-line: missing-fields
     box.session = {
         user = box.internal.runtime_user,
         effective_user = box.internal.runtime_user,

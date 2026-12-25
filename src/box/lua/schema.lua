@@ -418,6 +418,7 @@ local function check_space_type(space_type, level)
               table.concat(space_types, "', '") .. "'.", level + 1)
 end
 
+---@diagnostic disable-next-line: missing-fields
 box.schema.space = {}
 box.schema.space.create = function(name, options)
     utils.box_check_configured(2)
@@ -2599,6 +2600,7 @@ sequence_mt.drop = function(self)
 end
 
 box.sequence = {}
+---@diagnostic disable-next-line: missing-fields
 box.schema.sequence = {}
 
 function box.schema.sequence.bless(seq)
@@ -2957,6 +2959,7 @@ local function object_name(object_type, object_id, level)
     return space:get{object_id}.name
 end
 
+---@diagnostic disable-next-line: missing-fields
 box.schema.func = {}
 box.schema.func.create = function(name, opts)
     utils.box_check_configured(2)
@@ -3148,6 +3151,7 @@ box.internal.collation.id_by_name = function(name)
     return coll.id
 end
 
+---@diagnostic disable-next-line: missing-fields
 box.schema.user = {}
 
 box.schema.user.password = function(password)
@@ -3217,8 +3221,9 @@ end
 
 -- Return opts field for user/role based on origins map.
 local function user_opts_from_origins(origins)
-    if origins[DEFAULT_ORIGIN] ~= nil and
-       next(origins, next(origins)) == nil then
+    local k = next(origins)
+    ---@diagnostic disable-next-line: redundant-parameter
+    if origins[DEFAULT_ORIGIN] ~= nil and next(origins, k) == nil then
         return nil
     end
     return {origins = origins}
@@ -3707,6 +3712,7 @@ box.schema.user.info = function(user_name)
     return info(uid, 2)
 end
 
+---@diagnostic disable-next-line: missing-fields
 box.schema.role = {}
 
 -- Note: we intentionally keep the semantics that `box.schema.*.exists(name)`
@@ -3844,6 +3850,7 @@ end
 --
 -- nice output when typing box.space in admin console
 --
+---@diagnostic disable-next-line: missing-fields
 box.space = {}
 
 local function box_space_mt(tab)
