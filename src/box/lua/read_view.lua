@@ -751,7 +751,10 @@ function read_view_index_methods_ffi:select(key, opts)
         entry = entry.next
     end
     builtin.port_destroy(port);
-    return ret, pos
+    if fetch_pos then
+        return ret, pos
+    end
+    return ret
 end
 
 local function iterator_next_luac(it)
