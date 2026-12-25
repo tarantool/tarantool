@@ -41,6 +41,13 @@ DEB_DH_SYSTEMD_START_ARGS_tarantool-common  := --no-restart-on-upgrade tarantool
 DEB_DH_STRIP_ARGS	        := -X/usr/bin/tarantool
 DPKG_EXPORT_BUILDFLAGS = 1
 
+# Since dpkg 1.21.10 (Debian 12 and newer, Ubuntu 24.04 and newer), -j no
+# longer sets MAKEFLAGS; cdbs needs DEB_BUILD_PARALLEL to pass -j to make.
+#
+# https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=905835
+# https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=505328#msg27
+DEB_BUILD_PARALLEL = yes
+
 include /usr/share/dpkg/buildflags.mk
 include /usr/share/cdbs/1/rules/debhelper.mk
 include /usr/share/cdbs/1/class/cmake.mk
