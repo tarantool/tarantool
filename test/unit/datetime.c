@@ -831,6 +831,37 @@ datetime_from_map_overflow_test(void)
 	check_plan();
 }
 
+static int
+datetime_from_timestamp_map(struct datetime *dt, long long ts)
+{
+	char buffer[64];
+	int rc = mp_format(buffer, sizeof(buffer), "{%s%lld}", "timestamp", ts);
+	fail_if(rc >= (int)sizeof(buffer));
+	return datetime_from_map(dt, buffer);
+}
+
+static void
+datetime_from_map_timestamp_range_test(void)
+{
+	plan(6);
+	header();
+
+	struct datetime dt;
+	is(datetime_from_timestamp_map(&dt, MIN_EPOCH_SECS_VALUE), 0,
+	   "min timestamp");
+	is(dt.epoch, MIN_EPOCH_SECS_VALUE, "min timestamp epoch");
+	is(datetime_from_timestamp_map(&dt, MAX_EPOCH_SECS_VALUE), 0,
+	   "max timestamp");
+	is(dt.epoch, MAX_EPOCH_SECS_VALUE, "max timestamp epoch");
+	is(datetime_from_timestamp_map(&dt, MIN_EPOCH_SECS_VALUE - 1), -1,
+	   "timestamp before min");
+	is(datetime_from_timestamp_map(&dt, MAX_EPOCH_SECS_VALUE + 1), -1,
+	   "timestamp after max");
+
+	footer();
+	check_plan();
+}
+
 static void
 snprint_test(void)
 {
@@ -868,7 +899,7 @@ snprint_test(void)
 int
 main(void)
 {
-	plan(14);
+	plan(15);
 	datetime_parse_full_ok_test();
 	datetime_parse_full_fail_test();
 	tostring_datetime_test();
@@ -882,6 +913,7 @@ main(void)
 	mp_print_test();
 	interval_from_map_test();
 	datetime_from_map_overflow_test();
+	datetime_from_map_timestamp_range_test();
 	snprint_test();
 
 	return check_plan();
