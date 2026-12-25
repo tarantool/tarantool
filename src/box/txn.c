@@ -269,16 +269,21 @@ txn_add_redo(struct txn *txn, struct txn_stmt *stmt, struct request *request)
 		row->audit_context_len = 0;
 		row->header = NULL;
 		row->header_end = NULL;
+		row->group_id = GROUP_DEFAULT;
 	}
 	/*
 	 * Group ID should be set both for requests not having a
 	 * header, and for the ones who have it. This is because
 	 * even if a request has a header, the group id could be
 	 * omitted in it, and is default - 0. Even if the space's
-	 * real group id is different.
+	 * real group id is different. A recovered NOP has no space, but
+	 * must retain its header group: a local LSN cannot acknowledge
+	 * the instance's global synchronous replication clock.
 	 */
 	struct space *space = stmt->space;
-	row->group_id = space != NULL ? space_group_id(space) : 0;
+	if (space != NULL)
+		row->group_id = space_group_id(space);
+
 	if (space != NULL && space->wal_ext != NULL)
 		space_wal_ext_process_request(space->wal_ext, stmt, request);
 	struct region *txn_region = tx_region_acquire(txn);
