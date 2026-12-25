@@ -113,8 +113,10 @@ tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 	int i, j, len;
 	int Ealternative, Oalternative;
 	enum flags flags = FLAG_NONE;
-	int century = -1;
-	int year = -1;
+	int century = 0;
+	int year = 0;
+	bool has_century = false;
+	bool has_year = false;
 	const char *ptr = fmt;
 	bool week_date = false;
 	char zonestr[TZ_NAME_MAX_LEN + 1];
@@ -163,6 +165,7 @@ tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 			i = NUM2(buf);
 
 			century = i;
+			has_century = true;
 			flags |= FLAG_YEAR;
 
 			break;
@@ -539,9 +542,12 @@ tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 
 			len = (c == 'Y' || c == 'G') ? 7 : 2;
 			i = NUM_(len, buf);
-			if (c == 'Y' || c == 'G')
+			if (c == 'Y' || c == 'G') {
 				century = i / 100;
+				has_century = true;
+			}
 			year = i % 100;
+			has_year = true;
 
 			flags |= FLAG_YEAR;
 
@@ -640,10 +646,8 @@ tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 		}
 	}
 
-	if (century != -1 || year != -1) {
-		if (year == -1)
-			year = 0;
-		if (century == -1) {
+	if (has_century || has_year) {
+		if (!has_century) {
 			if (year < 69)
 				year += 100;
 		} else

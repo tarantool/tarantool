@@ -3187,3 +3187,43 @@ pg_10363.test_tz_behavior_time_units_with_tz = function()
 end
 
 -- }}} Compat option for applying timezones test (gh-10363).
+
+-- {{{ Negative one year/century parsing test (gh-12135).
+
+local pg_12135_cases = {
+    -- Two-digit year without a century is expanded as in POSIX %y.
+    {fmt = '%g', buf = '-1', year = 1999, len = 2},
+    {fmt = '%y', buf = '-1', year = 1999, len = 2},
+    -- Two-digit year is relative to an explicit century.
+    {fmt = '%g %C', buf = '-1 1', year = 99, len = 4},
+    {fmt = '%y %C', buf = '-1 1', year = 99, len = 4},
+    -- Four-digit year -1 (century 0, year -1 in it).
+    {fmt = '%Y', buf = '-1', year = -1, len = 2},
+    {fmt = '%G', buf = '-1', year = -1, len = 2},
+    -- Four-digit year -150 (century -1, year -50 in it).
+    {fmt = '%Y', buf = '-150', year = -150, len = 4},
+    {fmt = '%G', buf = '-150', year = -150, len = 4},
+    -- Regression check: same cases for -2 value.
+    {fmt = '%g', buf = '-2', year = 1998, len = 2},
+    {fmt = '%y', buf = '-2', year = 1998, len = 2},
+    {fmt = '%g %C', buf = '-2 1', year = 98, len = 4},
+    {fmt = '%y %C', buf = '-2 1', year = 98, len = 4},
+    {fmt = '%Y', buf = '-2', year = -2, len = 2},
+    {fmt = '%G', buf = '-2', year = -2, len = 2},
+    {fmt = '%Y', buf = '-250', year = -250, len = 4},
+    {fmt = '%G', buf = '-250', year = -250, len = 4},
+}
+
+local pg_12135 = t.group('gh_12135', pg_12135_cases)
+
+-- Test -1 year/century handled as other negative values (gh-12135).
+pg_12135.test_parse_negative_one_year_century = function(cg)
+    local case = cg.params
+    local d, len = dt.parse(case.buf, {format = case.fmt})
+    t.assert_equals(len, case.len, 'expected len')
+    t.assert_equals(d.year, case.year, 'expected year')
+    t.assert_equals(d, dt.new{year = case.year},
+        'defaults for other fields')
+end
+
+-- }}} Negative one year/century parsing test (gh-12135).
