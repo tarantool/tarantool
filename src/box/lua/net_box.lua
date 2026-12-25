@@ -246,6 +246,7 @@ local urilib   = require('uri')
 local internal = require('net.box.lib')
 local trigger  = require('internal.trigger')
 local utils    = require('internal.utils')
+local tracer   = require('tracer')
 
 ---@type net.box
 ---@diagnostic disable-next-line: missing-fields
@@ -1345,8 +1346,15 @@ function remote_methods:call(func_name, args, opts)
     check_call_args(args)
     check_param_table(opts, REQUEST_OPTION_TYPES)
     args = args or {}
-    local res = self:_request('CALL', opts, nil, self._stream_id,
-                              tostring(func_name), args)
+    local res
+    if fiber._internal.get_span_id(fiber.self()) > 1 then
+        local name = tostring(func_name)
+        res = tracer.call_span(name, self._request, self, 'CALL', opts, nil,
+                               self._stream_id, name, args)
+    else
+        res = self:_request('CALL', opts, nil, self._stream_id,
+                            tostring(func_name), args)
+    end
     if type(res) ~= 'table' or opts and opts.is_async then
         return res
     end
@@ -1372,7 +1380,22 @@ function remote_methods:eval(code, args, opts)
     check_eval_args(args)
     check_param_table(opts, REQUEST_OPTION_TYPES)
     args = args or {}
-    local res = self:_request('EVAL', opts, nil, self._stream_id, code, args)
+    local res
+    if fiber._internal.get_span_id(fiber.self()) > 1 then
+        local name_span = code:gsub("^%s+", "")
+        if #name_span > 32 then
+            name_span = name_span:sub(1, 32) .. "..."
+        end
+        local newline_pos = name_span:find("\n")
+        if newline_pos then
+            name_span = name_span:sub(1, newline_pos - 1)
+            name_span = name_span .. "..."
+        end
+        res = tracer.call_span("eval: " .. name_span, self._request, self,
+                               'EVAL', opts, nil, self._stream_id, code, args)
+    else
+        res = self:_request('EVAL', opts, nil, self._stream_id, code, args)
+    end
     if type(res) ~= 'table' or opts and opts.is_async then
         return res
     end
