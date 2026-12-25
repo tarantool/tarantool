@@ -987,9 +987,7 @@ alter_space_rollback(struct trigger *trigger, void * /* event */)
 	 * constraints.
 	 */
 	space_swap_triggers(alter->new_space, alter->old_space);
-	space_reattach_constraints(alter->old_space);
-	space_pin_collations(alter->old_space);
-	space_pin_defaults(alter->old_space);
+	space_pin_dependencies(alter->old_space);
 	space_cache_replace(alter->new_space, alter->old_space);
 	SWAP(alter->new_space->sequence_path, alter->old_space->sequence_path);
 	alter_space_delete(alter);
@@ -1117,9 +1115,7 @@ alter_space_do(struct txn_stmt *stmt, struct alter_space *alter)
 	 */
 	space_finish_alter(alter->old_space, alter->new_space);
 	space_cache_replace(alter->old_space, alter->new_space);
-	space_detach_constraints(alter->old_space);
-	space_unpin_collations(alter->old_space);
-	space_unpin_defaults(alter->old_space);
+	space_unpin_dependencies(alter->old_space);
 	/*
 	 * Install transaction commit/rollback triggers to either
 	 * finish or rollback the DDL depending on the results of
@@ -1796,9 +1792,7 @@ on_drop_space_rollback(struct trigger *trigger, void *event)
 	(void) event;
 	struct space *space = (struct space *)trigger->data;
 	space_cache_replace(NULL, space);
-	space_reattach_constraints(space);
-	space_pin_collations(space);
-	space_pin_defaults(space);
+	space_pin_dependencies(space);
 	return 0;
 }
 
@@ -2399,14 +2393,7 @@ on_replace_dd_space(struct trigger * /* trigger */, void *event)
 				 "the space is a system space");
 			return -1;
 		}
-		/**
-		 * We need to unpin spaces that are referenced by deleted one.
-		 * Let's detach space constraints - they will be deleted
-		 * on commit or reattached on rollback.
-		 */
-		space_detach_constraints(old_space);
-		space_unpin_collations(old_space);
-		space_unpin_defaults(old_space);
+		space_unpin_dependencies(old_space);
 		/**
 		 * The space must be deleted from the space
 		 * cache right away to achieve linearisable

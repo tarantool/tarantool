@@ -328,41 +328,16 @@ void
 space_remove_temporary_triggers(struct space *space);
 
 /**
- * Detach constraints from space. They can be reattached or deleted then.
+ * Restore the space's dependencies on rollback.
  */
 void
-space_detach_constraints(struct space *space);
+space_pin_dependencies(struct space *space);
 
 /**
- * Reattach space constraints.
+ * Release the space's dependencies before ALTER or DROP commits.
  */
 void
-space_reattach_constraints(struct space *space);
-
-/**
- * Pin in cache the collation identifiers that are referenced by space format
- * and/or indexes, so that they can't be deleted.
- */
-void
-space_pin_collations(struct space *space);
-
-/**
- * Unpin collation identifiers.
- */
-void
-space_unpin_collations(struct space *space);
-
-/**
- * Pin functional default field values in cache, so that they can't be deleted.
- */
-void
-space_pin_defaults(struct space *space);
-
-/**
- * Unpin functional default field values.
- */
-void
-space_unpin_defaults(struct space *space);
+space_unpin_dependencies(struct space *space);
 
 /** Initialize a base space instance. */
 int

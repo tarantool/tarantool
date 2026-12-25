@@ -53,6 +53,18 @@ void
 space_upgrade_def_delete(struct space_upgrade_def *def);
 
 /**
+ * Pins the space upgrade function.
+ */
+void
+space_pin_upgrade_func(struct space *space);
+
+/**
+ * Unpins the space upgrade function if it is still pinned.
+ */
+void
+space_unpin_upgrade_func(struct space *space);
+
+/**
  * Deletes a space upgrade state.
  */
 static inline void
