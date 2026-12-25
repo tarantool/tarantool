@@ -96,46 +96,154 @@ src_list_from_ast(struct Parse *parser, struct ast_source_list *list)
 	return res;
 }
 
-struct ast_select *
-ast_select_new(struct region *region)
+struct ast_select_core *
+ast_select_core_new(struct region *region)
 {
-	struct ast_select *res = xregion_alloc_object(region, typeof(*res));
+	struct ast_select_core *res =
+		xregion_alloc_object(region, typeof(*res));
 	memset(res, 0, sizeof(*res));
-	rlist_create(&res->link);
 	res->op = TK_SELECT;
 	return res;
 }
 
+struct ast_select *
+ast_select_new(struct region *region, struct ast_select_core *core)
+{
+	struct ast_select *res = xregion_alloc_object(region, typeof(*res));
+	memset(res, 0, sizeof(*res));
+	stailq_create(&res->parts);
+	stailq_add_tail_entry(&res->parts, core, link);
+	return res;
+}
+
+void
+ast_select_append(struct ast_select *select, struct ast_select_core *core,
+		  uint8_t op)
+{
+	core->op = op;
+	stailq_add_tail_entry(&select->parts, core, link);
+}
+
+struct ast_row_list *
+ast_row_list_append(struct region *region, struct ast_row_list *list,
+		    struct ast_expr_list *values)
+{
+	if (list == NULL) {
+		list = xregion_alloc_object(region, typeof(*list));
+		stailq_create(&list->head);
+		list->len = 0;
+	}
+	struct ast_row *row = xregion_alloc_object(region, typeof(*row));
+	row->values = values;
+	stailq_add_tail_entry(&list->head, row, link);
+	list->len++;
+	return list;
+}
+
 /**
- * Build single `struct Select` object from `struct ast_select` object.
+ * Build single `struct Select` object from a part of a SELECT.
  *
  * Return NULL on error.
  */
 static struct Select *
-select_from_ast_single(struct Parse *parser, struct ast_select *select)
+select_from_ast_single(struct Parse *parser, struct ast_select_core *core)
 {
-	if (select->op != TK_SELECT && select->op != TK_ALL)
-		parser->hasCompound = 1;
-	struct SrcList *list = src_list_from_ast(parser, select->sources);
-	struct Expr *where = expr_from_ast(parser, select->where);
-	struct Expr *having = expr_from_ast(parser, select->having);
-	struct Expr *limit = expr_from_ast(parser, select->limit);
-	struct Expr *offset = expr_from_ast(parser, select->offset);
-	struct ExprList *columns = expr_list_from_ast(parser, select->columns);
-	struct ExprList *group_by = expr_list_from_ast(parser,
-						       select->group_by);
-	struct ExprList *order_by = expr_list_from_ast(parser,
-						       select->order_by);
+	struct SrcList *list = src_list_from_ast(parser, core->sources);
+	struct Expr *where = expr_from_ast(parser, core->where);
+	struct Expr *having = expr_from_ast(parser, core->having);
+	struct ExprList *columns = expr_list_from_ast(parser, core->columns);
+	struct ExprList *group_by = expr_list_from_ast(parser, core->group_by);
 	struct Select *res = sqlSelectNew(parser, columns, list, where,
-					  group_by, having, order_by,
-					  select->flags, limit, offset);
-	res->op = select->op;
-	res->pWith = with_from_ast(parser, select->with);
+					  group_by, having, NULL, core->flags,
+					  NULL, NULL);
+	res->op = core->op;
 	if (parser->is_aborted) {
 		sql_select_delete(res);
 		return NULL;
 	}
 	return res;
+}
+
+/**
+ * Build `struct Select` object from a row of VALUES.
+ *
+ * Return NULL on error.
+ */
+static struct Select *
+select_from_ast_row(struct Parse *parser, struct ast_row *row, uint8_t op,
+		    uint32_t flags)
+{
+	struct ExprList *columns = expr_list_from_ast(parser, row->values);
+	struct Select *res = sqlSelectNew(parser, columns, NULL, NULL, NULL,
+					  NULL, NULL, flags, NULL, NULL);
+	res->op = op;
+	if (parser->is_aborted) {
+		sql_select_delete(res);
+		return NULL;
+	}
+	return res;
+}
+
+/**
+ * Return true if VALUES @a values, which is a part of @a select, is converted
+ * to a subquery. The rows of VALUES are merged into the compound SELECT only
+ * if VALUES is the first part, and ORDER BY and LIMIT are not supported by
+ * the loop coding the rows of VALUES which is the whole SELECT, see
+ * multiSelectValues().
+ */
+static bool
+ast_values_is_subquery(struct ast_select *select,
+		       struct ast_select_core *values)
+{
+	if (values->rows->len == 1)
+		return false;
+	if (values != ast_select_first(select))
+		return true;
+	return values == ast_select_last(select) &&
+	       (select->order_by != NULL || select->limit != NULL);
+}
+
+/**
+ * Build `SELECT * FROM (VALUES ...)` from VALUES with several rows, see
+ * ast_values_is_subquery().
+ *
+ * Return NULL on error.
+ */
+static struct Select *
+select_from_values_subquery(struct Parse *parser,
+			    struct ast_select_core *values)
+{
+	struct ast_select_core core = *values;
+	core.op = TK_SELECT;
+	struct ast_select alone;
+	memset(&alone, 0, sizeof(alone));
+	stailq_create(&alone.parts);
+	stailq_add_tail_entry(&alone.parts, &core, link);
+	struct Select *subquery = select_from_ast(parser, &alone);
+	if (subquery == NULL)
+		return NULL;
+	struct Token alias = {0};
+	struct SrcList *list = sqlSrcListAppendFromTerm(NULL, NULL, &alias,
+							subquery, NULL, NULL,
+							false);
+	struct Select *res = sqlSelectNew(parser, NULL, list, NULL, NULL, NULL,
+					  NULL, 0, NULL, NULL);
+	res->op = values->op;
+	return res;
+}
+
+/**
+ * Append @a select to the chain of parts of a compound SELECT ending with
+ * @a prior. Return @a select.
+ */
+static struct Select *
+select_append_part(struct Select *prior, struct Select *select)
+{
+	if (prior != NULL) {
+		select->pPrior = prior;
+		prior->pNext = select;
+	}
+	return select;
 }
 
 struct Select *
@@ -143,45 +251,69 @@ select_from_ast(struct Parse *parser, struct ast_select *select)
 {
 	if (select == NULL)
 		return NULL;
-	/*
-	 * Convert the compound parts from left to right, so that anonymous bind
-	 * variables ("?") are numbered in the order they appear in the query.
-	 */
-	struct Select *prior = NULL;
-	struct ast_select *part;
-	int count = 1;
-	rlist_foreach_entry(part, &select->link, link) {
-		struct Select *cur = select_from_ast_single(parser, part);
-		if (parser->is_aborted) {
-			sql_select_delete(prior);
-			return NULL;
+	bool is_alone = ast_select_first(select) == ast_select_last(select);
+	uint32_t compound = is_alone ? 0 : SF_Compound;
+	struct Select *res = NULL;
+	int count = 0;
+	struct ast_select_core *core;
+	stailq_foreach_entry(core, &select->parts, link) {
+		if (core->op != TK_SELECT && core->op != TK_ALL)
+			parser->hasCompound = 1;
+		if (core->rows == NULL) {
+			struct Select *cur =
+				select_from_ast_single(parser, core);
+			if (cur == NULL)
+				goto error;
+			cur->selFlags |= compound;
+			res = select_append_part(res, cur);
+			count++;
+		} else if (ast_values_is_subquery(select, core)) {
+			struct Select *cur =
+				select_from_values_subquery(parser, core);
+			if (cur == NULL)
+				goto error;
+			cur->selFlags |= compound;
+			res = select_append_part(res, cur);
+			count++;
+		} else {
+			uint32_t flags = core->flags | SF_Values | compound;
+			if (core->rows->len > 1)
+				flags |= SF_Compound;
+			uint8_t op = core->op;
+			struct ast_row *row;
+			stailq_foreach_entry(row, &core->rows->head, link) {
+				struct Select *cur =
+					select_from_ast_row(parser, row, op,
+							    flags);
+				if (cur == NULL)
+					goto error;
+				res = select_append_part(res, cur);
+				op = TK_ALL;
+				count++;
+			}
+			/* Rows are coded by a loop, see multiSelectValues(). */
+			if (is_alone && core->rows->len > 1)
+				res->selFlags |= SF_MultiValue;
 		}
-		if (prior != NULL) {
-			cur->pPrior = prior;
-			prior->pNext = cur;
-		}
-		prior = cur;
-		count++;
 	}
-	struct Select *res = select_from_ast_single(parser, select);
-	if (parser->is_aborted) {
-		sql_select_delete(prior);
-		return NULL;
-	}
-	if (prior != NULL) {
-		res->pPrior = prior;
-		prior->pNext = res;
-	}
+	res->pOrderBy = expr_list_from_ast(parser, select->order_by);
+	res->pLimit = expr_from_ast(parser, select->limit);
+	res->pOffset = expr_from_ast(parser, select->offset);
+	res->pWith = with_from_ast(parser, select->with);
+	if (parser->is_aborted)
+		goto error;
 	if ((res->selFlags & SF_MultiValue) == 0 &&
 	    count > SQL_MAX_COMPOUND_SELECT) {
 		diag_set(ClientError, ER_SQL_PARSER_LIMIT, "The number of "
 			 "UNION or EXCEPT or INTERSECT operations", count,
 			 SQL_MAX_COMPOUND_SELECT);
 		parser->is_aborted = true;
-		sql_select_delete(res);
-		return NULL;
+		goto error;
 	}
 	return res;
+error:
+	sql_select_delete(res);
+	return NULL;
 }
 
 struct ast_with_list *
@@ -274,28 +406,35 @@ ast_expr_list_height(struct ast_expr_list *list)
 static uint32_t
 ast_select_height(struct ast_select *select)
 {
-	uint32_t height = 0;
-	struct ast_select *part = select;
-	do {
-		uint32_t local_height = ast_expr_list_height(part->columns);
+	uint32_t height = ast_expr_list_height(select->order_by);
+	if (select->limit != NULL && select->limit->height > height)
+		height = select->limit->height;
+	if (select->offset != NULL && select->offset->height > height)
+		height = select->offset->height;
+	struct ast_select_core *core;
+	stailq_foreach_entry(core, &select->parts, link) {
+		uint32_t local_height = ast_expr_list_height(core->columns);
 		if (local_height > height)
 			height = local_height;
-		local_height = ast_expr_list_height(part->group_by);
+		/* FROM is not counted, see ast_values_is_subquery(). */
+		if (core->rows != NULL &&
+		    !ast_values_is_subquery(select, core)) {
+			struct ast_row *row;
+			stailq_foreach_entry(row, &core->rows->head, link) {
+				local_height =
+					ast_expr_list_height(row->values);
+				if (local_height > height)
+					height = local_height;
+			}
+		}
+		local_height = ast_expr_list_height(core->group_by);
 		if (local_height > height)
 			height = local_height;
-		local_height = ast_expr_list_height(part->order_by);
-		if (local_height > height)
-			height = local_height;
-		if (part->where != NULL && part->where->height > height)
-			height = part->where->height;
-		if (part->having != NULL && part->having->height > height)
-			height = part->having->height;
-		if (part->limit != NULL && part->limit->height > height)
-			height = part->limit->height;
-		if (part->offset != NULL && part->offset->height > height)
-			height = part->offset->height;
-		part = rlist_next_entry(part, link);
-	} while (part != select);
+		if (core->where != NULL && core->where->height > height)
+			height = core->where->height;
+		if (core->having != NULL && core->having->height > height)
+			height = core->having->height;
+	}
 	return height;
 }
 
@@ -310,12 +449,13 @@ ast_expr_new_leaf(struct region *region, uint8_t op, const char *str,
 }
 
 struct ast_expr *
-ast_expr_new_var(struct region *region, uint8_t op, const char *str,
+ast_expr_new_var(struct sql_parser_context *ctx, uint8_t op, const char *str,
 		 uint32_t len)
 {
-	struct ast_expr *expr = ast_expr_new(region, op, AST_EXPR_VAL);
-	expr->val.str = str;
-	expr->val.len = len;
+	struct ast_expr *expr = ast_expr_new(ctx->region, op, AST_EXPR_VAR);
+	expr->var.str = str;
+	expr->var.len = len;
+	stailq_add_tail_entry(&ctx->vars, expr, var.link);
 	return expr;
 }
 
@@ -602,39 +742,20 @@ expr_leaf(struct ast_expr *expr, enum field_type type)
 	return res;
 }
 
-/**
- * Build a `struct Expr` for a bound variable.
- *
- * Return NULL on error.
- */
+/** Build a `struct Expr` for a bound variable. */
 static struct Expr *
-expr_var(struct Parse *parser, struct ast_expr *expr)
+expr_var(struct ast_expr *expr)
 {
-	assert(expr->type == AST_EXPR_VAL);
+	assert(expr->type == AST_EXPR_VAR);
 	struct Token t;
-	t.z = expr->val.str;
-	t.n = expr->val.len;
+	t.z = expr->var.str;
+	t.n = expr->var.len;
 	t.isReserved = false;
-	/*
-	 * The check exists only for the `:` case,
-	 * because the other variants (`@`, `#`, `?`, `$`)
-	 * are checked during tokenization.
-	 */
-	if (expr->val.str[0] == ':' && (IdChar(expr->val.str[1]) == 0)) {
-		diag_set(ClientError, ER_SQL_PARSER_GENERIC,
-			 tt_sprintf("Wrong bind variable name '%.*s'",
-				    expr->val.len, expr->val.str));
-		parser->is_aborted = true;
-		return NULL;
-	}
 	struct Expr *res = sql_expr_new_dequoted(expr->op, &t);
 	res->type = FIELD_TYPE_BOOLEAN;
 	res->flags |= EP_Leaf;
-	sqlExprAssignVarNumber(parser, res, expr->val.len);
-	if (parser->is_aborted) {
-		sql_expr_delete(res);
-		return NULL;
-	}
+	res->iColumn = expr->var.num;
+	res->var_base = expr->var.base;
 	return res;
 }
 
@@ -887,7 +1008,7 @@ expr_from_ast(struct Parse *parser, struct ast_expr *expr)
 	case TK_VAR_ANON:
 	case TK_VAR_NUM:
 	case TK_VAR_NAME:
-		res = expr_var(parser, expr);
+		res = expr_var(expr);
 		break;
 	case TK_AND:
 	case TK_OR:
@@ -1300,5 +1421,97 @@ sql_ast_new(struct region *region)
 {
 	struct sql_ast *res = xregion_alloc_object(region, typeof(*res));
 	memset(res, 0, sizeof(*res));
+	stailq_create(&res->vars);
 	return res;
+}
+
+/**
+ * Number a bound variable. Return 0 on success, -1 with the diag set on error.
+ *
+ * An anonymous variable "?" gets an offset from the preceding named variable,
+ * or the next sequential number if there is no such variable. A variable
+ * "$nnn" gets the number "nnn". A named variable ":aaa", "@aaa" or "#aaa" gets
+ * the number 0: its actual position is the position of the parameter with the
+ * matching name, found at runtime.
+ */
+static int
+ast_var_number(struct Parse *parser, struct ast_expr *var)
+{
+	const char *str = var->var.str;
+	uint32_t len = var->var.len;
+	if (len == 1) {
+		assert(str[0] == '?');
+		int num = parser->var.offset;
+		var->var.num = num;
+		var->var.base = parser->var.pos;
+		if (num + parser->var.pos > parser->nVar)
+			parser->nVar = num + parser->var.pos;
+		parser->var.offset++;
+		return 0;
+	}
+	if (str[0] == '$') {
+		int64_t num;
+		bool is_neg;
+		bool is_ok = sql_atoi64(&str[1], &num, &is_neg, len - 1) == 0;
+		if (is_neg || num < 1) {
+			diag_set(ClientError, ER_SQL_PARSER_GENERIC,
+				 "Index of binding slots must start from 1");
+			return -1;
+		}
+		if (!is_ok || num > SQL_BIND_PARAMETER_MAX) {
+			diag_set(ClientError, ER_SQL_BIND_PARAMETER_MAX,
+				 SQL_BIND_PARAMETER_MAX);
+			return -1;
+		}
+		var->var.num = num;
+		var->var.base = 0;
+		parser->var.pos = 0;
+		parser->var.offset = num + 1;
+		if (num > parser->nVar)
+			parser->nVar = num;
+		if (sqlVListNameToNum(parser->pVList, str, len) == 0) {
+			parser->pVList = sqlVListAdd(parser->pVList, str, len,
+						     num);
+		}
+		return 0;
+	}
+	/*
+	 * The check exists only for the `:` case, because the other variants
+	 * (`@`, `#`, `?`, `$`) are checked during tokenization.
+	 */
+	if (str[0] == ':' && IdChar(str[1]) == 0) {
+		diag_set(ClientError, ER_SQL_PARSER_GENERIC,
+			 tt_sprintf("Wrong bind variable name '%.*s'", len,
+				    str));
+		return -1;
+	}
+	int pos = sqlVListNameToNum(parser->pVList, str, len);
+	if (pos == 0) {
+		pos = ++parser->nVar;
+		parser->pVList = sqlVListAdd(parser->pVList, str, len, pos);
+	}
+	var->var.num = 0;
+	var->var.base = pos;
+	parser->var.offset = 1;
+	parser->var.pos = pos;
+	return 0;
+}
+
+int
+sql_ast_number_vars(struct Parse *parser, struct sql_ast *ast)
+{
+	struct ast_expr *var;
+	stailq_foreach_entry(var, &ast->vars, var.link) {
+		if (ast_var_number(parser, var) != 0)
+			goto error;
+		if (var->var.num > SQL_BIND_PARAMETER_MAX) {
+			diag_set(ClientError, ER_SQL_BIND_PARAMETER_MAX,
+				 SQL_BIND_PARAMETER_MAX);
+			goto error;
+		}
+	}
+	return 0;
+error:
+	parser->is_aborted = true;
+	return -1;
 }

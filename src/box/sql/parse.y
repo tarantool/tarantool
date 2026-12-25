@@ -76,17 +76,6 @@
  */
 #define PARSER_ERROR_CHECK && ! ctx->is_aborted
 
-/*
-** An instance of this structure holds information about the
-** LIMIT clause of a SELECT statement.
-*/
-struct LimitVal {
-  /** The LIMIT expression. NULL if there is no limit. */
-  struct ast_expr *limit;
-  /** The OFFSET expression. NULL if there is no offset. */
-  struct ast_expr *offset;
-};
-
 } // end %include
 
 // Input is a single SQL command
@@ -468,30 +457,40 @@ cmd(A) ::= select(X). {
 }
 
 %type select {struct ast_select *}
+%type select_ordered {struct ast_select *}
+%type select_core {struct ast_select *}
 %type selectnowith {struct ast_select *}
-%type oneselect {struct ast_select *}
+%type oneselect {struct ast_select_core *}
 
-select(A) ::= with(W) selectnowith(X). {
+select(A) ::= select_ordered(A).
+select(A) ::= select_ordered(A) LIMIT expr(X). {
+  A->limit = X;
+}
+select(A) ::= select_ordered(A) LIMIT expr(X) OFFSET expr(Y). {
+  A->limit = X;
+  A->offset = Y;
+}
+select(A) ::= select_ordered(A) LIMIT expr(X) COMMA expr(Y). {
+  A->offset = X;
+  A->limit = Y;
+}
+
+select_ordered(A) ::= select_core(A).
+select_ordered(A) ::= select_core(A) ORDER BY sortlist(X). {
+  A->order_by = X;
+}
+
+select_core(A) ::= with(W) selectnowith(X). {
   A = X;
   A->with = W;
 }
 
-selectnowith(A) ::= oneselect(A).
+selectnowith(A) ::= oneselect(X). {
+  A = ast_select_new(ctx->region, X);
+}
 
-selectnowith(A) ::= selectnowith(X) multiselect_op(Y) oneselect(Z).  {
-  A = Z;
-  if (!rlist_empty(&Z->link)) {
-    struct ast_source *new = ast_source_new(ctx->region);
-    new->select = Z;
-    A = ast_select_new(ctx->region);
-    A->sources = ast_source_list_append(ctx->region, NULL, new);
-  }
-  A->op = Y;
-  A->flags |= SF_Compound;
-  A->flags &= ~SF_MultiValue;
-  X->flags |= SF_Compound;
-  X->flags &= ~SF_MultiValue;
-  rlist_add(&X->link, &A->link);
+selectnowith(A) ::= selectnowith(A) multiselect_op(Y) oneselect(Z).  {
+  ast_select_append(A, Z, Y);
 }
 %type multiselect_op {uint8_t}
 multiselect_op(A) ::= UNION(OP).             {A = @OP; /*A-overwrites-OP*/}
@@ -499,34 +498,24 @@ multiselect_op(A) ::= UNION ALL.             {A = TK_ALL;}
 multiselect_op(A) ::= EXCEPT|INTERSECT(OP).  {A = @OP; /*A-overwrites-OP*/}
 
 oneselect(A) ::= SELECT distinct(D) select_list(W) from(X) where_opt(Y)
-                 groupby_opt(P) having_opt(Q) orderby_opt(Z) limit_opt(L). {
-  A = ast_select_new(ctx->region);
+                 groupby_opt(P) having_opt(Q). {
+  A = ast_select_core_new(ctx->region);
   A->columns = W;
   A->sources = X;
   A->where = Y;
   A->group_by = P;
   A->having = Q;
-  A->order_by = Z;
   A->flags = D;
-  A->limit = L.limit;
-  A->offset = L.offset;
 }
 oneselect(A) ::= values(A).
 
-%type values {struct ast_select *}
+%type values {struct ast_select_core *}
 values(A) ::= VALUES LP nexprlist(X) RP. {
-  A = ast_select_new(ctx->region);
-  A->columns = X;
-  A->flags = SF_Values;
+  A = ast_select_core_new(ctx->region);
+  A->rows = ast_row_list_append(ctx->region, NULL, X);
 }
-values(A) ::= values(X) COMMA LP exprlist(Y) RP. {
-  X->flags |= SF_Compound;
-  X->flags &= ~SF_MultiValue;
-  A = ast_select_new(ctx->region);
-  A->columns = Y;
-  A->flags = SF_Values|SF_MultiValue|SF_Compound;
-  A->op = TK_ALL;
-  rlist_add(&X->link, &A->link);
+values(A) ::= values(A) COMMA LP exprlist(Y) RP. {
+  A->rows = ast_row_list_append(ctx->region, A->rows, Y);
 }
 
 // The "distinct" nonterminal is true (1) if the DISTINCT keyword is
@@ -625,12 +614,12 @@ source_list(A) ::= LP source_list(F) RP as(Z). {
     new->select = old->select;
     A = ast_source_list_append(ctx->region, NULL, new);
   } else {
-    struct ast_select *subquery = ast_select_new(ctx->region);
-    subquery->sources = F;
-    subquery->flags = SF_NestedFrom;
+    struct ast_select_core *core = ast_select_core_new(ctx->region);
+    core->sources = F;
+    core->flags = SF_NestedFrom;
     struct ast_source *src = ast_source_new(ctx->region);
     src->alias = Z;
-    src->select = subquery;
+    src->select = ast_select_new(ctx->region, core);
     A = ast_source_list_append(ctx->region, NULL, src);
   }
 }
@@ -654,12 +643,12 @@ source_list(A) ::= source_list(X) joinop(Y) LP source_list(F) RP as(Z) on_opt(N)
     new->join_using = U;
     A = ast_source_list_append(ctx->region, X, new);
   } else {
-    struct ast_select *subquery = ast_select_new(ctx->region);
-    subquery->sources = F;
-    subquery->flags = SF_NestedFrom;
+    struct ast_select_core *core = ast_select_core_new(ctx->region);
+    core->sources = F;
+    core->flags = SF_NestedFrom;
     struct ast_source *src = ast_source_new(ctx->region);
     src->alias = Z;
-    src->select = subquery;
+    src->select = ast_select_new(ctx->region, core);
     src->join_type = Y;
     src->join_on = N;
     src->join_using = U;
@@ -740,10 +729,6 @@ indexed_opt(A) ::= NOT INDEXED.      {A.z=0; A.n=1;}
 using_opt(U) ::= USING LP idlist(L) RP.  {U = L;}
 using_opt(U) ::= .                        {U = 0;}
 
-%type orderby_opt {struct ast_expr_list *}
-orderby_opt(A) ::= .                          {A = 0;}
-orderby_opt(A) ::= ORDER BY sortlist(X).      {A = X;}
-
 %type sortlist {struct ast_expr_list *}
 sortlist(A) ::= sortlist(A) COMMA expr(Y) sortorder(Z). {
   A = ast_expr_list_append(ctx->region, A, Y);
@@ -783,24 +768,6 @@ having_opt(A) ::= HAVING expr(X). {
   A = X;
 }
 
-%type limit_opt {struct LimitVal}
-
-limit_opt(A) ::= . {
-  A.limit = NULL;
-  A.offset = NULL;
-}
-limit_opt(A) ::= LIMIT expr(X). {
-  A.limit = X;
-  A.offset = NULL;
-}
-limit_opt(A) ::= LIMIT expr(X) OFFSET expr(Y). {
-  A.limit = X;
-  A.offset = Y;
-}
-limit_opt(A) ::= LIMIT expr(X) COMMA expr(Y). {
-  A.offset = X;
-  A.limit = Y;
-}
 
 /////////////////////////// The DELETE statement /////////////////////////////
 //
@@ -939,10 +906,10 @@ expr(A) ::= nm(X) DOT nm(Y). {
   A = ast_expr_new_binary(ctx->region, TK_DOT, left, right);
 }
 expr(A) ::= VAR_ANON|VAR_NUM|VAR_NAME(X). {
-  A = ast_expr_new_var(ctx->region, @X, X.z, X.n);
+  A = ast_expr_new_var(ctx, @X, X.z, X.n);
 }
 expr(A) ::= COLON(X) id(Y). {
-  A = ast_expr_new_var(ctx->region, TK_VAR_NAME, X.z, (Y.z - X.z) + Y.n);
+  A = ast_expr_new_var(ctx, TK_VAR_NAME, X.z, (Y.z - X.z) + Y.n);
 }
 expr(A) ::= expr(X) COLLATE id(C). {
   A = ast_expr_new_collate(ctx->region, X, &C);
@@ -1111,15 +1078,17 @@ expr(A) ::= expr(X) NOT IN LP select(Y) RP. {
 expr(A) ::= expr(X) IN nm(Y). {
   struct ast_source *src = ast_source_new(ctx->region);
   src->name = Y;
-  struct ast_select *select = ast_select_new(ctx->region);
-  select->sources = ast_source_list_append(ctx->region, NULL, src);
+  struct ast_select_core *core = ast_select_core_new(ctx->region);
+  core->sources = ast_source_list_append(ctx->region, NULL, src);
+  struct ast_select *select = ast_select_new(ctx->region, core);
   A = ast_expr_new_in(ctx->region, X, NULL, select);
 }
 expr(A) ::= expr(X) NOT IN nm(Y). {
   struct ast_source *src = ast_source_new(ctx->region);
   src->name = Y;
-  struct ast_select *select = ast_select_new(ctx->region);
-  select->sources = ast_source_list_append(ctx->region, NULL, src);
+  struct ast_select_core *core = ast_select_core_new(ctx->region);
+  core->sources = ast_source_list_append(ctx->region, NULL, src);
+  struct ast_select *select = ast_select_new(ctx->region, core);
   struct ast_expr *in = ast_expr_new_in(ctx->region, X, NULL, select);
   A = ast_expr_new_unary(ctx->region, TK_NOT, in);
 }
