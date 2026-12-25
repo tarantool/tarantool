@@ -700,6 +700,11 @@ memtx_space_execute_delete_range(struct space *space, struct txn *txn,
 				 struct request *request)
 {
 	struct memtx_space *memtx_space = (struct memtx_space *)space;
+	if (space_is_system(space)) {
+		diag_set(ClientError, ER_UNSUPPORTED, "Engine 'memtx'",
+			 "delete_range() on system space");
+		return -1;
+	}
 	/*
 	 * It might so happen that during WAL recovery secondary indexes of the
 	 * space are not yet built (it's been deyaled up until the recovery has

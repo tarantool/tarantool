@@ -101,6 +101,25 @@ g.test_unsupported_indexes = function(cg)
     end)
 end
 
+-- Test range delete is not supported on system spaces.
+g.test_system_space = function(cg)
+    cg.server:exec(function()
+        for _, name in ipairs({'_cluster', '_space'}) do
+            local s = box.space[name]
+            local count = s:count()
+            local err = {
+                type = 'ClientError',
+                message = "Engine 'memtx' does not support" ..
+                          " delete_range() on system space",
+            }
+            t.assert_error_covers(err, s.delete_range, s, {1}, {100})
+            -- An empty range is rejected too.
+            t.assert_error_covers(err, s.delete_range, s, {1000}, {2000})
+            t.assert_equals(s:count(), count)
+        end
+    end)
+end
+
 -- Test the API misusage.
 g.test_schema_checks = function(cg)
     cg.server:exec(function()
