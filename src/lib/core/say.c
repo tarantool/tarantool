@@ -1278,7 +1278,58 @@ format_syslog_header_rfc5424(char *buf, int len, int level,
  * some situations and set SAY_BUF_LEN_MAX to 16k for now.
  */
 enum { SAY_BUF_LEN_MAX = 16 * 1024 };
+
+#ifdef ENABLE_ASAN
+#include <sanitizer/asan_interface.h>
+
+/*
+ * In order to properly detect overflow with ASAN, buffer should
+ * start at 8-byte boundary and reserve for redzone at least one
+ * 8-byte block aligned at 8-byte boundary.
+ */
+enum { SAY_BUF_EX_LEN_MAX = (DIV_ROUND_UP(SAY_BUF_LEN_MAX, 8) + 1) * 8 };
+
+static alignas(8) __thread char say_buf_ex[SAY_BUF_EX_LEN_MAX];
+
+static pthread_key_t say_buf_key;
+static pthread_once_t say_buf_once = PTHREAD_ONCE_INIT;
+
+static void
+say_buf_cleanup(void *ptr)
+{
+	ASAN_UNPOISON_MEMORY_REGION(ptr, sizeof(say_buf_ex));
+}
+
+static void
+say_buf_init(void)
+{
+	tt_pthread_key_create(&say_buf_key, say_buf_cleanup);
+}
+
+/**
+ * Obtain the log buffer prepared for overflow detection.
+ * Upon first access the "redzone" is marked as inaccessible
+ * ("poisoned") and callback is configured to remove this marking
+ * once the thread is completed/cancelled.
+ */
+static inline char *
+get_say_buf(void)
+{
+	tt_pthread_once(&say_buf_once, say_buf_init);
+	if (tt_pthread_getspecific(say_buf_key) == NULL) {
+		ASAN_POISON_MEMORY_REGION(say_buf_ex + SAY_BUF_LEN_MAX,
+					  sizeof(say_buf_ex) - SAY_BUF_LEN_MAX);
+		tt_pthread_setspecific(say_buf_key, &say_buf_ex);
+	}
+	return say_buf_ex;
+}
+
+#define say_buf get_say_buf()
+
+#else /* ifndef ENABLE_ASAN */
 static __thread char say_buf[SAY_BUF_LEN_MAX];
+#endif /* ifndef ENABLE_ASAN */
+
 /** Whether the environment permits colors, or -1 if not checked yet. */
 static __thread int log_color_enabled = -1;
 /** Temporarily suppress colors in the current thread. */
