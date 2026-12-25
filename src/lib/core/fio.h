@@ -49,7 +49,9 @@ const char *
 fio_filename(int fd);
 
 /**
- * Flush file data and metadata, including the device write cache on macOS.
+ * Flush file data and metadata. On macOS, also flush the device write cache,
+ * falling back to fsync() if a character device does not support full
+ * synchronization.
  * Return 0 on success, or -1 and set errno on failure.
  */
 int
@@ -57,7 +59,7 @@ fio_fsync(int fd);
 
 /**
  * Flush file data and metadata needed to retrieve it. On macOS, perform
- * the same full synchronization as fio_fsync().
+ * the same synchronization as fio_fsync().
  * Return 0 on success, or -1 and set errno on failure.
  */
 int
@@ -250,4 +252,3 @@ fio_batch_write(struct fio_batch *batch, int fd);
 #endif /* defined(__cplusplus) */
 
 #endif /* TARANTOOL_LIB_CORE_FIO_H_INCLUDED */
-

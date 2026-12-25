@@ -31,7 +31,6 @@
 #include "wal.h"
 
 #include "fiber.h"
-#include "fio.h"
 #include "errinj.h"
 #include "error.h"
 #include "exception.h"
@@ -476,6 +475,7 @@ wal_writer_create(struct wal_writer *writer, enum wal_mode wal_mode,
 
 	struct xlog_opts opts = xlog_opts_default;
 	opts.sync_is_async = true;
+	opts.sync_on_batch = wal_mode == WAL_FSYNC;
 	xdir_create(&writer->wal_dir, wal_dirname, "XLOG", instance_uuid,
 		    &opts);
 	writer->wal_dir.force_recovery = true;
@@ -1418,6 +1418,14 @@ wal_write_to_disk(struct cmsg *msg)
 	}
 
 done:
+	/*
+	 * Even on partial success, sync the written prefix before acknowledging
+	 * it. On sync failure, keep the records and stop: WAL readers may have
+	 * seen them, so their LSNs must not be reused.
+	 */
+	if (last_committed != NULL &&
+	    xlog_sync_for_write(&writer->current_wal) != 0)
+		panic("WAL: %s", diag_last_error(diag_get())->errmsg);
 	error = diag_last_error(diag_get());
 	if (error) {
 		/* Until we can pass the error to tx, log it and clear. */
