@@ -446,6 +446,39 @@ g.test_background_index_build_errinj = function(cg)
     end)
 end
 
+-- Test the iterator is freed when the range delete fails.
+g.test_error_path_iterator_leak = function(cg)
+    t.tarantool.skip_if_not_debug()
+    cg.server:exec(function()
+        local errinj = box.error.injection
+        local s = box.schema.space.create('test')
+        s:create_index('pk')
+        local payload = string.rep('x', 900 * 1024)
+        s:insert({1})
+        s:insert({2, payload})
+        collectgarbage('collect')
+        local mem_before = box.info.memory().data
+
+        -- Fail the deletion of the second tuple when the iterator is positioned
+        -- at it. The leaked iterator references the tuple, so the memory stays
+        -- allocated after the space is dropped.
+        errinj.set('ERRINJ_INDEX_OOM_COUNTDOWN', 1)
+        local ok, err = pcall(s.delete_range, s, {}, {})
+        errinj.set('ERRINJ_INDEX_OOM_COUNTDOWN', -1)
+        errinj.set('ERRINJ_INDEX_OOM', false)
+        t.assert_not(ok)
+        t.assert_equals(err:unpack().type, 'OutOfMemory')
+        t.assert_equals(s:len(), 2)
+
+        s:drop()
+        -- The space tuples are freed in the background.
+        t.helpers.retrying({}, function()
+            t.assert_gt(mem_before - box.info.memory().data,
+                        900 * 1024)
+        end)
+    end)
+end
+
 local g_mvcc = t.group('delete_range-mvcc')
 
 g_mvcc.before_all(function(cg)
