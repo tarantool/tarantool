@@ -56,6 +56,7 @@ jobs:
           RWS_AUTH: ${{ secrets.RWS_AUTH }}
           OS: 'el'
           DIST: '8'
+          ENABLE_BUNDLED_OPENSSL: 'ON'
         uses: ./.github/actions/pack-and-deploy
       - name: artifacts
         uses: actions/upload-artifact@v4

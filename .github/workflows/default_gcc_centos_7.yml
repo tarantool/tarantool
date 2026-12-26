@@ -78,6 +78,7 @@ jobs:
           # reap orphan processes. At least the following test leans
           # on it: app-tap/gh-4983-tnt-e-assert-false-hangs.test.lua.
           PACKPACK_EXTRA_DOCKER_RUN_PARAMS: '--init -e CC=/usr/bin/gcc -e CXX=/usr/bin/g++'
+          ENABLE_BUNDLED_OPENSSL: 'ON'
         run: OS=el DIST=7 ${CI_MAKE} package
       - name: artifacts
         uses: actions/upload-artifact@v4

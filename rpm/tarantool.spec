@@ -15,6 +15,11 @@
 # enable or disable luajit gc64.
 %define _gc64 "%{getenv:GC64}"
 
+# Old distros ship OpenSSL v1, but we need at least OpenSSL v3. Allow enabling
+# the bundled OpenSSL v3. See
+# https://github.com/tarantool/tarantool/pull/14198 for details.
+%define _enable_bundled_openssl "%{getenv:ENABLE_BUNDLED_OPENSSL}"
+
 %if %use_cmake3
 # XXX: Unfortunately there is no way to make rpmbuild install and
 # enable EPEL repository prior to the build step. However, the
@@ -36,6 +41,14 @@ BuildRequires: coreutils
 BuildRequires: sed
 BuildRequires: readline-devel
 BuildRequires: openssl-devel
+%if %{_enable_bundled_openssl} == "ON"
+# OpenSSL's Configure script needs these Perl modules.
+BuildRequires: perl-IPC-Cmd
+BuildRequires: perl-Time-Piece
+%if 0%{?fedora} > 0
+BuildRequires: perl-FindBin
+%endif
+%endif
 BuildRequires: libicu-devel
 #BuildRequires: msgpuck-devel
 %if 0%{?fedora} > 0
@@ -167,6 +180,9 @@ C and Lua/C modules.
 %endif
 %if %{_gc64} == "true"
          -DLUAJIT_ENABLE_GC64:BOOL=ON \
+%endif
+%if %{_enable_bundled_openssl} == "ON"
+         -DENABLE_BUNDLED_OPENSSL:BOOL=ON \
 %endif
          -DENABLE_WERROR:BOOL=ON \
          -DENABLE_DIST:BOOL=ON
