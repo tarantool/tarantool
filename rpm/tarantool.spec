@@ -36,6 +36,14 @@ BuildRequires: coreutils
 BuildRequires: sed
 BuildRequires: readline-devel
 BuildRequires: openssl-devel
+%if "%{getenv:ENABLE_BUNDLED_OPENSSL}" == "ON"
+# OpenSSL's Configure script needs these Perl modules.
+BuildRequires: perl-IPC-Cmd
+BuildRequires: perl-Time-Piece
+%if 0%{?fedora} > 0
+BuildRequires: perl-FindBin
+%endif
+%endif
 BuildRequires: libicu-devel
 #BuildRequires: msgpuck-devel
 %if 0%{?fedora} > 0
@@ -167,6 +175,9 @@ C and Lua/C modules.
 %endif
 %if %{_gc64} == "true"
          -DLUAJIT_ENABLE_GC64:BOOL=ON \
+%endif
+%if "%{getenv:ENABLE_BUNDLED_OPENSSL}" == "ON"
+         -DENABLE_BUNDLED_OPENSSL:BOOL=ON \
 %endif
          -DENABLE_WERROR:BOOL=ON \
          -DENABLE_DIST:BOOL=ON
