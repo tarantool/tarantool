@@ -34,7 +34,7 @@ endif()
 
 # XXX: Align the stack size in bytes up to be multiple of 4Kb.
 math(EXPR FIBER_STACK_SIZE_IN_BYTES
-    "((${FIBER_STACK_SIZE_IN_BYTES} >> 12) + 1) << 12")
+    "((${FIBER_STACK_SIZE_IN_BYTES} + 4095) >> 12) << 12")
 
 # See the rationale for the minimal fiber stack size in [1] and [2].
 if(FIBER_STACK_SIZE_IN_BYTES LESS FIBER_STACK_SIZE_IN_BYTES_MIN)
