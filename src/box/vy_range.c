@@ -330,8 +330,8 @@ vy_range_update_compaction_priority(struct vy_range *range,
 	 * greater than (run_size_ratio - 1).
 	 *
 	 * So to calculate the target size of the first level, we
-	 * divide the size of the oldest run by run_size_ratio until
-	 * it exceeds the size of the newest run. Note, ceil() is
+	 * divide the size of the oldest run by run_size_ratio while the
+	 * result decreases and exceeds the newest run size. Note, ceil() is
 	 * important here, because if we used division with rounding down,
 	 * then after descending to the last level we would get a
 	 * value slightly less than the last run size, not slightly
@@ -349,7 +349,8 @@ vy_range_update_compaction_priority(struct vy_range *range,
 	do {
 		target_run_size = size;
 		size = ceil(target_run_size / opts->run_size_ratio);
-	} while (size > (uint64_t)MAX(slice->count.bytes, 1));
+	} while (size < target_run_size &&
+		 size > (uint64_t)MAX(slice->count.bytes, 1));
 
 	rlist_foreach_entry(slice, &range->slices, in_range) {
 		size = slice->count.bytes;
@@ -376,10 +377,15 @@ vy_range_update_compaction_priority(struct vy_range *range,
 			if (est_new_run_size > target_run_size)
 				level_run_count++;
 			/*
-			 * Calculate the target run size for this
-			 * level.
+			 * Truncating the product can leave a small target
+			 * unchanged when the ratio is close to one.
 			 */
-			target_run_size *= opts->run_size_ratio;
+			double product = target_run_size * opts->run_size_ratio;
+			if (product < (double)UINT64_MAX)
+				target_run_size = MAX((uint64_t)product,
+						      target_run_size + 1);
+			else
+				target_run_size = UINT64_MAX;
 			/*
 			 * Keep pushing the run down until
 			 * we find an appropriate level for it.
