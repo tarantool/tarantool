@@ -766,7 +766,6 @@ memtx_space_execute_delete_range(struct space *space, struct txn *txn,
 		memtx_stmt_rollback_info_add_old_tuple(undo, old_index_tuple,
 						       region);
 	}
-	iterator_delete(it);
 	if (first_deleted != NULL) {
 		uint32_t key_size;
 		stmt->min_key = tuple_extract_key_to_region(
@@ -780,6 +779,7 @@ memtx_space_execute_delete_range(struct space *space, struct txn *txn,
 	rc = 0;
 
 end:
+	iterator_delete(it);
 	/* Set the rollback info. */
 	tx_region_release(txn, TX_ALLOC_SYSTEM);
 	if (undo->old_tuples != NULL)
