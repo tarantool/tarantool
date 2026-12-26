@@ -73,6 +73,8 @@ jobs:
           echo "EOF" >> $GITHUB_ENV
 
       - name: packaging
+        env:
+          ENABLE_BUNDLED_OPENSSL: 'ON'
         run: make -f .pack.mk package
 
       - name: artifacts

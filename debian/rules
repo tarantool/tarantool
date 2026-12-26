@@ -26,6 +26,12 @@ ifeq ($(GC64), true)
 	DEB_CMAKE_EXTRA_FLAGS += -DLUAJIT_ENABLE_GC64=ON
 endif
 
+# Append -DENABLE_BUNDLED_OPENSSL=ON flag if ${ENABLE_BUNDLED_OPENSSL} env
+# variable is 'ON'.
+ifeq ($(ENABLE_BUNDLED_OPENSSL), ON)
+	DEB_CMAKE_EXTRA_FLAGS += -DENABLE_BUNDLED_OPENSSL=ON
+endif
+
 ifneq ($(MAKE_CHECK), false)
 	DEB_MAKE_CHECK_TARGET := test-force
 endif

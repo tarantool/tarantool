@@ -62,6 +62,7 @@ jobs:
           OS: 'el'
           DIST: '7'
           GC64: ${{ matrix.build-type == 'gc64' }}
+          ENABLE_BUNDLED_OPENSSL: 'ON'
         uses: ./.github/actions/pack-and-deploy
       - name: artifacts
         uses: actions/upload-artifact@v4
