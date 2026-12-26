@@ -177,7 +177,8 @@ datetime_parse_full_ok_test(void)
 		size_t test_sample_epoch = tests[index].sample_epoch;
 		struct datetime date;
 
-		parse_len = datetime_parse_full(&date, test_str, test_len);
+		parse_len = datetime_parse_full(&date, test_str, test_len,
+						NULL);
 		is((parse_len > 0) && ((size_t)parse_len == test_len), true,
 		   "correct datetime_parse_full "
 		   "parsed symbols for '%s'", test_str);
@@ -194,13 +195,14 @@ datetime_parse_full_ok_test(void)
 		flen = datetime_strftime(buff, sizeof(buff), "%F %T%z", &date);
 		ok(flen > 0, "datetime_strftime");
 		struct datetime date_strp;
-		plen = datetime_strptime(&date_strp, buff, "%F %T%z");
+		plen = datetime_strptime(&date_strp, buff, "%F %T%z", NULL);
 		is(plen == flen, true, "correct datetime_strptime "
 		   "parsed symbols for '%s'", buff);
 		is(date.epoch, date_strp.epoch,
 		   "reversible seconds via datetime_strptime for '%s'", buff);
 		struct datetime date_parsed;
-		parse_len = datetime_parse_full(&date_parsed, buff, flen);
+		parse_len = datetime_parse_full(&date_parsed, buff, flen,
+						NULL);
 		is((parse_len > 0) & ((size_t)parse_len == flen), true,
 		   "correct datetime_parse_full "
 		   "parsed symbols for '%s'", buff);
@@ -232,7 +234,8 @@ datetime_parse_full_fail_test(void)
 		size_t test_len = strlen(test_str);
 		struct datetime date;
 
-		parse_len = datetime_parse_full(&date, test_str, test_len);
+		parse_len = datetime_parse_full(&date, test_str, test_len,
+						NULL);
 		is(parse_len < 0, true, "datetime_parse_full "
 		   "fails for '%s'", test_str);
 	}
@@ -533,7 +536,7 @@ parse_date_strptime_invalid_test(void)
 		   text, fmt, fail_case);
 
 		struct datetime date = { 0 };
-		size_t res = datetime_strptime(&date, text, fmt);
+		size_t res = datetime_strptime(&date, text, fmt, NULL);
 		is(res, 0, "datetime_strptime fail to"
 		   " parse string '%s' using '%s'",
 		   text, fmt);
@@ -865,10 +868,95 @@ snprint_test(void)
 	check_plan();
 }
 
+static void
+datetime_tz_parsed_flags_test(void)
+{
+	struct datetime date;
+	/* Poisoned to catch the parser not writing the flags. */
+	uint32_t parsed;
+	ssize_t parse_len;
+	size_t strp_len;
+
+	/*
+	 * Testcases of the TM_PARSED_* flags reported by
+	 * datetime_parse_full().
+	 */
+	struct parse_full_flags_case {
+		const char *str;
+		size_t len;
+		uint32_t flags;
+	};
+	#define PARSE_FULL_CASE(s, flags) {s, sizeof(s) - 1, flags}
+	static struct parse_full_flags_case parse_full_flags_cases[] = {
+		/* Explicit zero offset. */
+		PARSE_FULL_CASE("1970-01-01T00:00:00+00:00",
+				TM_PARSED_TZOFFSET),
+		/* Named timezone. */
+		PARSE_FULL_CASE("1970-01-01T00:00:00 MSK", TM_PARSED_TZ),
+		/* Zulu suffix. */
+		PARSE_FULL_CASE("1970-01-01T00:00:00Z", TM_PARSED_TZ),
+		/* No timezone suffix at all. */
+		PARSE_FULL_CASE("1970-01-01T00:00:00", 0),
+	};
+	#undef PARSE_FULL_CASE
+
+	/*
+	 * Testcases of the TM_PARSED_* flags reported by
+	 * datetime_strptime().
+	 */
+	struct strptime_flags_case {
+		const char *str;
+		size_t len;
+		const char *fmt;
+		uint32_t flags;
+	};
+	#define STRPTIME_CASE(s, fmt, flags) {s, sizeof(s) - 1, fmt, flags}
+	static struct strptime_flags_case strptime_flags_cases[] = {
+		/* Explicit zero offset. */
+		STRPTIME_CASE("05:30+0000", "%H:%M%z", TM_PARSED_TZOFFSET),
+		/* Named timezone. */
+		STRPTIME_CASE("05:30 MSK", "%H:%M %Z", TM_PARSED_TZ),
+		/* No timezone specifier matched. */
+		STRPTIME_CASE("05:30", "%H:%M", 0),
+	};
+	#undef STRPTIME_CASE
+
+	plan(2 * (lengthof(parse_full_flags_cases) +
+		  lengthof(strptime_flags_cases)));
+
+	for (size_t index = 0; index < lengthof(parse_full_flags_cases);
+	     index++) {
+		TAP_TEST_LOCATION();
+		const struct parse_full_flags_case *tc =
+			&parse_full_flags_cases[index];
+		parsed = -1;
+		parse_len = datetime_parse_full(&date, tc->str, tc->len,
+						&parsed);
+		is(parse_len, (ssize_t)tc->len, "correct datetime_parse_full "
+		   "parsed symbols for '%s'", tc->str);
+		is(parsed & tc->flags, tc->flags, "correct datetime_parse_full "
+		   "flags for '%s': %08X", tc->str, parsed);
+	}
+	for (size_t index = 0; index < lengthof(strptime_flags_cases);
+	     index++) {
+		TAP_TEST_LOCATION();
+		const struct strptime_flags_case *tc =
+			&strptime_flags_cases[index];
+		parsed = -1;
+		strp_len = datetime_strptime(&date, tc->str, tc->fmt, &parsed);
+		is(strp_len, tc->len, "correct datetime_strptime "
+		   "parsed symbols for '%s'", tc->str);
+		is(parsed & tc->flags, tc->flags, "correct datetime_strptime "
+		   "flags for '%s': %08X", tc->str, parsed);
+	}
+
+	check_plan();
+}
+
 int
 main(void)
 {
-	plan(14);
+	plan(15);
 	datetime_parse_full_ok_test();
 	datetime_parse_full_fail_test();
 	tostring_datetime_test();
@@ -883,6 +971,7 @@ main(void)
 	interval_from_map_test();
 	datetime_from_map_overflow_test();
 	snprint_test();
+	datetime_tz_parsed_flags_test();
 
 	return check_plan();
 }

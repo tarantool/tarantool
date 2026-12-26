@@ -16,9 +16,10 @@ tnt_datetime_strftime(const struct datetime *date, char *buf, size_t len,
 }
 
 size_t
-tnt_datetime_strptime(struct datetime *date, const char *buf, const char *fmt)
+tnt_datetime_strptime(struct datetime *date, const char *buf,
+		      const char *fmt, uint32_t *parsed)
 {
-	return datetime_strptime(date, buf, fmt);
+	return datetime_strptime(date, buf, fmt, parsed);
 }
 
 void
@@ -34,9 +35,10 @@ tnt_datetime_to_string(const struct datetime *date, char *buf, ssize_t len)
 }
 
 ssize_t
-tnt_datetime_parse_full(struct datetime *date, const char *str, size_t len)
+tnt_datetime_parse_full(struct datetime *date, const char *str, size_t len,
+			uint32_t *parsed)
 {
-	return datetime_parse_full(date, str, len);
+	return datetime_parse_full(date, str, len, parsed);
 }
 
 ssize_t

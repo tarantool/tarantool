@@ -564,6 +564,7 @@ tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 					return NULL;
 
 				buf += len;
+				tm->tm_parsed |= TM_PARSED_TZ;
 			} else if (len > TZ_NAME_MAX_LEN) {
 				return NULL;
 			} else {
@@ -580,10 +581,12 @@ tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 			/* Even for %z format specifier we better to accept
 			 * Zulu timezone as default Tarantool shortcut for
 			 * +00:00 offset.
+			 * See also: https://github.com/tarantool/tarantool/issues/12484
 			 */
 			if (*buf == 'Z') {
 				buf++;
 				tm->tm_gmtoff = 0;
+				tm->tm_parsed |= TM_PARSED_TZOFFSET;
 				break;
 			}
 			int sign = 1;
@@ -625,6 +628,7 @@ tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 			if (j < TZOFFSET_SEC_MIN || j > TZOFFSET_SEC_MAX)
 				return NULL;
 			tm->tm_gmtoff = j;
+			tm->tm_parsed |= TM_PARSED_TZOFFSET;
 			#undef TZOFFSET_SEC_MAX
 			#undef TZOFFSET_SEC_MIN
 		} break;

@@ -7,6 +7,19 @@
 
 #include <stdint.h>
 
+/**
+ * Bit flags of what was parsed by tnt_strptime() and the datetime
+ * parsers into the tz fields of struct tnt_tm. Set in tm_parsed and
+ * returned by datetime_parse_full() and datetime_strptime() via the
+ * parsed out-parameter.
+ */
+enum {
+	/** Numeric UTC offset was parsed (e.g. +03:00). */
+	TM_PARSED_TZOFFSET = 1 << 0,
+	/** Named timezone was parsed (e.g. MSK, Z, UTC). */
+	TM_PARSED_TZ = 1 << 1,
+};
+
 #if defined(__cplusplus)
 extern "C" {
 #endif /* defined(__cplusplus) */
@@ -43,6 +56,8 @@ struct tnt_tm {
 	int tm_nsec;
 	/** Timezone index. */
 	int16_t tm_tzindex;
+	/** Bitmask of TM_PARSED_* flags set by tnt_strptime(). */
+	uint32_t tm_parsed;
 };
 
 /**
