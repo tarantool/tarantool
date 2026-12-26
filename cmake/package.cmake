@@ -36,8 +36,6 @@ set (CPACK_SOURCE_IGNORE_FILES
     "${CMAKE_SOURCE_DIR}/doc/man/Makefile"
     "${CMAKE_SOURCE_DIR}/third_party/luajit/doc/"
     "${CMAKE_SOURCE_DIR}.*/CVS/"
-    "${CMAKE_SOURCE_DIR}/.*debian/"
-    "${CMAKE_SOURCE_DIR}/.*rpm/"
     "${CMAKE_SOURCE_DIR}/.*FreeBSD/"
 )
 
