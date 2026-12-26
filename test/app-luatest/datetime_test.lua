@@ -3187,3 +3187,24 @@ pg_10363.test_tz_behavior_time_units_with_tz = function()
 end
 
 -- }}} Compat option for applying timezones test (gh-10363).
+
+-- {{{ Seconds since Epoch in format() (gh-14123).
+
+local pg_14123 = t.group('pg14123')
+
+pg_14123.test_format_epoch_seconds_with_timezone = function()
+    local objects = {
+        dt.new{year = 2024, month = 1, day = 1, hour = 12, tzoffset = 300},
+        dt.new{year = 2024, month = 1, day = 1, hour = 12, tzoffset = -300},
+        dt.new{year = 2024, month = 7, day = 1, hour = 12,
+               tz = 'Europe/Berlin'},
+        dt.new{year = 1969, month = 12, day = 31, hour = 23, tzoffset = 180},
+    }
+    for _, d in ipairs(objects) do
+        t.assert_equals(d:format('%s'), ('%d'):format(d.timestamp),
+                        tostring(d))
+    end
+    t.assert_equals(objects[1]:format('%s'), '1704092400')
+end
+
+-- }}} Seconds since Epoch in format() (gh-14123).
