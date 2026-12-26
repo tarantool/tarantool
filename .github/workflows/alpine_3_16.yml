@@ -80,6 +80,7 @@ jobs:
       - name: packaging
         env:
           GC64: ${{ matrix.build-type == 'gc64' }}
+          ENABLE_BUNDLED_OPENSSL: 'ON'
         run: make -f .pack.mk package
 
       - name: artifacts
