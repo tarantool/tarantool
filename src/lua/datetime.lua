@@ -1,5 +1,6 @@
 local ffi = require('ffi')
 local buffer = require('buffer')
+local bit = require('bit')
 ---@type table tz # Maps timezone names and abbreviations to their index
 ---    and vice-versa
 local tz = require('timezones')
@@ -73,11 +74,11 @@ size_t tnt_datetime_to_string(const struct datetime * date, char *buf,
 size_t tnt_datetime_strftime(const struct datetime *date, char *buf,
                              uint32_t len, const char *fmt);
 ssize_t tnt_datetime_parse_full(struct datetime *date, const char *str,
-                                size_t len);
+                                size_t len, uint32_t *parsed);
 ssize_t tnt_datetime_parse_tz(const char *str, size_t len, time_t base,
                               int16_t *tzoffset, int16_t *tzindex);
 size_t tnt_datetime_strptime(struct datetime *date, const char *buf,
-                             const char *fmt);
+                             const char *fmt, uint32_t *parsed);
 void   tnt_datetime_now(struct datetime *now);
 bool   tnt_datetime_totable(const struct datetime *date,
                             struct interval *out);
@@ -494,6 +495,13 @@ local STRFTIME_BUFSIZE  = 128
 local TZOFFSET_MIN = -12 * 60
 local TZOFFSET_MAX = 14 * 60
 
+-- Bit flags reported by the datetime parsers in the parsed bitmask,
+-- must be in sync with the TM_PARSED_* enum in
+-- src/lib/tzcode/tzcode.h.
+local TM_PARSED_TZOFFSET = 1
+local TM_PARSED_TZ = 2
+local TM_PARSED_TZ_MASK = TM_PARSED_TZOFFSET + TM_PARSED_TZ
+
 -- minimum supported date - -5879610-06-22
 local MIN_DATE_YEAR = -5879610
 local MIN_DATE_MONTH = 6
@@ -553,6 +561,10 @@ local date_dt_stash_put = date_dt_stash.put
 local date_int16_stash = buffer.ffi_stash_new('int16_t[1]')
 local date_int16_stash_take = date_int16_stash.take
 local date_int16_stash_put = date_int16_stash.put
+
+local date_uint32_stash = buffer.ffi_stash_new('uint32_t[1]')
+local date_uint32_stash_take = date_uint32_stash.take
+local date_uint32_stash_put = date_uint32_stash.put
 
 local datetime_t = ffi.typeof('struct datetime')
 local interval_t = ffi.typeof('struct interval')
@@ -1368,14 +1380,18 @@ end
     datetime parse function for strings in extended iso-8601 format
     assumes to deal with date T time time_zone at once
        date [T] time [ ] time_zone
-    Returns constructed datetime object and length of accepted string.
+    Returns constructed datetime object, length of accepted string and
+    a TM_PARSED_* bitmask describing what was parsed from the string.
 ]]
 local function datetime_parse_full(str)
     check_str(str, 'datetime.parse()')
     local date = ffi.new(datetime_t)
-    local len = builtin.tnt_datetime_parse_full(date, str, #str)
+    local pparsed = date_uint32_stash_take()
+    local len = builtin.tnt_datetime_parse_full(date, str, #str, pparsed)
+    local parsed = tonumber(pparsed[0])
+    date_uint32_stash_put(pparsed)
     if len > 0 then
-        return date, tonumber(len)
+        return date, tonumber(len), parsed
     elseif len == -builtin.TZ_NYI then
         error(("could not parse '%s' - nyi timezone"):format(str))
     elseif len == -builtin.TZ_AMBIGUOUS then
@@ -1387,15 +1403,19 @@ end
 
 --[[
     Parse datetime string given `strptime` like format.
-    Returns constructed datetime object and length of accepted string.
+    Returns constructed datetime object, length of accepted string and
+    a TM_PARSED_* bitmask describing what was parsed from the string.
 ]]
 local function datetime_parse_format(str, fmt)
     local date = ffi.new(datetime_t)
-    local len = builtin.tnt_datetime_strptime(date, str, fmt)
+    local pparsed = date_uint32_stash_take()
+    local len = builtin.tnt_datetime_strptime(date, str, fmt, pparsed)
+    local parsed = tonumber(pparsed[0])
+    date_uint32_stash_put(pparsed)
     if len == 0 then
         error(("could not parse '%s' using '%s' format"):format(str, fmt))
     end
-    return date, tonumber(len)
+    return date, tonumber(len), parsed
 end
 
 ---Convert an input string with the date and time information into a
@@ -1410,6 +1430,16 @@ end
 ---
 ---By default fields that are not specified are equal to appropriate values
 ---in a Unix time.
+---
+---If the input string does not define a timezone, the optional
+---`tzoffset` or `tz` options are applied to the result:
+---
+---* `tzoffset` -- an offset from UTC in minutes (e.g. `180` for
+---  `+03:00`), or a string in the `'+03:00'`/`'+0300'` form.
+---* `tz` -- an Olson time zone name (e.g. `'Europe/Moscow'`) or a
+---  zone abbreviation (e.g. `'MSK'`).
+---
+---Specifying both options raises an error.
 ---
 ---Leap second is supported, see a section leap second.
 ---
@@ -1484,6 +1514,30 @@ end
 --- ---
 --- - MSK
 --- ...
+---
+--- tarantool> dt = datetime.parse('1970-01-01T01:00:00',
+---         >     {tz = 'Europe/Moscow'})
+---
+--- tarantool> dt
+--- ---
+--- - 1970-01-01T01:00:00 Europe/Moscow
+--- ...
+---
+--- tarantool> dt = datetime.parse('1970-01-01T01:00:00',
+---         >     {tzoffset = '+03:00'})
+---
+--- tarantool> dt
+--- ---
+--- - 1970-01-01T01:00:00+0300
+--- ...
+---
+--- tarantool> dt = datetime.parse('1970-01-01T01:00:00+00:00',
+---         >     {tzoffset = 180})
+---
+--- tarantool> dt.tzoffset
+--- ---
+--- - 0
+--- ...
 --- ```
 ---
 ---@param str string Input string with the date and time information.
@@ -1491,6 +1545,8 @@ end
 ---    tz?: string } parsing
 ---    options. `format` may be 'iso8601', 'rfc3339', or a `strptime`-like
 ---    format string.
+---    `tzoffset` is an offset from UTC in minutes or a `'+03:00'`-like
+---    string. `tz` is an Olson time zone name or a zone abbreviation.
 ---@return datetime date the parsed datetime object.
 ---@return integer len the number of parsed characters.
 local function datetime_parse_from(str, obj)
@@ -1520,16 +1576,16 @@ local function datetime_parse_from(str, obj)
         error("ambiguous timezone: both tzoffset and tz are specified")
     end
 
-    local date, len
+    local date, len, parsed
     if not fmt or fmt == '' or fmt == 'iso8601' or fmt == 'rfc3339' then
-        date, len = datetime_parse_full(str)
+        date, len, parsed = datetime_parse_full(str)
     else
-        date, len = datetime_parse_format(str, fmt)
+        date, len, parsed = datetime_parse_format(str, fmt)
     end
 
     -- Override timezone, if it was not specified in a parsed
     -- string.
-    if date.tzindex == 0 and date.tzoffset == 0 then
+    if bit.band(parsed, TM_PARSED_TZ_MASK) == 0 then
         datetime_set(date, { tzoffset = tzoffset, tz = tzname })
 
         -- If working in a "preserve timestamp" mode the set

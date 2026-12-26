@@ -2360,6 +2360,92 @@ end
 
 -- }}} Invalid ISO parse test.
 
+-- {{{ Parse zero timezone override test (gh-14188).
+
+-- An explicit zero offset in the parsed string must win over the
+-- tzoffset/tz arguments, while the arguments are still applied when
+-- the string defines no timezone.
+local PARSE_ZERO_TZ_OVERRIDE_CASES = {
+    -- NB. tostring(d) outputs 'Z' even if `tz` is not set.
+    -- See also: https://github.com/tarantool/tarantool/issues/12484
+    {
+        str = '05:30+0000',
+        opts = {format = '%H:%M%z', tzoffset = 60},
+        expected = '1970-01-01T05:30:00Z',
+        expected_tzoffset = 0,
+        comment = 'tzoffset is not applied',
+    },
+    {
+        str = '05:30+0000',
+        opts = {format = '%H:%M%z', tz = 'MSK'},
+        expected = '1970-01-01T05:30:00Z',
+        expected_tzoffset = 0,
+        comment = 'tz is not applied',
+    },
+    {
+        str = '19001212T0530+0000',
+        opts = {format = 'iso8601', tzoffset = 60},
+        expected = '1900-12-12T05:30:00Z',
+        expected_tzoffset = 0,
+        comment = 'tzoffset is not applied',
+    },
+    {
+        str = '19001212T0530+0000',
+        opts = {format = 'iso8601', tz = 'MSK'},
+        expected = '1900-12-12T05:30:00Z',
+        expected_tzoffset = 0,
+        comment = 'tz is not applied',
+    },
+    -- Regression checks.
+    {
+        str = '05:30',
+        opts = {format = '%H:%M', tzoffset = 60},
+        expected = '1970-01-01T05:30:00+0100',
+        expected_tzoffset = 60,
+        comment = 'tzoffset is applied',
+    },
+    {
+        str = '05:30',
+        opts = {format = '%H:%M', tz = 'MSK'},
+        expected = '1970-01-01T05:30:00 MSK',
+        expected_tz = 'MSK',
+        comment = 'tz is applied',
+    },
+    {
+        str = '1900-12-12T05:30',
+        opts = {format = 'iso8601', tzoffset = 60},
+        expected = '1900-12-12T05:30:00+0100',
+        expected_tzoffset = 60,
+        comment = 'tzoffset is applied',
+    },
+    {
+        str = '1900-12-12T05:30',
+        opts = {format = 'iso8601', tz = 'MSK'},
+        expected = '1900-12-12T05:30:00 MSK',
+        expected_tz = 'MSK',
+        comment = 'tz is applied',
+    },
+}
+
+local pg_14188 = t.group('parse_zero_tz_override',
+    PARSE_ZERO_TZ_OVERRIDE_CASES)
+
+pg_14188.test_parse_zero_tz_override = function(cg)
+    local p = cg.params
+    local d = dt.parse(p.str, p.opts)
+    t.assert_equals(tostring(d), p.expected, p.comment)
+    if p.expected_tzoffset ~= nil then
+        t.assert_equals(d.tzoffset, p.expected_tzoffset, p.comment)
+        t.assert_equals(d.tz, '', 'tz is not set')
+    elseif p.expected_tz ~= nil then
+        t.assert_equals(d.tz, p.expected_tz, p.comment)
+    else
+        t.skip('misconfig')
+    end
+end
+
+-- }}} Parse zero timezone override test (gh-14188).
+
 -- {{{ new() and set() invalid args test.
 
 -- For set() we must fill all components to check possible corruption.

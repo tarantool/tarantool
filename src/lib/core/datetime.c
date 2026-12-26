@@ -180,11 +180,14 @@ tm_to_datetime(struct tnt_tm *tm, struct datetime *date)
 }
 
 size_t
-datetime_strptime(struct datetime *date, const char *buf, const char *fmt)
+datetime_strptime(struct datetime *date, const char *buf, const char *fmt,
+		  uint32_t *parsed)
 {
 	assert(date != NULL);
 	assert(fmt != NULL);
 	assert(buf != NULL);
+	if (parsed != NULL)
+		*parsed = 0;
 	struct tnt_tm t;
 	/* Set to Unix time. */
 	struct datetime dt = {
@@ -194,11 +197,14 @@ datetime_strptime(struct datetime *date, const char *buf, const char *fmt)
 		.tzoffset = 0,
 	};
 	datetime_to_tm(&dt, &t);
+	t.tm_parsed = 0;
 	char *ret = tnt_strptime(buf, fmt, &t);
 	if (ret == NULL)
 		return 0;
 	if (tm_to_datetime(&t, date) == false)
 		return 0;
+	if (parsed != NULL)
+		*parsed = t.tm_parsed;
 	return ret - buf;
 }
 
@@ -300,9 +306,12 @@ dt_epoch(dt_t dt)
 /** Common timezone suffix parser */
 static inline ssize_t
 parse_tz_suffix(const char *str, size_t len, time_t base,
-		int16_t *tzindex, int16_t *offset)
+		int16_t *tzindex, int16_t *offset, uint32_t *parsed)
 {
 	int32_t offset_internal;
+	uint32_t parsed_mask = 0;
+	if (parsed != NULL)
+		*parsed = 0;
 
 	/* 1st attempt: decode as MSK */
 	const struct date_time_zone *zone;
@@ -313,6 +322,7 @@ parse_tz_suffix(const char *str, size_t len, time_t base,
 	if (l > 0) {
 		assert(zone != NULL);
 		*tzindex = timezone_index(zone);
+		parsed_mask |= TM_PARSED_TZ;
 		offset_internal = gmtoff / 60;
 		/*
 		 * FIXME: gh-12417.
@@ -338,15 +348,20 @@ parse_tz_suffix(const char *str, size_t len, time_t base,
 		return -1;
 	offset_internal = parsed_offset;
 	l = (ssize_t)l2;
+	if (l2 != 0)
+		parsed_mask |= TM_PARSED_TZOFFSET;
 
 out:
 	*offset = (int16_t)offset_internal;
+	if (parsed != NULL)
+		*parsed = parsed_mask;
 	assert(l <= (ssize_t)len);
 	return l;
 }
 
 ssize_t
-datetime_parse_full(struct datetime *date, const char *str, size_t len)
+datetime_parse_full(struct datetime *date, const char *str, size_t len,
+		    uint32_t *parsed)
 {
 	size_t n;
 	dt_t dt;
@@ -355,6 +370,9 @@ datetime_parse_full(struct datetime *date, const char *str, size_t len)
 	int sec_of_day = 0, nanosecond = 0;
 	int16_t tzindex = 0;
 	int16_t offset = 0;
+	uint32_t parsed_mask = 0;
+	if (parsed != NULL)
+		*parsed = 0;
 
 	n = dt_parse_iso_date(str, len, &dt);
 	if (n == 0)
@@ -389,12 +407,15 @@ datetime_parse_full(struct datetime *date, const char *str, size_t len)
 		goto exit;
 
 	time_t base = dt_epoch(dt) + sec_of_day;
-	ssize_t l = parse_tz_suffix(str, len, base, &tzindex, &offset);
+	ssize_t l = parse_tz_suffix(str, len, base, &tzindex, &offset,
+				    &parsed_mask);
 	if (l < 0)
 		return l;
 	str += l;
 
 exit:
+	if (parsed != NULL)
+		*parsed = parsed_mask;
 	date->epoch = dt_epoch(dt) + sec_of_day - offset * 60;
 	date->nsec = nanosecond;
 	date->tzoffset = offset;
@@ -407,7 +428,7 @@ ssize_t
 datetime_parse_tz(const char *str, size_t len, time_t base, int16_t *tzoffset,
 		  int16_t *tzindex)
 {
-	return parse_tz_suffix(str, len, base, tzindex, tzoffset);
+	return parse_tz_suffix(str, len, base, tzindex, tzoffset, NULL);
 }
 
 int

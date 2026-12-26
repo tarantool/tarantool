@@ -12,7 +12,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	auto fmt = fdp.ConsumeRandomLengthString();
 
 	struct datetime date_expected;
-	datetime_strptime(&date_expected, buf.c_str(), fmt.c_str());
+	datetime_strptime(&date_expected, buf.c_str(), fmt.c_str(), NULL);
 
 	return 0;
 }
