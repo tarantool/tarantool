@@ -50,10 +50,10 @@ install(FILES ../README.md
         COMPONENT server)
 
 if (PACKAGE_FORMAT STREQUAL "DEB")
-    install(FILES ../AUTHORS ../debian/copyright ../LICENSE
+    install(FILES ../AUTHORS ../extra/copyright ../LICENSE
             DESTINATION /usr/share/doc/tarantool
             COMPONENT server)
-    install(FILES ../AUTHORS ../debian/copyright ../LICENSE
+    install(FILES ../AUTHORS ../extra/copyright ../LICENSE
             DESTINATION /usr/share/doc/tarantool-dev
             COMPONENT dev)
 endif()
