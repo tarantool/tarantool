@@ -870,13 +870,6 @@ endif()
 # file names are case-insensitive)
 #
 include (cmake/package.cmake)
-#
-# RPM build environment
-# CPACK is only used for .tar.gz package generation.
-# To build an RPM we need a source package,
-# so rpm.cmake depends on package.cmake.
-#
-include (cmake/rpm.cmake)
 
 set(TARANTOOL_BIN $<TARGET_FILE:tarantool>)
 
