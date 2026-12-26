@@ -2439,3 +2439,32 @@ g.test_delete_numeric_map_key = function()
     local result = tuple:update({{'#', '[1][1]', 1}})
     t.assert_equals(result:totable(), {{[0] = 0}})
 end
+
+-- gh-13511: a failed arithmetic operation must not change a field that was
+-- updated by a previous operation of the same upsert.
+g.test_gh_13511_upsert_integer_overflow = function(cg)
+    cg.server:exec(function()
+        local s = box.space.tweedledum
+        local max = 18446744073709551615ULL
+        local min = -9223372036854775808LL
+
+        s:insert({1, max - 1})
+        s:upsert({1, 0}, {{'+', 2, 1}, {'+', 2, 1}})
+        t.assert_equals(s:get(1), {1, max})
+
+        s:insert({2, min + 1})
+        s:upsert({2, 0}, {{'-', 2, 1}, {'-', 2, 1}})
+        t.assert_equals(s:get(2), {2, min})
+
+        -- Operations after the failed one are still applied.
+        s:insert({3, max})
+        s:upsert({3, 0}, {{'+', 2, 0}, {'+', 2, 1}, {'-', 2, 5}})
+        t.assert_equals(s:get(3), {3, max - 5})
+
+        -- The same for a field accessed by a JSON path.
+        s:insert({4, {a = max, b = 1}})
+        s:upsert({4, 0}, {{'+', '[2].a', 0}, {'+', '[2].b', 1},
+                          {'+', '[2].a', 1}})
+        t.assert_equals(s:get(4), {4, {a = max, b = 2}})
+    end)
+end
