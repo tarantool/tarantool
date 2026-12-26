@@ -7,6 +7,15 @@
 
 #include <stdint.h>
 
+/**
+ * Flags of struct tnt_tm. Marks, which fields are defined
+ * explicitly. Set by tnt_strptime().
+ */
+enum {
+	/** Fields tm_tzindex/tm_gmtoff are defined. */
+	TM_FLAG_TZ = 1 << 0,
+};
+
 #if defined(__cplusplus)
 extern "C" {
 #endif /* defined(__cplusplus) */
@@ -43,6 +52,8 @@ struct tnt_tm {
 	int tm_nsec;
 	/** Timezone index. */
 	int16_t tm_tzindex;
+	/** Bitmask of TM_FLAG_* flags. */
+	uint32_t tm_flags;
 };
 
 /**
