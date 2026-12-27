@@ -147,11 +147,6 @@ list(APPEND TEST_ENV
   "LUA_PATH=${FUZZ_LUA_PATH};"
   "LUA_CPATH=${LUZER_LUA_CPATH};"
 )
-if (ENABLE_ASAN)
-  list(APPEND TEST_ENV
-    "LSAN_OPTIONS=suppressions=${PROJECT_SOURCE_DIR}/asan/lsan.supp;"
-  )
-endif()
 foreach(test_name ${LUZER_TESTS})
   set(TEST_IS_DISABLED FALSE)
   if(${test_name} IN_LIST BROKEN_LUZER_TESTS)

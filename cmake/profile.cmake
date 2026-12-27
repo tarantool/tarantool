@@ -119,4 +119,36 @@ if (ENABLE_ASAN)
     endif()
 
     add_compile_flags("C;CXX" ${ASAN_FLAGS})
+
+    # See AddressSanitizer flags in [1] and LeakSanitizer flags
+    # in [2].
+    # 1. https://github.com/google/sanitizers/wiki/addresssanitizerflags
+    # 1. https://github.com/google/sanitizers/wiki/AddressSanitizerLeakSanitizer
+    string(JOIN ":" ASAN_OPTIONS
+        detect_invalid_pointer_pairs=1
+        detect_leaks=1
+        dump_instruction_bytes=1
+        heap_profile=0
+        print_suppressions=0
+        symbolize=1
+        unmap_shadow_on_exit=1
+    )
+    set(TARANTOOL_ASAN_DEFAULT_OPTIONS "${ASAN_OPTIONS}")
+    file(READ "${PROJECT_SOURCE_DIR}/asan/lsan.supp"
+        TARANTOOL_LSAN_DEFAULT_SUPPRESSIONS)
+    string(REPLACE "\\" "\\\\"
+        TARANTOOL_LSAN_DEFAULT_SUPPRESSIONS
+        "${TARANTOOL_LSAN_DEFAULT_SUPPRESSIONS}")
+    string(REPLACE "\"" "\\\""
+        TARANTOOL_LSAN_DEFAULT_SUPPRESSIONS
+        "${TARANTOOL_LSAN_DEFAULT_SUPPRESSIONS}")
+    string(REPLACE "\n" "\\n"
+        TARANTOOL_LSAN_DEFAULT_SUPPRESSIONS
+        "${TARANTOOL_LSAN_DEFAULT_SUPPRESSIONS}")
+    configure_file(
+        "${PROJECT_SOURCE_DIR}/src/sanitizer_defaults.h.in"
+        "${PROJECT_BINARY_DIR}/src/sanitizer_defaults.h"
+    )
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${PROJECT_SOURCE_DIR}/asan/lsan.supp")
 endif()

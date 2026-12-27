@@ -3,6 +3,10 @@ add_executable(sql_fuzzer
                sql_query_proto_to_string.cc
                sql_query_proto_to_string.h
                ${PROJECT_SOURCE_DIR}/test/unit/box_test_utils.c)
+if(ENABLE_ASAN)
+    target_sources(sql_fuzzer PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/sanitizer_defaults.c)
+endif()
 
 add_library(sql-query-proto)
 
