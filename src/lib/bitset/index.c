@@ -141,7 +141,8 @@ tt_bitset_index_insert(struct tt_bitset_index *index, const void *key,
 	 * tt_bitset_index_reserve could fail on realloc and return -1.
 	 * Do not change anything and return the error to the caller.
 	 */
-	const size_t size = 1 + key_size * CHAR_BIT;
+	assert(key_size <= UINT32_MAX);
+	const size_t size = TT_BITSET_INDEX_KEY_START + key_size * CHAR_BIT;
 	if (tt_bitset_index_reserve(index, size) != 0)
 		return -1;
 
@@ -162,7 +163,8 @@ tt_bitset_index_insert(struct tt_bitset_index *index, const void *key,
 	index->rollback_buf[0] = (char) rc;
 
 	/*
-	 * Step 2: iterate over 'set' bits in the key and update related bitsets.
+	 * Step 2: update bitsets of the 'set' bits of the key length and of
+	 * the key itself.
 	 *
 	 * A bitset_set somewhere in the middle also could fail on realloc.
 	 * If this happens, we stop processing and jump to the rollback code.
@@ -172,16 +174,28 @@ tt_bitset_index_insert(struct tt_bitset_index *index, const void *key,
 	 * The buffer is indexed by bytes (char *) instead of bits (bit_set)
 	 * because it is a little bit faster here.
 	 */
-	struct bit_iterator bit_it;
-	bit_iterator_init(&bit_it, key, key_size, true);
-	size_t pos = 0;
-	while ((pos = bit_iterator_next(&bit_it)) != SIZE_MAX) {
-		size_t b = pos + 1;
+	size_t b;
+	for (size_t i = 0; i < TT_BITSET_INDEX_LEN_BITS; i++) {
+		if (((key_size >> i) & 1) == 0)
+			continue;
+		b = 1 + i;
 		rc = tt_bitset_set(index->bitsets[b], value);
 		if (rc < 0)
 			goto rollback;
 
-		index->rollback_buf[b] = (char) rc;
+		index->rollback_buf[b] = (char)rc;
+	}
+
+	struct bit_iterator bit_it;
+	bit_iterator_init(&bit_it, key, key_size, true);
+	size_t pos = 0;
+	while ((pos = bit_iterator_next(&bit_it)) != SIZE_MAX) {
+		b = pos + TT_BITSET_INDEX_KEY_START;
+		rc = tt_bitset_set(index->bitsets[b], value);
+		if (rc < 0)
+			goto rollback;
+
+		index->rollback_buf[b] = (char)rc;
 	}
 
 	return 0;
@@ -190,15 +204,25 @@ rollback:
 	/*
 	 * Rollback changes done by Step 2.
 	 */
-	bit_iterator_init(&bit_it, key, size, true);
-	size_t rpos;
-	while ((rpos = bit_iterator_next(&bit_it)) != SIZE_MAX && rpos < pos) {
-		size_t b = rpos + 1;
-
-		if (index->rollback_buf[b] == 1) {
-			tt_bitset_set(index->bitsets[b], value);
+	for (size_t i = 0; i < TT_BITSET_INDEX_LEN_BITS && 1 + i < b; i++) {
+		if (((key_size >> i) & 1) == 0)
+			continue;
+		if (index->rollback_buf[1 + i] == 1) {
+			tt_bitset_set(index->bitsets[1 + i], value);
 		} else {
-			tt_bitset_clear(index->bitsets[b], value);
+			tt_bitset_clear(index->bitsets[1 + i], value);
+		}
+	}
+	bit_iterator_init(&bit_it, key, key_size, true);
+	size_t rpos;
+	while ((rpos = bit_iterator_next(&bit_it)) != SIZE_MAX &&
+	       rpos + TT_BITSET_INDEX_KEY_START < b) {
+		size_t rb = rpos + TT_BITSET_INDEX_KEY_START;
+
+		if (index->rollback_buf[rb] == 1) {
+			tt_bitset_set(index->bitsets[rb], value);
+		} else {
+			tt_bitset_clear(index->bitsets[rb], value);
 		}
 	}
 
@@ -264,8 +288,14 @@ tt_bitset_index_expr_equals(struct tt_bitset_expr *expr, const void *key,
 	if (tt_bitset_expr_add_conj(expr) != 0)
 		return -1;
 
+	for (size_t i = 0; i < TT_BITSET_INDEX_LEN_BITS; i++) {
+		bool bit_exist = (key_size >> i) & 1;
+		if (tt_bitset_expr_add_param(expr, 1 + i, !bit_exist) != 0)
+			return -1;
+	}
+
 	for (size_t pos = 0; pos < key_size * CHAR_BIT; pos++) {
-		size_t b = pos + 1;
+		size_t b = pos + TT_BITSET_INDEX_KEY_START;
 		bool bit_exist = bit_test(key, pos);
 		if (tt_bitset_expr_add_param(expr, b, !bit_exist) != 0)
 			return -1;
@@ -294,7 +324,7 @@ tt_bitset_index_expr_all_set(struct tt_bitset_expr *expr, const void *key,
 	bit_iterator_init(&bit_it, key, key_size, true);
 	size_t pos;
 	while ( (pos = bit_iterator_next(&bit_it)) != SIZE_MAX ) {
-		size_t b = pos + 1;
+		size_t b = pos + TT_BITSET_INDEX_KEY_START;
 		if (tt_bitset_expr_add_param(expr, b, false) != 0)
 			return -1;
 	}
@@ -315,7 +345,7 @@ tt_bitset_index_expr_any_set(struct tt_bitset_expr *expr, const void *key,
 	bit_iterator_init(&bit_it, key, key_size, true);
 	size_t pos;
 	while ( (pos = bit_iterator_next(&bit_it)) != SIZE_MAX) {
-		size_t b = pos + 1;
+		size_t b = pos + TT_BITSET_INDEX_KEY_START;
 		if (tt_bitset_expr_add_conj(expr) != 0)
 			return -1;
 		if (tt_bitset_expr_add_param(expr, b, false) != 0)
@@ -343,7 +373,7 @@ tt_bitset_index_expr_all_not_set(struct tt_bitset_expr *expr, const void *key,
 	bit_iterator_init(&bit_it, key, key_size, true);
 	size_t pos;
 	while ( (pos = bit_iterator_next(&bit_it)) != SIZE_MAX) {
-		size_t b = pos + 1;
+		size_t b = pos + TT_BITSET_INDEX_KEY_START;
 		if (tt_bitset_expr_add_param(expr, b, true) != 0)
 			return -1;
 	}

@@ -120,6 +120,11 @@
 extern "C" {
 #endif /* defined(__cplusplus) */
 
+/** The key length bits go right after the 'flag' bitset. */
+#define TT_BITSET_INDEX_LEN_BITS (sizeof(uint32_t) * CHAR_BIT)
+/** Bitset number of the first key bit. */
+#define TT_BITSET_INDEX_KEY_START (1 + TT_BITSET_INDEX_LEN_BITS)
+
 /**
  * @brief BitsetIndex
  */
@@ -307,9 +312,10 @@ tt_bitset_index_size(const struct tt_bitset_index *index)
 inline size_t
 tt_bitset_index_count(const struct tt_bitset_index *index, size_t bit)
 {
-	if (bit + 1 >= index->capacity)
+	size_t b = bit + TT_BITSET_INDEX_KEY_START;
+	if (b >= index->capacity)
 		return 0;
-	return tt_bitset_cardinality(index->bitsets[bit + 1]);
+	return tt_bitset_cardinality(index->bitsets[b]);
 }
 
 /**

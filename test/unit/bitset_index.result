@@ -19,3 +19,5 @@ Checking keys... ok
 	*** test_any_set_simple: done ***
 	*** test_equals_simple ***
 	*** test_equals_simple: done ***
+	*** test_equals_var_len ***
+	*** test_equals_var_len: done ***
