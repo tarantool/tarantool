@@ -5011,67 +5011,6 @@ sqlSelectExpand(Parse * pParse, Select * pSelect)
 }
 
 /*
- * This is a Walker.xSelectCallback callback for the sqlSelectTypeInfo()
- * interface.
- *
- * For each FROM-clause subquery, add Column.zType and Column.zColl
- * information to the Table structure that represents the result set
- * of that subquery.
- *
- * The Table structure that represents the result set was constructed
- * by selectExpander() but the type and collation information was omitted
- * at that point because identifiers had not yet been resolved.  This
- * routine is called after identifier resolution.
- */
-static void
-selectAddSubqueryTypeInfo(Walker * pWalker, Select * p)
-{
-	Parse *pParse;
-	int i;
-	SrcList *pTabList;
-	struct SrcList_item *pFrom;
-
-	assert(p->selFlags & SF_Resolved);
-	assert((p->selFlags & SF_HasTypeInfo) == 0);
-	p->selFlags |= SF_HasTypeInfo;
-	pParse = pWalker->pParse;
-	pTabList = p->pSrc;
-	for (i = 0, pFrom = pTabList->a; i < pTabList->nSrc; i++, pFrom++) {
-		struct space *space = pFrom->space;
-		assert(space != NULL);
-		if (space->def->id == 0) {
-			/* A sub-query in the FROM clause of a SELECT */
-			Select *pSel = pFrom->pSelect;
-			if (pSel) {
-				while (pSel->pPrior)
-					pSel = pSel->pPrior;
-				sqlSelectAddColumnTypeAndCollation(pParse,
-								   space->def,
-							 	   pSel);
-			}
-		}
-	}
-}
-
-/*
- * This routine adds datatype and collating sequence information to
- * the Table structures of all FROM-clause subqueries in a
- * SELECT statement.
- *
- * Use this routine after name resolution.
- */
-static void
-sqlSelectAddTypeInfo(Parse * pParse, Select * pSelect)
-{
-	Walker w;
-	memset(&w, 0, sizeof(w));
-	w.xSelectCallback2 = selectAddSubqueryTypeInfo;
-	w.xExprCallback = sqlExprWalkNoop;
-	w.pParse = pParse;
-	sqlWalkSelect(&w, pSelect);
-}
-
-/*
  * This routine sets up a SELECT statement for processing.  The
  * following is accomplished:
  *
@@ -5099,7 +5038,6 @@ sqlSelectPrep(Parse * pParse,	/* The parser context */
 	sqlResolveSelectNames(pParse, p, pOuterNC);
 	if (pParse->is_aborted)
 		return;
-	sqlSelectAddTypeInfo(pParse, p);
 }
 
 /*
