@@ -44,6 +44,32 @@ g.test_select_null = function(cg)
     end)
 end
 
+--
+-- Make sure GROUP BY and HAVING are not lost
+-- on a compound SELECT with ORDER BY.
+--
+g.test_13358_check_compound_select_with_order_by = function(cg)
+    cg.server:exec(function()
+        local sql = [[CREATE TABLE t (n INT PRIMARY KEY, s STRING);]]
+        box.execute(sql)
+        sql = [[INSERT INTO t VALUES (1, 'a'), (2, 'B'), (3, 'b'),
+                                     (4, 'C'), (5, 'a');]]
+        box.execute(sql)
+        sql = [[SELECT s FROM t UNION SELECT s FROM t
+                                      GROUP BY s HAVING COUNT(*) > 1
+                                ORDER BY 1 COLLATE "unicode_ci";]]
+        local res = box.execute(sql)
+        t.assert_equals(res.rows, {{'a'}, {'B'}, {'b'}, {'C'}})
+
+        sql = [[SELECT s FROM t INTERSECT SELECT s FROM t
+                                    GROUP BY s HAVING COUNT(*) > 1
+                                ORDER BY 1 COLLATE "unicode_ci";]]
+        res = box.execute(sql)
+        t.assert_equals(res.rows, {{'a'}})
+        box.execute([[DROP TABLE t;]])
+    end)
+end
+
 g = t.group("dup")
 
 g.before_all(function(cg)
