@@ -1171,6 +1171,23 @@ local function new(iconfig, cconfig, instance_name)
     -- and election settings.
     validate_replication_mode(found, peers, iconfig_def)
 
+    -- Check the merged config: environment variables may set the
+    -- failover options too.
+    local rs_failover = instance_config:get(iconfig_def,
+        {'failover', 'replicasets', found.replicaset_name}) or {}
+    if failover == 'supervised' and rs_failover.max_data_loss ~= nil and
+       not instance_config:is_supervised_sync(iconfig_def,
+                                              found.replicaset_name) then
+        local requirement = 'replication.mode is "sync"'
+        if instance_config:get(iconfig_def,
+            'compat.box_cfg_replication_mode') ~= 'new' then
+            requirement = ('failover.replicasets.%s.synchro_mode is ' ..
+                'true'):format(found.replicaset_name)
+        end
+        error(('failover.replicasets.%s.max_data_loss is set, but it ' ..
+            'works only if %s'):format(found.replicaset_name, requirement), 0)
+    end
+
     local bootstrap_strategy = instance_config:get(iconfig_def,
         'replication.bootstrap_strategy')
     local bootstrap_leader = found.replicaset.bootstrap_leader
