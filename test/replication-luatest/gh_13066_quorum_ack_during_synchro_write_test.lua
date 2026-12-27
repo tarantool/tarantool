@@ -169,18 +169,30 @@ g.test_quorum_ack_during_synchro_request_write = function(cg)
     -- confirm is still lsn1, and the collected ACKs are one short of the
     -- quorum.
     --
-    -- Let exactly one row - txn 1 - through the laggard's WAL. Its ACK
-    -- completes the quorum right in the middle of the victim's DEMOTE WAL
-    -- write, and the confirmation border it brings is lsn1 - behind the
-    -- volatile confirmed LSN.
+    -- Let the laggard's WAL writes through one by one until txn 1 is written.
+    -- Its row can be preceded by local WAL writes of the laggard itself, for
+    -- example, a persisted Raft term, so each delayed write is released with
+    -- the countdown armed for the next one. The ACK of txn 1 completes the
+    -- quorum right in the middle of the victim's DEMOTE WAL write, and the
+    -- confirmation border it brings is lsn1 - behind the volatile confirmed
+    -- LSN.
     --
-    cg.laggard:exec(function()
-        t.helpers.retrying({timeout = 120}, function()
-            t.assert(box.error.injection.get('ERRINJ_WAL_DELAY'))
-        end)
-        box.error.injection.set('ERRINJ_WAL_DELAY_COUNTDOWN', 0)
-        box.error.injection.set('ERRINJ_WAL_DELAY', false)
-    end)
+    cg.laggard:exec(function(master_id, lsn1)
+        while true do
+            t.helpers.retrying({timeout = 120}, function()
+                t.assert(box.error.injection.get('ERRINJ_WAL_DELAY'))
+            end)
+            if box.info.vclock[master_id] >= lsn1 then
+                break
+            end
+            local signature = box.info.signature
+            box.error.injection.set('ERRINJ_WAL_DELAY_COUNTDOWN', 0)
+            box.error.injection.set('ERRINJ_WAL_DELAY', false)
+            t.helpers.retrying({timeout = 120}, function()
+                t.assert_gt(box.info.signature, signature)
+            end)
+        end
+    end, {cg.master_id, lsn1})
     cg.victim:exec(function(laggard_id, master_id, lsn1)
         t.helpers.retrying({timeout = 120}, function()
             local down = box.info.replication[laggard_id].downstream
