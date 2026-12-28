@@ -1383,6 +1383,14 @@ memtx_build_on_replace(struct trigger *trigger, void *event)
 	struct memtx_ddl_state *state = trigger->data;
 	struct txn_stmt *stmt = (struct txn_stmt *)event;
 
+	/*
+	 * The statement changed nothing in the engine (for example, a range
+	 * delete that matched no tuples), so there is nothing to apply to the
+	 * building index.
+	 */
+	if (stmt->engine_savepoint == NULL)
+		return 0;
+
 	struct memtx_stmt_rollback_info *undo =
 		(typeof(undo))stmt->engine_savepoint;
 	struct tuple *old_tuple;
