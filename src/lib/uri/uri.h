@@ -123,6 +123,9 @@ uri_set_destroy(struct uri_set *uri_set);
 void
 uri_set_add(struct uri_set *uri_set, struct uri *uri);
 
+/**
+ * Implements snprintf-style (may be used with SNPRINT macro).
+ */
 int
 uri_format(char *str, int len, const struct uri *uri, bool write_password);
 
