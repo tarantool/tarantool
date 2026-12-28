@@ -109,7 +109,8 @@ struct gc_consumer {
 	enum gc_consumer_type type;
 	/**
 	 * This flag is set if a WAL needed by this consumer was
-	 * deleted by the WAL thread on ENOSPC.
+	 * deleted by the WAL thread on ENOSPC. It is also set if the
+	 * relay cannot find a WAL the consumer needs (XlogGapError).
 	 */
 	bool is_inactive;
 	/** Whether consumer is stored in persistent state. */
@@ -403,6 +404,14 @@ gc_consumer_register(const struct vclock *vclock, enum gc_consumer_type type,
  */
 void
 gc_consumer_unregister(struct gc_consumer *consumer);
+
+/**
+ * Stop retaining WALs for a consumer whose required WALs are missing. The
+ * consumer stays registered, and gc_consumer_register() reactivates it when
+ * the replica reconnects.
+ */
+void
+gc_consumer_deactivate(struct gc_consumer *consumer);
 
 /**
  * Advance the vclock tracked by a consumer and
