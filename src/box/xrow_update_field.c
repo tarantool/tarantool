@@ -475,21 +475,26 @@ xrow_update_op_do_arith(struct xrow_update_op *op,
 		lowest_type = arg2->type;
 
 	if (lowest_type == XUPDATE_TYPE_INT) {
+		/*
+		 * UPSERT skips failed operations and keeps the field, so it
+		 * must not be changed on overflow.
+		 */
+		struct int96_num sum = arg1->int96;
 		switch(opcode) {
 		case '+':
-			int96_add(&arg1->int96, &arg2->int96);
+			int96_add(&sum, &arg2->int96);
 			break;
 		case '-':
 			int96_invert(&arg2->int96);
-			int96_add(&arg1->int96, &arg2->int96);
+			int96_add(&sum, &arg2->int96);
 			break;
 		default:
 			unreachable();
 			break;
 		}
-		if (!int96_is_uint64(&arg1->int96) &&
-		    !int96_is_neg_int64(&arg1->int96))
+		if (!int96_is_uint64(&sum) && !int96_is_neg_int64(&sum))
 			return xrow_update_err_int_overflow(op);
+		ret->int96 = sum;
 	} else if (lowest_type >= XUPDATE_TYPE_DOUBLE) {
 		double a = xrow_update_scalar_to_double(arg1);
 		double b = xrow_update_scalar_to_double(arg2);
