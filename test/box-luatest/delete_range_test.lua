@@ -371,6 +371,9 @@ g.test_background_index_build = function(cg)
         check(function() box.space.test:delete_range({1501}, {2001}) end)
         check(function() box.space.test:delete_range({1301}, {1801}) end)
 
+        -- Concurrently delete an empty range during the build.
+        check(function() box.space.test:delete_range({2001}, {}) end)
+
         -- Rollback a concurrent delete of a tuple
         -- range before and after the build cursor.
         check_rollback(function() box.space.test:delete_range({}, {}) end)
