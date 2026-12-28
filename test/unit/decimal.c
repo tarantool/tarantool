@@ -6,6 +6,7 @@
 #include <string.h>
 #include <inttypes.h>
 #include <float.h> /* DBL_DIG */
+#include "trivia/util.h"
 
 #define UNIT_TAP_COMPATIBLE 1
 #include "unit.h"
@@ -407,10 +408,42 @@ test_mp_print(void)
 	check_plan();
 }
 
+static void
+test_print(void)
+{
+	plan(4);
+	header();
+
+	char buf[DECIMAL_MAX_STR_LEN + 1];
+	decimal_t d;
+
+	/* decimal_snprint checks. */
+	char limited_buf[6];
+	const int limited_len = lengthof(limited_buf) - 1;
+	int total;
+	decimal_t one;
+	decimal_from_int64(&one, 1);
+	decimal_exp(&d, &one);
+	total = decimal_snprint(buf, sizeof(buf), &d);
+	is(total, DECIMAL_MAX_DIGITS + 1,
+	   "checking decimal_snprint(exp(1)) result (actual) len");
+	is(strlen(buf), DECIMAL_MAX_DIGITS + 1,
+	   "checking decimal_snprint(exp(1)) buf len");
+	total = decimal_snprint(limited_buf, limited_len + 1, &d);
+	is(total, DECIMAL_MAX_DIGITS + 1,
+	   "checking decimal_snprint(exp(1)) result (actual) len");
+	buf[limited_len] = '\0';
+	is(strcmp(limited_buf, buf), 0,
+	   "checking decimal_snprint(exp(1)) to limited_buf[%d]", limited_len);
+
+	footer();
+	check_plan();
+}
+
 int
 main(void)
 {
-	plan(312);
+	plan(313);
 
 	dectest(314, 271, uint64, uint64_t);
 	dectest(65535, 23456, uint64, uint64_t);
@@ -476,6 +509,7 @@ main(void)
 
 	test_mp_decimal();
 	test_mp_print();
+	test_print();
 
 	test_strtodec("15.e", 'e', success);
 	test_strtodec("15.e+", 'e', success);
