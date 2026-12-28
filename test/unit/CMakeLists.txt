@@ -273,6 +273,10 @@ create_unit_test(PREFIX bps_tree_view_inner_child_cards
                  LIBRARIES small unit
                  COMPILE_DEFINITIONS TEST_INNER_CHILD_CARDS
 )
+create_unit_test(PREFIX learned_tree
+                 SOURCES learned_tree.c
+                 LIBRARIES small unit
+)
 create_unit_test(PREFIX bps_tree_offset_api_inner_card
                  SOURCES bps_tree_offset_api.cc
                  LIBRARIES small unit
