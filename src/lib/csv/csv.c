@@ -383,29 +383,40 @@ csv_escape_field(struct csv *csv, const char *field,
 		 size_t field_len, char *dst, size_t buf_size)
 {
 	char *p = dst;
-	(void) buf_size;
 	int inquotes = 0;
 	/* surround quotes, only if there is delimiter \n or \r */
 	if (memchr(field, csv->delimiter, field_len) ||
 	    memchr(field, '\n', field_len) ||
-	    memchr(field, '\r', field_len)) {
+	    memchr(field, '\r', field_len))
 		inquotes = 1;
-		*p++ = csv->quote_char;
+	/*
+	 * The header promises -1 when the destination is too small, and
+	 * field_len (not a NUL terminator) bounds the input: a field may
+	 * contain embedded NUL bytes and need not be NUL-terminated.
+	 * Compute the escaped length first so that nothing is written
+	 * past buf_size (including the terminating NUL).
+	 */
+	size_t needed = field_len + (inquotes ? 2 : 0);
+	for (size_t i = 0; i < field_len; i++) {
+		if (field[i] == csv->quote_char)
+			needed++;
 	}
-	while (*field) {
+	if (needed < field_len || buf_size <= needed) {
+		if (buf_size > 0)
+			dst[0] = '\0';
+		return (size_t)-1;
+	}
+	if (inquotes)
+		*p++ = csv->quote_char;
+	for (size_t i = 0; i < field_len; i++) {
 		/*  double-quote "" */
-		if (*field == csv->quote_char) {
-			assert((size_t)(p - dst) < buf_size);
+		if (field[i] == csv->quote_char)
 			*p++ = csv->quote_char;
-		}
-		assert((size_t)(p - dst) < buf_size);
-		*p++ = *field++;
+		*p++ = field[i];
 	}
 	/* adds ending quote */
-	if (inquotes) {
-		assert((size_t)(p - dst) < buf_size);
+	if (inquotes)
 		*p++ = csv->quote_char;
-	}
 	*p = 0;
 	return p - dst;
 }
