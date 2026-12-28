@@ -1,5 +1,5 @@
 	*** main ***
-1..6
+1..7
 	*** test_basic ***
     1..74
     ok 1 - parse <[1]>
@@ -210,4 +210,10 @@ ok 5 - subtests
     ok 6 - Test json_path_multikey_offset with [1].Data[1].extra[*]: have 17 expected 17
 ok 6 - subtests
 	*** test_path_multikey: done ***
+	*** test_tree_huge_index ***
+    1..2
+    ok 1 - huge index is rejected
+    ok 2 - children capacity is unchanged
+ok 7 - subtests
+	*** test_tree_huge_index: done ***
 	*** main: done ***

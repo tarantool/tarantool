@@ -509,16 +509,30 @@ json_tree_add(struct json_tree *tree, struct json_token *parent,
 	token->children_capacity = 0;
 	token->max_child_idx = -1;
 	token->hash = json_token_hash(token);
-	int insert_idx = token->type == JSON_TOKEN_NUM ?
-			 (int)token->num : parent->max_child_idx + 1;
+	int insert_idx;
+	if (token->type == JSON_TOKEN_NUM) {
+		insert_idx = (int)token->num;
+	} else if (parent->max_child_idx == INT_MAX) {
+		return -1; /* out of memory */
+	} else {
+		insert_idx = parent->max_child_idx + 1;
+	}
+	if (insert_idx < 0)
+		return -1; /* out of memory */
 	/*
-	 * Dynamically grow the children array if necessary.
+	 * Dynamically grow the children array if necessary. The lexer
+	 * accepts indexes up to INT_MAX - 1, so compute the doubled
+	 * capacity in int64_t: in int it would overflow before realloc()
+	 * gets a chance to fail. A capacity that does not fit into
+	 * children_capacity is reported as out of memory.
 	 */
 	if (insert_idx >= parent->children_capacity) {
-		int new_size = parent->children_capacity == 0 ?
-			       8 : 2 * parent->children_capacity;
+		int64_t new_size = parent->children_capacity == 0 ?
+				   8 : 2LL * parent->children_capacity;
 		while (insert_idx >= new_size)
 			new_size *= 2;
+		if (new_size > INT_MAX)
+			return -1; /* out of memory */
 		struct json_token **children = realloc(parent->children,
 						new_size * sizeof(void *));
 		if (children == NULL)
@@ -526,7 +540,7 @@ json_tree_add(struct json_tree *tree, struct json_token *parent,
 		memset(children + parent->children_capacity, 0,
 		       (new_size - parent->children_capacity) * sizeof(void *));
 		parent->children = children;
-		parent->children_capacity = new_size;
+		parent->children_capacity = (int)new_size;
 	}
 	/*
 	 * Insert the token into the hash (only for tokens representing
