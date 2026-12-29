@@ -1864,8 +1864,7 @@ memtx_tree_func_index_build_next(struct index *base, struct tuple *tuple)
 	/* Make sure that key_def is not multikey - we rely on it below. */
 	assert(!index_def->key_def->is_multikey);
 
-	struct region *region = &fiber()->gc;
-	size_t region_svp = region_used(region);
+	RegionGuard region_guard(&fiber()->gc);
 
 	struct key_list_iterator it;
 	if (key_list_iterator_create(&it, tuple, index_def, false,
@@ -1873,9 +1872,13 @@ memtx_tree_func_index_build_next(struct index *base, struct tuple *tuple)
 		return -1;
 
 	struct key_def *key_def = index_def->key_def;
-	struct tuple *key;
-	uint32_t insert_idx = index->build_array_size;
-	while (key_list_iterator_next(&it, &key) == 0 && key != NULL) {
+	size_t insert_idx = index->build_array_size;
+	while (true) {
+		struct tuple *key;
+		if (key_list_iterator_next(&it, &key) != 0)
+			goto error;
+		if (key == NULL)
+			return 0;
 		if (tuple_key_is_excluded(key, key_def, MULTIKEY_NONE))
 			continue;
 		if (memtx_tree_index_build_array_append(index, tuple,
@@ -1883,14 +1886,10 @@ memtx_tree_func_index_build_next(struct index *base, struct tuple *tuple)
 			goto error;
 		tuple_ref(key);
 	}
-	assert(key == NULL);
-	region_truncate(region, region_svp);
-	return 0;
 error:
-	for (uint32_t i = insert_idx; i < index->build_array_size; i++) {
+	for (size_t i = insert_idx; i < index->build_array_size; i++) {
 		tuple_unref((struct tuple *)index->build_array[i].hint);
 	}
-	region_truncate(region, region_svp);
 	return -1;
 }
 
