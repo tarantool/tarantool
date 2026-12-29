@@ -14,6 +14,7 @@ local log = require('log')
 local json = require('json')
 
 local record_span = nil
+local current_span_by_fiber = {}
 
 ffi.cdef([[
     void tracer_set_probability(double p);
@@ -49,6 +50,18 @@ local function on_span_end(func)
     record_span = func
 end
 
+local function to_hex16(v)
+    if v == nil or v == 0 then return "" end
+        local u = ffi.cast("uint64_t", v)
+        local hi = tonumber(ffi.cast("uint32_t", u / 0x100000000ULL))
+        local lo = tonumber(ffi.cast("uint32_t", u % 0x100000000ULL))
+    return string.format("%08X%08X", hi, lo)
+end
+
+local function trace_id_string(root_span_id, root_fiber_id)
+    return to_hex16(root_span_id) .. to_hex16(root_fiber_id)
+end
+
 local function create_span(name, parent_span_id)
     local span = {
         id = ffi.C.real_random_in_range(2, MAX_INT64),
@@ -68,6 +81,8 @@ local function call_span(name, func, ...)
     utils.check_param(func, "func", "function", 2)
     local f = fiber.self()
     local parent_span_id = fiber._internal.get_span_id(f)
+    local trace_id = trace_id_string(fiber._internal.get_trace_id(f))
+    local prev_span = current_span_by_fiber[trace_id]
     local trace_enable
     if parent_span_id == NO_SPAN_ID then
         if record_span ~= nil then
@@ -93,12 +108,15 @@ local function call_span(name, func, ...)
             trace_id_root_fiber_id = f:id()
             fiber._internal.set_trace_id(f, trace_id_root_span_id,
                                          trace_id_root_fiber_id)
+            trace_id = trace_id_string(trace_id_root_span_id,
+                                       trace_id_root_fiber_id)
         else
             trace_id_root_span_id, trace_id_root_fiber_id =
                 fiber._internal.get_trace_id(f)
         end
         span.trace_id_root_span_id = trace_id_root_span_id
         span.trace_id_root_fiber_id = trace_id_root_fiber_id
+        current_span_by_fiber[trace_id] = span
     else
         id = UNRECORDED_SPAN_ID
     end
@@ -107,6 +125,7 @@ local function call_span(name, func, ...)
     local results = utils.table_pack(pcall(func, ...))
 
     fiber._internal.set_span_id(f, parent_span_id)
+    current_span_by_fiber[trace_id] = prev_span
     if parent_span_id == NO_SPAN_ID then
         fiber._internal.set_trace_id(f, 0, 0)
     end
@@ -168,14 +187,6 @@ local function convert_otlp(storage_spans, opts)
 
     local storage_spans_otlp = {}
 
-    local function to_hex16(v)
-        if v == nil or v == 0 then return "" end
-        local u = ffi.cast("uint64_t", v)
-        local hi = tonumber(ffi.cast("uint32_t", u / 0x100000000ULL))
-        local lo = tonumber(ffi.cast("uint32_t", u % 0x100000000ULL))
-        return string.format("%08X%08X", hi, lo)
-    end
-
     local function to_dec64(v)
     local u = ffi.cast("uint64_t", v)
     local hi = tonumber(ffi.cast("uint32_t", u / 0x100000000ULL))
@@ -187,8 +198,8 @@ end
         utils.check_param(span, "span", "table", 2)
         check_required_fields(span, "span.", span_required_fields)
         local span_otlp = {
-            traceId           = to_hex16(span.trace_id_root_span_id) ..
-                                to_hex16(span.trace_id_root_fiber_id),
+            traceId           = trace_id_string(span.trace_id_root_span_id,
+                                                span.trace_id_root_fiber_id),
             spanId            = to_hex16(span.id),
             parentSpanId      = to_hex16(span.parent_id),
             name              = span.name,
@@ -228,10 +239,16 @@ end
     return json.encode(otlp_json)
 end
 
+local function get_current_span()
+    local trace_id = trace_id_string(fiber._internal.get_trace_id(fiber.self()))
+    return current_span_by_fiber[trace_id]
+end
+
 return {
     call_span = call_span,
     on_span_end = on_span_end,
     set_trace_probability = set_trace_probability,
     get_trace_probability = get_trace_probability,
     convert_otlp = convert_otlp,
+    get_current_span = get_current_span,
 }

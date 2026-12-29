@@ -604,6 +604,74 @@ g.test_automatic_creation_of_spans = function(cg)
     end)
 end
 
+--
+-- Check function get_current_span in module tracer.
+--
+g.test_automatic_creation_of_spans = function(cg)
+    cg.server:exec(function()
+        local storage_span = {}
+
+        local function record_span(span)
+            table.insert(storage_span, span)
+        end
+
+        local tracer = require('tracer')
+        tracer.set_trace_probability(1)
+        tracer.on_span_end(record_span)
+
+        -- Make sure that `nil` is returned when the span is absent.
+        local span = tracer.get_current_span()
+        t.assert_equals(span, nil)
+
+        -- Make sure that `get_current_span` returns the correct span.
+        local function f0()
+            return require('tracer').get_current_span()
+        end
+
+        local function f01()
+            local tracer = require('tracer')
+            local span = tracer.call_span("span_0", f0)
+            return span, tracer.get_current_span()
+        end
+
+        local span_0, span_01 = tracer.call_span("span_01", f01)
+
+        t.assert_equals(#storage_span, 2)
+        t.assert_equals(storage_span[1], span_0)
+        t.assert_equals(storage_span[2], span_01)
+
+        storage_span = {}
+
+        -- Make sure that `get_current_span` returns the correct span
+        -- when there are multiple concurrent traces.
+        local function f1()
+            require('fiber').sleep(0.1)
+            return require('tracer').call_span("span_1", f0)
+        end
+
+        local function f2()
+            require('fiber').sleep(0.1)
+            return require('tracer').call_span("span_2", f0)
+        end
+
+        local fiber = require('fiber')
+
+        local fiber1 = fiber.new(f1)
+        local fiber2 = fiber.new(f2)
+        fiber.set_joinable(fiber1, true)
+        fiber.set_joinable(fiber2, true)
+        local _, span_1 = fiber.join(fiber1)
+        local _, span_2 = fiber.join(fiber2)
+
+        t.assert_equals(#storage_span, 2)
+        if storage_span[1].name == "span_1" then
+            t.assert_equals(storage_span[1], span_1)
+        else
+            t.assert_equals(storage_span[2], span_2)
+        end
+    end)
+end
+
 local g_app = t.group("app_thread")
 
 g_app.before_all(function(cg)
