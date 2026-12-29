@@ -225,13 +225,15 @@ lbox_runtime_info(struct lua_State *L)
 {
 	lua_newtable(L);
 
-	lua_pushstring(L, "used");
-	luaL_pushuint64(L, runtime.used);
-	lua_settable(L, -3);
+	if (cord_is_main()) {
+		lua_pushstring(L, "used");
+		luaL_pushuint64(L, runtime.used);
+		lua_settable(L, -3);
 
-	lua_pushstring(L, "maxalloc");
-	luaL_pushuint64(L, quota_total(runtime.quota));
-	lua_settable(L, -3);
+		lua_pushstring(L, "maxalloc");
+		luaL_pushuint64(L, quota_total(runtime.quota));
+		lua_settable(L, -3);
+	}
 
 	/*
 	 * Lua GC heap size
@@ -395,49 +397,41 @@ out:
 void
 box_lua_slab_init(struct lua_State *L)
 {
-	lua_getfield(L, LUA_GLOBALSINDEX, "box");
-	lua_pushstring(L, "slab");
-	lua_newtable(L);
+	static const struct luaL_Reg runtime_funcs[] = {
+		{"info", lbox_runtime_info},
+		{NULL, NULL}
+	};
+	static const struct luaL_Reg slab_funcs[] = {
+		{"info", lbox_slab_info},
+		{"stats", lbox_slab_stats},
+		{"check", lbox_slab_check},
+		{NULL, NULL}
+	};
+	static const struct luaL_Reg malloc_funcs[] = {
+		{"info", lbox_malloc_info},
+		{NULL, NULL}
+	};
+	static const struct luaL_Reg malloc_internal_funcs[] = {
+		{"info", lbox_malloc_internal_info},
+		{NULL, NULL}
+	};
 
-	lua_pushstring(L, "info");
-	lua_pushcfunction(L, lbox_slab_info);
-	lua_settable(L, -3);
+	luaL_findtable(L, LUA_GLOBALSINDEX, "box.runtime", 0);
+	luaL_setfuncs(L, runtime_funcs, 0);
+	lua_pop(L, 1);
 
-	lua_pushstring(L, "stats");
-	lua_pushcfunction(L, lbox_slab_stats);
-	lua_settable(L, -3);
+	if (!cord_is_main())
+		return;
 
-	lua_pushstring(L, "check");
-	lua_pushcfunction(L, lbox_slab_check);
-	lua_settable(L, -3);
+	luaL_findtable(L, LUA_GLOBALSINDEX, "box.slab", 0);
+	luaL_setfuncs(L, slab_funcs, 0);
+	lua_pop(L, 1);
 
-	lua_settable(L, -3); /* box.slab */
+	luaL_findtable(L, LUA_GLOBALSINDEX, "box.malloc", 0);
+	luaL_setfuncs(L, malloc_funcs, 0);
+	lua_pop(L, 1);
 
-	lua_pushstring(L, "runtime");
-	lua_newtable(L);
-
-	lua_pushstring(L, "info");
-	lua_pushcfunction(L, lbox_runtime_info);
-	lua_settable(L, -3);
-
-	lua_settable(L, -3); /* box.runtime */
-
-	lua_pushstring(L, "malloc");
-	lua_newtable(L);
-
-	lua_pushstring(L, "info");
-	lua_pushcfunction(L, lbox_malloc_info);
-	lua_settable(L, -3);
-
-	lua_pushstring(L, "internal");
-	lua_newtable(L);
-
-	lua_pushstring(L, "info");
-	lua_pushcfunction(L, lbox_malloc_internal_info);
-	lua_settable(L, -3);
-
-	lua_settable(L, -3); /* box.malloc.internal */
-	lua_settable(L, -3); /* box.malloc */
-
-	lua_pop(L, 1); /* box. */
+	luaL_findtable(L, LUA_GLOBALSINDEX, "box.malloc.internal", 0);
+	luaL_setfuncs(L, malloc_internal_funcs, 0);
+	lua_pop(L, 1);
 }
