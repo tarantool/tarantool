@@ -460,3 +460,70 @@ g.test_bind_numbering_in_compound_select = function(cg)
         t.assert_equals(res.rows, {{1, 1}, {2, 2}, {3, 3}})
     end)
 end
+
+--
+-- Make sure bind variables are numbered in the order they appear in the
+-- query, regardless of the order in which the parts of the query are stored.
+--
+g.test_bind_numbering_in_source_order = function(cg)
+    cg.server:exec(function()
+        local values = '(VALUES (1), (2), (3))'
+        local cases = {
+            {'SELECT ? FROM ' .. values .. ' LIMIT ?;', {'a', 2},
+             {{'a'}, {'a'}}},
+            {'SELECT ? FROM ' .. values .. ' LIMIT ? OFFSET ?;', {'a', 1, 2},
+             {{'a'}}},
+            {'SELECT ? FROM ' .. values .. ' LIMIT ?, ?;', {'a', 2, 1},
+             {{'a'}}},
+            {'SELECT ? FROM ' .. values .. ' LIMIT :n;', {'a', {[':n'] = 2}},
+             {{'a'}, {'a'}}},
+            {'SELECT ? WHERE ?;', {'a', true}, {{'a'}}},
+            {'SELECT ?, COUNT(*) FROM ' .. values .. ' HAVING ?;',
+             {'a', true}, {{'a', 3}}},
+            {'WITH c AS (SELECT ? AS v) SELECT v, ? FROM SEQSCAN c;',
+             {'a', 'b'}, {{'a', 'b'}}},
+            {'WITH c AS (SELECT ?) SELECT ?;', {'a', 'b'}, {{'b'}}},
+            {'SELECT [?, ?][?];', {10, 20, 2}, {{20}}},
+            {'SELECT ? LIKE ?;', {'abc', 'a%'}, {{true}}},
+            {'SELECT ? NOT LIKE ?;', {'abc', 'a%'}, {{false}}},
+            {'SELECT ? LIKE ? ESCAPE ?;', {'a%', 'a#%', '#'}, {{true}}},
+            {'SELECT TRIM(? FROM ?);', {'a', 'aabcaa'}, {{'bc'}}},
+            {'SELECT TRIM(LEADING ? FROM ?);', {'a', 'aabcaa'}, {{'bcaa'}}},
+        }
+        for _, case in pairs(cases) do
+            local res = _G.execute(case[1], case[2])
+            t.assert_equals(res.rows, case[3], case[1])
+        end
+    end)
+end
+
+--
+-- Make sure the errors of bind variables are reported for the first invalid
+-- variable in the query and before the other errors of the query.
+--
+g.test_bind_numbering_errors = function(cg)
+    cg.server:exec(function()
+        local start_err = 'Index of binding slots must start from 1'
+        local max_err = 'SQL bind parameter limit reached: 65000'
+        local cases = {
+            {'SELECT $70000 LIMIT $0;', max_err},
+            {'SELECT $0 LIMIT $70000;', start_err},
+            {'SELECT ' .. string.rep('1 + ', 200) .. '1, $0;', start_err},
+            {'WITH c(v) AS (SELECT $0) SELECT 1;', start_err},
+            {'WITH c(v) AS (SELECT 1) SELECT $0 UNION ALL SELECT 2;',
+             start_err},
+            {'WITH c(v) AS (SELECT 1) SELECT 2 UNION ALL SELECT $0;',
+             start_err},
+            {'SELECT ?[$0];', start_err},
+        }
+        for _, case in pairs(cases) do
+            local ok, err = pcall(_G.execute, case[1])
+            t.assert_not(ok, case[1])
+            t.assert_equals(err.message, case[2], case[1])
+        end
+
+        local _, err = box.execute('CREATE TABLE t (i INT PRIMARY KEY ' ..
+                                   'CHECK (i > ?));', {1})
+        t.assert_equals(err.message, 'Parameters are not allowed in functions')
+    end)
+end
