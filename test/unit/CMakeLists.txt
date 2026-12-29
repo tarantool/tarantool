@@ -229,6 +229,10 @@ create_unit_test(PREFIX clock_lowres
                  SOURCES clock_lowres.c core_test_utils.c
                  LIBRARIES unit core
 )
+create_unit_test(PREFIX trivia
+                 SOURCES trivia.c
+                 LIBRARIES unit small
+)
 create_unit_test(PREFIX trigger
                  SOURCES trigger.c core_test_utils.c
                  LIBRARIES unit core
