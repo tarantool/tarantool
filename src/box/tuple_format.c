@@ -1211,6 +1211,8 @@ tuple_format_min_field_count(struct key_def * const *keys, uint16_t key_count,
 	}
 	for (uint32_t i = 0; i < key_count; ++i) {
 		const struct key_def *kd = keys[i];
+		if (kd->for_func_index)
+			continue;
 		for (uint32_t j = 0; j < kd->part_count; ++j) {
 			const struct key_part *kp = &kd->parts[j];
 			if (!key_part_is_nullable(kp) &&
