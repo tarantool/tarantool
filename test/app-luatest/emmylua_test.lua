@@ -1159,6 +1159,7 @@ local modules = {
         fields = {
             create = 'Create and start a fiber',
             new = 'Create a fiber but do not start it',
+            new_ex = 'accepts an options table in the first argument',
             sleep = 'sleep for the specified number of seconds',
             yield = 'Yield control to the scheduler',
             status = 'Return the status of the current fiber',
@@ -1170,6 +1171,7 @@ local modules = {
             clock = 'Get the monotonic time in seconds',
             channel = 'Create a channel',
             cond = 'Create a conditional variable',
+            STACK_SIZE_DEFAULT = 'Default fiber stack size in bytes',
         },
         objects = {
             {

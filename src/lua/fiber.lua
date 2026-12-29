@@ -20,6 +20,9 @@ local C = ffi.C
 ---@alias fiber.slice_arg fiber.slice | number
 ---@alias fiber.info_opts { backtrace?: boolean, bt?: boolean }
 
+---@class fiber.new_ex_opts
+---@field stack_size? number | ffi.cdata* Custom fiber stack size in bytes.
+
 ---@class fiber
 ---Create and start a fiber.
 ---
@@ -58,6 +61,21 @@ local C = ffi.C
 ---`fiber_object:set_joinable()`.
 ---
 ---@field new fun<T>(func: fun(...: T...), ...: T...): fiber_object
+---Create a fiber but do not start it.
+---
+---Same as `fiber.new()`, but accepts an options table in the first
+---argument.
+---
+---**Example:**
+---
+---```lua
+---fiber.new_ex({stack_size = 1024 * 1024}, myfunc, myarg_1, myarg_2)
+---```
+---
+---The default fiber stack size is `fiber.STACK_SIZE_DEFAULT` bytes.
+---
+---@field new_ex fun<T>(opts: fiber.new_ex_opts?, func: fun(...: T...),
+---    ...: T...): fiber_object
 ---Get the currently scheduled fiber.
 ---
 ---@field self fun(): fiber_object
@@ -366,6 +384,8 @@ local C = ffi.C
 ---@field name fun(fiber_object_or_name?: fiber_object|string,
 ---    name?: string,
 ---    options?: fiber.name_options): string? Get or set a name.
+---
+---@field STACK_SIZE_DEFAULT integer Default fiber stack size in bytes.
 
 ---@class fiber.slice
 ---@field warn number A warning slice in seconds.
@@ -735,6 +755,11 @@ create = fiber.create
 local new = {} -- luacheck: ignore 311
 new = fiber.new
 
+---@type fun<T>(opts: fiber.new_ex_opts?, func: fun(...: T...),
+---    ...: T...): fiber_object
+local new_ex = {} -- luacheck: ignore 311
+new_ex = fiber.new_ex
+
 ---@type fun(): fiber_object
 local self = {} -- luacheck: ignore 311
 self = fiber.self
@@ -829,6 +854,10 @@ channel = fiber.channel
 local cond = {} -- luacheck: ignore 311
 cond = fiber.cond
 
+---@type integer
+local stack_size_default = {} -- luacheck: ignore 311
+stack_size_default = fiber.STACK_SIZE_DEFAULT
+
 ---With the fiber module, you can:
 ---
 ---* Create, run, and manage fibers.
@@ -897,6 +926,20 @@ local m = { -- luacheck: ignore 211
     ---`fiber_object:set_joinable()`.
     ---
     new = new,
+    ---Create a fiber but do not start it.
+    ---
+    ---Same as `fiber.new()`, but accepts an options table in the first
+    ---argument.
+    ---
+    ---**Example:**
+    ---
+    ---```lua
+    ---fiber.new_ex({stack_size = 1024 * 1024}, myfunc, myarg_1, myarg_2)
+    ---```
+    ---
+    ---The default fiber stack size is `fiber.STACK_SIZE_DEFAULT` bytes.
+    ---
+    new_ex = new_ex,
     ---Get the currently scheduled fiber.
     ---
     self = self,
@@ -1203,6 +1246,8 @@ local m = { -- luacheck: ignore 211
     extend_slice = extend_slice,
     channel = channel,
     cond = cond,
+    ---Default fiber stack size in bytes.
+    STACK_SIZE_DEFAULT = stack_size_default,
 }
 
 -- Start from '_' to hide it from auto completion.

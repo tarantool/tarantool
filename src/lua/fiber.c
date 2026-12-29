@@ -464,17 +464,22 @@ lua_fiber_run_f(MAYBE_UNUSED va_list ap)
 }
 
 /**
- * Utility function for fiber.create and fiber.new
+ * Utility function for fiber.create, fiber.new and fiber.new_ex.
+ *
+ * The function and its arguments are taken from the top of the Lua stack.
+ * The number of the arguments is taken from the `nargs` parameter.
  */
 static struct fiber *
-fiber_create(struct lua_State *L)
+fiber_create(struct lua_State *L, const struct fiber_attr *fiber_attr,
+	     int nargs)
 {
+	assert(fiber_attr != NULL);
 	lua_State *child_L = luaT_newthread(L);
 	if (child_L == NULL)
 		luaT_error(L);
 	int coro_ref = luaL_ref(L, LUA_REGISTRYINDEX);
 
-	struct fiber *f = fiber_new("lua", lua_fiber_run_f);
+	struct fiber *f = fiber_new_ex("lua", fiber_attr, lua_fiber_run_f);
 #ifdef ENABLE_BACKTRACE
 	if (fiber_parent_backtrace_is_enabled()) {
 		struct fiber *parent = fiber();
@@ -488,8 +493,8 @@ fiber_create(struct lua_State *L)
 	}
 #endif /* ENABLE_BACKTRACE */
 
-	/* Move the arguments to the new coro */
-	lua_xmove(L, child_L, lua_gettop(L));
+	/* Move the function and the arguments to the new coro. */
+	lua_xmove(L, child_L, nargs + 1);
 	/* XXX: 'fiber' is leaked if this throws a Lua error. */
 	lbox_pushfiber(L, f);
 	/* Pass coro_ref via lua stack so that we don't have to pass it
@@ -514,7 +519,10 @@ lbox_fiber_create(struct lua_State *L)
 			 "fiber.create(function, ...): bad arguments");
 		luaT_error(L);
 	}
-	struct fiber *f = fiber_create(L);
+
+	struct fiber_attr fiber_attr;
+	fiber_attr_create(&fiber_attr);
+	struct fiber *f = fiber_create(L, &fiber_attr, lua_gettop(L) - 1);
 	fiber_start(f);
 	return 1;
 }
@@ -531,9 +539,94 @@ lbox_fiber_new(struct lua_State *L)
 		luaT_error(L);
 	}
 
-	struct fiber *f = fiber_create(L);
+	struct fiber_attr fiber_attr;
+	fiber_attr_create(&fiber_attr);
+	struct fiber *f = fiber_create(L, &fiber_attr, lua_gettop(L) - 1);
 	fiber_wakeup(f);
 	return 1;
+}
+
+/**
+ * Parse opts.stack_size with type checks.
+ *
+ * Assumes opts is on Lua stack slot 1.
+ *
+ * Returns true if the stack size is successfully read (`res` is set).
+ * Returns false if the stack size is not provided (`res` is not touched).
+ *
+ * Raises an error if opts.stack_size is invalid.
+ */
+static bool
+luaT_fiber_new_ex_stack_size(struct lua_State *L, size_t *res)
+{
+	/* type(opts) == nil? */
+	if (lua_isnil(L, 1))
+		return false;
+
+	/* opts.stack_size */
+	assert(lua_istable(L, 1));
+	lua_getfield(L, 1, "stack_size");
+
+	/* type(opts.stack_size) == 'nil'? */
+	if (lua_isnil(L, -1)) {
+		lua_pop(L, 1);
+		return false;
+	}
+
+	const char *prefix = "fiber.new_ex(opts, function, ...): "
+			     "opts.stack_size";
+	int rc = luaT_tosize(L, -1, res, prefix);
+	lua_pop(L, 1);
+	if (rc != 0)
+		luaT_error(L);
+	return true;
+}
+
+/**
+ * Same as lbox_fiber_new(), but allows to set the fiber stack size.
+ */
+static int
+lbox_fiber_new_ex(struct lua_State *L)
+{
+	if (lua_gettop(L) < 2)
+		goto usage;
+
+	if (!lua_isnil(L, 1) && !lua_istable(L, 1))
+		goto usage;
+
+	if (!lua_isfunction(L, 2))
+		goto usage;
+
+	struct fiber_attr fiber_attr;
+	fiber_attr_create(&fiber_attr);
+
+	/* Set the stack size if provided. */
+	int rc = 0;
+	size_t stack_size = 0;
+	if (luaT_fiber_new_ex_stack_size(L, &stack_size)) {
+		rc = fiber_attr_setstacksize(&fiber_attr, stack_size);
+	}
+	if (rc != 0) {
+		/*
+		 * Set our own error with the function name.
+		 *
+		 * Assume that fiber_attr_setstacksize() only fails if the size
+		 * is too low (this is true at the moment of writing this
+		 * code).
+		 */
+		diag_set(IllegalParams, "fiber.new_ex(opts, function, ...): "
+			 "opts.stack_size: stack size is too small");
+		return luaT_error(L);
+	}
+
+	struct fiber *f = fiber_create(L, &fiber_attr, lua_gettop(L) - 2);
+	fiber_wakeup(f);
+	return 1;
+
+usage:
+	diag_set(IllegalParams,
+		 "fiber.new_ex(opts, function, ...): bad arguments");
+	return luaT_error(L);
 }
 
 static struct fiber *
@@ -1105,6 +1198,7 @@ static const struct luaL_Reg fiberlib[] = {
 	{"testcancel", lbox_fiber_testcancel},
 	{"create", lbox_fiber_create},
 	{"new", lbox_fiber_new},
+	{"new_ex", lbox_fiber_new_ex},
 	{"status", lbox_fiber_status},
 	{"name", lbox_fiber_name},
 	{"check_slice", lbox_check_slice},
@@ -1122,7 +1216,12 @@ void
 tarantool_lua_fiber_init(struct lua_State *L)
 {
 	luaT_newmodule(L, fiberlib_name, fiberlib);
+
+	lua_pushinteger(L, FIBER_STACK_SIZE_DEFAULT);
+	lua_setfield(L, -2, "STACK_SIZE_DEFAULT");
+
 	lua_pop(L, 1);
+
 	luaL_register_type(L, fiberlib_name, lbox_fiber_meta);
 }
 

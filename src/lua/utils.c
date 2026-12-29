@@ -32,6 +32,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -754,6 +755,72 @@ luaL_toint64(struct lua_State *L, int idx)
 	return 0;
 }
 
+int
+luaT_tosize(struct lua_State *L, int idx, size_t *res,
+	    const char *error_prefix)
+{
+	/*
+	 * Assume 64 bit size_t just to not bloat the code with extra boundary
+	 * checks. At the moment of writing, all known tarantool uses are on
+	 * x86_64 and aarch64.
+	 */
+	static_assert(sizeof(size_t) == 8, "size_t must be 64-bit");
+
+	uint32_t ctypeid = 0;
+	void *cdata = luaL_tocpointer(L, idx, &ctypeid);
+
+	if (lua_type(L, idx) == LUA_TNUMBER) {
+		double tmp = lua_tonumber(L, idx);
+		if (!isfinite(tmp)) {
+			diag_set(IllegalParams, "%s: expected a finite "
+				 "number, got NaN or infinity", error_prefix);
+			return 1;
+		}
+		if (trunc(tmp) != tmp) {
+			diag_set(IllegalParams, "%s: expected an integral "
+				 "number, got a number with non-zero "
+				 "fractional part: %.14g", error_prefix, tmp);
+			return 1;
+		}
+		if (tmp < 0.0) {
+			diag_set(IllegalParams, "%s: expected a non-negative "
+				 "number, got %.14g",
+				 error_prefix, tmp);
+			return 1;
+		}
+		if (tmp >= 0x1p64) {
+			diag_set(IllegalParams, "%s: expected a number less "
+				 "than or equal to 2^64 - 1, got %.14g",
+				 error_prefix, tmp);
+			return 1;
+		}
+		*res = tmp;
+		return 0;
+	} else if (ctypeid == CTID_INT64) {
+		int64_t tmp = *(int64_t *)cdata;
+		if (tmp < 0) {
+			diag_set(IllegalParams, "%s: expected a non-negative "
+				 "number, got %" PRId64,
+				 error_prefix, tmp);
+			return 1;
+		}
+		*res = tmp;
+		return 0;
+	} else if (ctypeid == CTID_UINT64) {
+		*res = *(uint64_t *)cdata;
+		return 0;
+	}
+
+	if (ctypeid == 0)
+		diag_set(IllegalParams, "%s: expected a numeric type "
+			 "(number, cdata<int64_t> or cdata<uint64_t>), got %s",
+			 error_prefix, luaL_typename(L, idx));
+	else
+		diag_set(IllegalParams, "%s: expected a numeric type "
+			 "(number, cdata<int64_t> or cdata<uint64_t>), got a "
+			 "value of an unexpected cdata ctype", error_prefix);
+	return 1;
+}
 
 int
 luaT_toerror(lua_State *L)
