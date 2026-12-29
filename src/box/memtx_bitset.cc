@@ -241,14 +241,11 @@ memtx_bitset_index_destroy(struct index *base)
 	free(index);
 }
 
-static ssize_t
-memtx_bitset_index_size(struct index *base)
+static size_t
+memtx_bitset_index_size_raw(struct index *base)
 {
 	struct memtx_bitset_index *index = (struct memtx_bitset_index *)base;
-	struct space *space = space_by_id(base->def->space_id);
-	/* Substract invisible count. */
-	return tt_bitset_index_size(&index->index) -
-	       memtx_tx_track_count(in_txn(), space, base, ITER_GE, NULL, 0);
+	return tt_bitset_index_size(&index->index);
 }
 
 static ssize_t
@@ -470,7 +467,7 @@ memtx_bitset_index_count(struct index *base, enum iterator_type type,
 	struct memtx_bitset_index *index = (struct memtx_bitset_index *)base;
 
 	if (type == ITER_ALL)
-		return memtx_bitset_index_size(base);
+		return memtx_index_size(base);
 
 	assert(part_count == 1); /* checked by iterator_validate() */
 	uint32_t bitset_key_size = 0;
@@ -537,7 +534,7 @@ static const struct index_vtab memtx_bitset_index_vtab_base = {
 	/* .depends_on_pk = */ generic_index_depends_on_pk,
 	/* .def_change_requires_rebuild = */
 		memtx_index_def_change_requires_rebuild,
-	/* .size = */ memtx_bitset_index_size,
+	/* .size = */ memtx_index_size,
 	/* .bsize = */ memtx_bitset_index_bsize,
 	/* .quantile = */ generic_index_quantile,
 	/* .min = */ generic_index_min,
@@ -558,6 +555,7 @@ static const struct index_vtab memtx_bitset_index_vtab_base = {
 
 static const struct memtx_index_vtab memtx_bitset_index_vtab = {
 	/* .base = */ memtx_bitset_index_vtab_base,
+	/* .size_raw = */ memtx_bitset_index_size_raw,
 	/* .get_internal = */ generic_memtx_index_get_internal,
 	/* .replace_entry = */ memtx_bitset_index_replace,
 	/* .delete_entry = */ memtx_bitset_index_delete,
