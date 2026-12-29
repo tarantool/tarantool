@@ -5,6 +5,7 @@ local uri = require('uri')
 local os = require('os')
 local socket = require('socket')
 local t = require('luatest')
+local tarantool = require('tarantool')
 
 local g = t.group('http_client', {
     {sock_family = 'AF_INET'},
@@ -60,6 +61,8 @@ local function start_server(sock_family)
 end
 
 g.before_each(function(cg)
+    t.skip_if(tarantool.build.target:startswith('OpenBSD-'),
+              'disabled on OpenBSD')
     t.skip_if(cg.params.sock_family == 'AF_UNIX', "gh-9854")
     local sock_family = cg.params.sock_family
     cg.server, cg.url, cg.opts = start_server(sock_family)

@@ -55,21 +55,6 @@ foreach(test_path ${tests})
     LABELS "${TEST_SUITE_NAME};regression"
     DEPENDS ${TEST_SUITE_NAME}-deps
     FAIL_REGULAR_EXPRESSION "${CTEST_FAIL_REGEXP}"
+    SKIP_REGULAR_EXPRESSION "${CTEST_SKIP_REGEXP}"
   )
 endforeach()
-
-if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-  set_tests_properties(
-    # See test/box-tap/suite.ini.
-    test/box-tap/errinj_set_with_enviroment_vars.test.lua
-    PROPERTIES DISABLED TRUE
-  )
-endif()
-
-# See cfg.skipcond, disabled on OpenBSD.
-if(CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
-  set_tests_properties(
-    test/box-tap/cfg.test.lua
-    PROPERTIES DISABLED TRUE
-  )
-endif()

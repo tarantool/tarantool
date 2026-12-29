@@ -3,7 +3,13 @@
 local tap = require('tap')
 local test = tap.test("fail_main")
 local fio = require('fio')
+local tarantool = require('tarantool')
 local tarantool_bin = arg[-1]
+
+if tarantool.build.target:startswith('OpenBSD-') then
+    test:plan(0, 'disabled on OpenBSD')
+    os.exit(0)
+end
 
 test:plan(1)
 

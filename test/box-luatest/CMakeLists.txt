@@ -40,11 +40,3 @@ foreach(test_path ${tests})
   endif()
   add_luatest_test(${TEST_SUITE_NAME} ${test_name} "${TEST_ENV}" FALSE)
 endforeach()
-
-if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-  set_tests_properties(
-    # See test/box-luatest/suite.ini.
-    test/box-luatest/gh_6819_iproto_watch_not_implemented_test.lua
-    PROPERTIES DISABLED TRUE
-  )
-endif()

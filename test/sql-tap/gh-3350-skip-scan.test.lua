@@ -3,7 +3,8 @@
 -- gh-3350, gh-2859
 
 local test = require("sqltester")
-test:plan(4)
+test:plan(0, 'ANALYZE statement is not supported')
+test:finish_test()
 
 local function lindex(str, pos)
     return str:sub(pos+1, pos+1)
@@ -103,6 +104,3 @@ test:do_execsql_test(
             "abc", 345, 7, 8, "def", 345, 9, 10
         }
 )
-
-
-test:finish_test()

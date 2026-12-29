@@ -1,6 +1,7 @@
 #!/usr/bin/env tarantool
 local test = require("sqltester")
-test:plan(10641)
+test:plan(0, 'relies on old column typing behavior')
+test:finish_test()
 
 --!./tcltestrunner.lua
 -- 2010 July 16
@@ -3477,7 +3478,3 @@ test:do_execsql_test(
         "true"
         -- </e_expr-37.10>
     })
-
-
-
-test:finish_test()

@@ -83,6 +83,7 @@ local function wal_delay_end(server)
 end
 
 local function cluster_init(g)
+    luatest.tarantool.skip_if_not_debug()
     g.cluster = cluster:new({})
 
     g.box_cfg = {
@@ -126,6 +127,7 @@ g_common.before_each(cluster_reinit)
 
 -- Promoting/demoting should succeed if server is not configured.
 g_unconfigured.test_unconfigured = function()
+    luatest.tarantool.skip_if_not_debug()
     local ok, err = pcall(box.ctl.promote)
     luatest.assert(ok, string.format(
         'Promoting unconfigured server is always successful: %s', err))

@@ -17,6 +17,7 @@ local function wait_sync(servers)
 end
 
 local function cluster_init(g)
+    luatest.tarantool.skip_if_not_debug()
     g.cluster = cluster:new({})
 
     g.box_cfg = {

@@ -1,7 +1,8 @@
 #!/usr/bin/env tarantool
 local test = require("sqltester")
 --test:plan(1)
-test:plan(0)
+test:plan(0, 'SQLite date/time functions are not supported')
+test:finish_test()
 
 --!./tcltestrunner.lua
 -- 2009 April 2
@@ -22,7 +23,6 @@ test:plan(0)
 -- ["set","testdir",[["file","dirname",["argv0"]]]]
 -- ["source",[["testdir"],"\/tester.tcl"]]
 -- MUST_WORK_TEST
--- Disabled until #3694 is resolved.
 --
 if (0 > 0) then
 test:do_test(
@@ -39,6 +39,3 @@ test:do_test(
         -- </tkt3791-1.1>
     })
 end
-
-test:finish_test()
-

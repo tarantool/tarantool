@@ -7,6 +7,7 @@ local fiber = require('fiber')
 local clock = require('clock')
 local tap = require('tap')
 local fun = require('fun')
+local tarantool = require('tarantool')
 
 -- For process_is_alive().
 ffi.cdef([[
@@ -517,6 +518,12 @@ local function test_methods_on_invalid_handle(test)
 end
 
 local test = tap.test('popen')
+
+if tarantool.build.target:startswith('OpenBSD-') then
+    test:plan(0, 'disabled on OpenBSD')
+    os.exit(0)
+end
+
 test:plan(11)
 
 test:test('trivial_echo_output', test_trivial_echo_output)

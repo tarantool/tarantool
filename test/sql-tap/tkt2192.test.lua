@@ -24,10 +24,10 @@ test:plan(4)
 -- ["set","testdir",[["file","dirname",["argv0"]]]]
 -- ["source",[["testdir"],"\/tester.tcl"]]
 
---  Disabled until #3694 is resolved.
+-- SQLite date/time functions are not supported.
 --
-local is_gh_3694_closed = false
-if is_gh_3694_closed then
+local is_sqlite_datetime_supported = false
+if is_sqlite_datetime_supported then
 test:do_execsql_test(
     "tkt2192-1.1",
     [[

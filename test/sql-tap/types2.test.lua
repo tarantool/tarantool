@@ -1,6 +1,7 @@
 #!/usr/bin/env tarantool
 local test = require("sqltester")
-test:plan(398)
+test:plan(0, 'relies on old column typing behavior')
+test:finish_test()
 
 --!./tcltestrunner.lua
 -- 2001 September 15
@@ -321,8 +322,3 @@ test_boolset("types2-8.9", "i IN (SELECT o FROM t4)", {9, 10, 11, 12})
 test_boolset("types2-8.6", "n IN (SELECT o FROM t4)", {9, 10, 11, 12})
 test_boolset("types2-8.7", "t IN (SELECT o FROM t4)", {})
 test_boolset("types2-8.8", "o IN (SELECT o FROM t4)", {9, 10})
-
-
-
-
-test:finish_test()

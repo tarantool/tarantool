@@ -1,7 +1,8 @@
 #!/usr/bin/env tarantool
 local test = require("sqltester")
 -- test:plan(1279)
-test:plan(0)
+test:plan(0, 'SQLite date/time functions are not supported')
+test:finish_test()
 
 --!./tcltestrunner.lua
 -- 2003 October 31
@@ -27,10 +28,6 @@ test:plan(0)
 -- at compile-time
 --
 
--- Disabled until #3694 is resolved.
---
-local is_gh_3694_closed = false
-if is_gh_3694_closed then
 local function datetest(tnum, expr, result)
     test:do_test(
         "date-"..tnum,
@@ -481,7 +478,3 @@ test:do_test(
         1
         -- </date-15.2>
     })
-end -- if false
-
-
-test:finish_test()

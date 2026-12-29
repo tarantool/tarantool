@@ -6,6 +6,13 @@ local socket = require('socket')
 local fio = require('fio')
 local uuid = require('uuid')
 local msgpack = require('msgpack')
+local tarantool = require('tarantool')
+
+if tarantool.build.target:startswith('OpenBSD-') then
+    test:plan(0, 'disabled on OpenBSD')
+    os.exit(0)
+end
+
 test:plan(116)
 
 --------------------------------------------------------------------------------

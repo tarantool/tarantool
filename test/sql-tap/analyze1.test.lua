@@ -1,6 +1,7 @@
 #!/usr/bin/env tarantool
 local test = require("sqltester")
-test:plan(38)
+test:plan(0, 'ANALYZE statement is not supported')
+test:finish_test()
 
 --!./tcltestrunner.lua
 -- 2005 July 22
@@ -560,5 +561,3 @@ test:do_execsql_test(
 --     ANALYZE
 --   }
 -- } {1 {malformed database schema (sql_stat1)}}
-
-test:finish_test()

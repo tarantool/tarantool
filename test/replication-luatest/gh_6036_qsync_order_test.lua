@@ -6,6 +6,7 @@ local fiber = require('fiber')
 local g = t.group('gh-6036')
 
 g.before_all(function(cg)
+    t.tarantool.skip_if_not_debug()
     cg.cluster = cluster:new({})
 
     cg.box_cfg = {

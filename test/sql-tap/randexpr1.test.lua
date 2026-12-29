@@ -1,6 +1,7 @@
 #!/usr/bin/env tarantool
 local test = require("sqltester")
-test:plan(2600)
+test:plan(0, 'relies on old bitwise operation semantics')
+test:finish_test()
 
 --!./tcltestrunner.lua
 -- 2008 December 16
@@ -26033,7 +26034,3 @@ test:do_test(
         701
         -- </randexpr-2.2599>
     })
-
-
-
-test:finish_test()

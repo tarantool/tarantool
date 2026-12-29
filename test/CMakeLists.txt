@@ -49,6 +49,11 @@ list(APPEND CTEST_FAIL_REGEXP
   "failed subtests"
 )
 
+# A skipped TAP test prints a zero-length plan, see [2].
+list(APPEND CTEST_SKIP_REGEXP
+  "1\\.\\.0( # SKIP.*)?"
+)
+
 string(RANDOM LENGTH 9 ALPHABET 0123456789 RANDOM_SEED)
 message(STATUS "Random seed is ${RANDOM_SEED}")
 set(TEST_PARAM_DELIM ":")
@@ -80,6 +85,8 @@ function(add_luatest_test suite_name test_name test_env shuffle)
         LABELS "${suite_name};regression;"
         DEPENDS ${suite_name}-deps
         FAIL_REGULAR_EXPRESSION "${CTEST_FAIL_REGEXP}"
+        SKIP_REGULAR_EXPRESSION
+          "${CTEST_SKIP_REGEXP};0 succeeded, 0 failed, [1-9][0-9]* skipped"
     )
 endfunction()
 

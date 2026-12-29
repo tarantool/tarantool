@@ -24,16 +24,3 @@ foreach(test_path ${tests})
   endif()
   add_luatest_test(${TEST_SUITE_NAME} ${test_name} "${TEST_ENV}" FALSE)
 endforeach()
-
-# See test/replication-luatest/suite.ini.
-if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
-  set_tests_properties(
-    test/replication-luatest/gh_5295_split_brain_test.lua
-    test/replication-luatest/gh_6033_box_promote_demote_test.lua
-    test/replication-luatest/gh_6036_qsync_order_test.lua
-    test/replication-luatest/gh_6842_qsync_applier_order_test.lua
-    test/replication-luatest/gh_7086_box_issue_promote_assert_test.lua
-    test/replication-luatest/gh_7253_election_long_wal_write_test.lua
-    PROPERTIES DISABLED TRUE
-  )
-endif()

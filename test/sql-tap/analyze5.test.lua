@@ -1,6 +1,7 @@
 #!/usr/bin/env tarantool
 local test = require("sqltester")
-test:plan(88)
+test:plan(0, 'ANALYZE statement is not supported')
+test:finish_test()
 
 local json = require("json")
 
@@ -323,5 +324,3 @@ for i, v in pairs({
         "ok")
 
 end
-
-test:finish_test()

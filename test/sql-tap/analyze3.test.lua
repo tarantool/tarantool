@@ -1,6 +1,7 @@
 #!/usr/bin/env tarantool
 local test = require("sqltester")
-test:plan(37)
+test:plan(0, 'ANALYZE statement is not supported')
+test:finish_test()
 
 --!./tcltestrunner.lua
 -- 2009 August 06
@@ -643,5 +644,3 @@ test:do_execsql_test(
 
         -- </analyze-7.1>
     })
-
-test:finish_test()

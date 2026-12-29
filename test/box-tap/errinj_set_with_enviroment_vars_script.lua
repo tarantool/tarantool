@@ -1,9 +1,15 @@
 -- Script for box-tap/errinj_set_with_enviroment_vars.test.lua test.
 
 local tap = require('tap')
+local tarantool = require('tarantool')
 local errinj = box.error.injection
 
 local test = tap.test('set errinjs via environment variables')
+
+if not tarantool.build.target:match('%-Debug$') then
+    test:plan(0, 'build type is not Debug')
+    os.exit(0)
+end
 
 test:plan(3)
 
