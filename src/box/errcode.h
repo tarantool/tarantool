@@ -453,6 +453,7 @@ struct errcode_record {
 	_(ER_READ_VIEW_THROTTLED, 306,		"Read view creation is throttled, try again later") \
 	_(ER_REPLICATION_MODE_MISMATCH, 307,	"Replication mode mismatch", "local_mode", STRING, "remote_mode", STRING) \
 	_(ER_VECTOR_WORK_LIMIT, 310,		"Vector search work limit exceeded") \
+	_(ER_SQL_BIND_NO_VALUE, 311,		"No value for parameter", "parameter", STRING) \
 	TEST_ERROR_CODES(_) /** This one should be last. */
 
 /*

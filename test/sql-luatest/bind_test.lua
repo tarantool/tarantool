@@ -12,6 +12,12 @@ g.after_all(function()
     g.server:stop()
 end)
 
+g.after_each(function()
+    g.server:exec(function()
+        box.execute([[SET SESSION "sql_named_var_default_null" = false;]])
+    end)
+end)
+
 g.test_bind_1 = function()
     g.server:exec(function()
         local sql = [[SELECT @1asd;]]
@@ -159,6 +165,7 @@ g.test_12733_bind_variables = function()
         res = box.execute([[SELECT $1, $2;]], {1, {['$1'] = 2}})
         t.assert_equals(res.rows, {{1, 2}})
 
+        box.execute([[SET SESSION "sql_named_var_default_null" = true;]])
         res = box.execute([[SELECT :a, $2, ?;]], {1})
         t.assert_equals(res.rows, {{nil, nil, nil}})
 
@@ -248,6 +255,43 @@ g.test_12733_bind_variables = function()
         t.assert_equals(res.rows, {{101, 2, 201}, {102, 2, 202}})
 
         box.execute([[DROP TABLE t;]])
+    end)
+end
+
+g.test_sql_named_var_default_null = function()
+    g.server:exec(function()
+        local exp_err = {
+            name = 'SQL_BIND_NO_VALUE',
+            parameter = ':a',
+            message = "No value for parameter",
+        }
+        local _, err = box.execute([[SELECT :a;]], {1})
+        t.assert_covers(err:unpack(), exp_err)
+
+        local res = box.execute([[SELECT :a;]], {{[':a'] = 1}})
+        t.assert_equals(res.rows, {{1}})
+
+        res = box.execute([[SELECT ?;]], {1})
+        t.assert_equals(res.rows, {{1}})
+
+        res = box.execute([[SELECT $1;]], {1})
+        t.assert_equals(res.rows, {{1}})
+
+        local s = box.prepare([[SELECT :a;]])
+
+        box.execute([[SET SESSION "sql_named_var_default_null" = true;]])
+
+        res = box.execute(s.stmt_id, {1})
+        t.assert_equals(res.rows, {{nil}})
+
+        res = box.execute([[SELECT :a;]], {1})
+        t.assert_equals(res.rows, {{nil}})
+
+        s = box.prepare([[SELECT :a;]])
+        box.execute([[SET SESSION "sql_named_var_default_null" = false;]])
+
+        _, err = box.execute(s.stmt_id, {1})
+        t.assert_covers(err:unpack(), exp_err)
     end)
 end
 

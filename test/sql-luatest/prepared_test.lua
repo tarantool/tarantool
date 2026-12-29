@@ -55,6 +55,12 @@ g.after_all(function(cg)
     cg.server:drop()
 end)
 
+g.after_each(function(cg)
+    cg.server:exec(function()
+        _G.execute([[SET SESSION "sql_named_var_default_null" = false;]])
+    end)
+end)
+
 g.test_prepared = function(cg)
     cg.server:exec(function(remote)
         local exp = {
@@ -532,6 +538,7 @@ g.test_4825_make_sure_values_not_appear_next = function(cg)
             },
             rows = {{1, 2, nil}},
         }
+        _G.execute([[SET SESSION "sql_named_var_default_null" = true;]])
         res = _G.execute(s.stmt_id, {{[':a'] = 1}, {[':b'] = 2}});
         t.assert_equals(res, exp)
         exp = {
