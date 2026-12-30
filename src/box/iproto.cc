@@ -2551,6 +2551,12 @@ srv_accept_msg(struct cmsg *m)
 		fiber_set_audit_context(msg->fiber, msg->header.audit_context,
 					msg->header.audit_context_len);
 	}
+	msg->fiber->storage.span_id =
+		msg->header.trace_context_span_id;
+	msg->fiber->storage.trace_id_root_span_id =
+		msg->header.trace_context_root_span_id;
+	msg->fiber->storage.trace_id_root_fiber_id =
+		msg->header.trace_context_root_fiber_id;
 	return msg;
 }
 
@@ -2615,6 +2621,9 @@ srv_end_msg(struct iproto_msg *msg)
 	rlist_del(&msg->in_inprogress);
 	msg->fiber->storage.runtime_credentials = NULL;
 	fiber_set_audit_context(msg->fiber, NULL, 0);
+	msg->fiber->storage.span_id = 0;
+	msg->fiber->storage.trace_id_root_span_id = 0;
+	msg->fiber->storage.trace_id_root_fiber_id = 0;
 	msg->fiber = NULL;
 }
 
