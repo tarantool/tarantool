@@ -486,6 +486,9 @@ luaL_checkfinite(struct lua_State *L, struct luaL_serializer *cfg,
  * this function: it tracks visited objects internally to break
  * the cycle.
  *
+ * Objects nested deeper than cfg->encode_max_depth are not
+ * analyzed.
+ *
  * If an error is raised by a __serialize or __tostring
  * metamethod, it is raised by this function (not caught).
  */

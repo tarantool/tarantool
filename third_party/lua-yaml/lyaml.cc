@@ -84,6 +84,10 @@ struct lua_yaml_dumper {
    unsigned int anchor_number;
    yaml_emitter_t emitter;
    char error;
+   /** Error message to raise if the error flag is set. */
+   const char *errmsg;
+   /** Nesting level of the node being dumped. */
+   int depth;
    /** Global tag to label the result document by. */
    yaml_tag_directive_t begin_tag;
    /**
@@ -635,6 +639,7 @@ static int dump_table(struct lua_yaml_dumper *dumper, struct luaL_field *field,
          return 0;
 
    struct luaL_serializer *cfg = dumper->cfg;
+   dumper->depth++;
    /* const table */
    lua_pushnil(dumper->L);
    lua_pushnil(dumper->L);
@@ -648,6 +653,7 @@ static int dump_table(struct lua_yaml_dumper *dumper, struct luaL_field *field,
          return 0;
       lua_pop(dumper->L, 1);
    }
+   dumper->depth--;
 
    return yaml_mapping_end_event_initialize(&ev) != 0 &&
           yaml_emitter_emit(&dumper->emitter, &ev) != 0 ? 1 : 0;
@@ -664,12 +670,14 @@ static int dump_array(struct lua_yaml_dumper *dumper, struct luaL_field *field,
        !yaml_emitter_emit(&dumper->emitter, &ev))
       return 0;
 
+   dumper->depth++;
    for (i = 0; i < field->size; i++) {
       lua_rawgeti(dumper->L, -1, i + 1);
       if (!dump_node(dumper) || dumper->error)
          return 0;
       lua_pop(dumper->L, 1);
    }
+   dumper->depth--;
 
    return yaml_sequence_end_event_initialize(&ev) != 0 &&
           yaml_emitter_emit(&dumper->emitter, &ev) != 0 ? 1 : 0;
@@ -716,8 +724,19 @@ static int dump_node(struct lua_yaml_dumper *dumper)
    bool unused;
    (void) unused;
 
+   if (!lua_checkstack(dumper->L, LUA_MINSTACK)) {
+      dumper->error = 1;
+      dumper->errmsg = "stack overflow";
+      return 0;
+   }
    luaT_reftable_serialize(dumper->L, dumper->reftable_index);
-   yaml_char_t *anchor = get_yaml_anchor(dumper);
+   /*
+    * A container nested deeper than encode_max_depth is either
+    * replaced with null or makes the encoding fail, so it must
+    * not get an anchor or be dumped as an alias.
+    */
+   bool is_too_deep = dumper->depth >= dumper->cfg->encode_max_depth;
+   yaml_char_t *anchor = is_too_deep ? NULL : get_yaml_anchor(dumper);
    if (anchor && !*anchor)
       return 1;
 
@@ -747,8 +766,19 @@ static int dump_node(struct lua_yaml_dumper *dumper)
       len = strlen(buf);
       break;
    case MP_ARRAY:
-      return dump_array(dumper, &field, anchor);
    case MP_MAP:
+      if (is_too_deep) {
+         if (!dumper->cfg->encode_deep_as_nil) {
+            dumper->error = 1;
+            dumper->errmsg = "Too high nest level";
+            return 0;
+         }
+         str = "null";
+         len = 4;
+         break;
+      }
+      if (field.type == MP_ARRAY)
+         return dump_array(dumper, &field, anchor);
       return dump_table(dumper, &field, anchor);
    case MP_STR:
       str = field.sval.data;
@@ -863,6 +893,17 @@ static int append_output(void *arg, unsigned char *buf, size_t len) {
 static void find_references(struct lua_yaml_dumper *dumper) {
    int newval = -1;
 
+   /*
+    * Tables nested deeper than encode_max_depth are not dumped,
+    * so there is no need to look for references in them.
+    */
+   if (dumper->error || dumper->depth >= dumper->cfg->encode_max_depth)
+      return;
+   if (!lua_checkstack(dumper->L, LUA_MINSTACK)) {
+      dumper->error = 1;
+      dumper->errmsg = "stack overflow";
+      return;
+   }
    lua_pushvalue(dumper->L, -1); /* push copy of table */
    luaT_reftable_serialize(dumper->L, dumper->reftable_index);
    if (lua_type(dumper->L, -1) != LUA_TTABLE)
@@ -884,12 +925,14 @@ static void find_references(struct lua_yaml_dumper *dumper) {
       goto done;
 
    /* recursively process other table values */
+   dumper->depth++;
    lua_pushnil(dumper->L);
    while (lua_next(dumper->L, -2) != 0) {
       find_references(dumper); /* find references on value */
       lua_pop(dumper->L, 1);
       find_references(dumper); /* find references on key */
    }
+   dumper->depth--;
 
 done:
    /*
@@ -924,6 +967,8 @@ lua_yaml_encode(lua_State *L, struct luaL_serializer *serializer,
       dumper.end_tag = &dumper.begin_tag;
    dumper.cfg = serializer;
    dumper.error = 0;
+   dumper.errmsg = NULL;
+   dumper.depth = 0;
    /* create thread to use for YAML buffer */
    dumper.outputL = luaT_newthread(L);
    /* arg, thread. */
@@ -932,6 +977,19 @@ lua_yaml_encode(lua_State *L, struct luaL_serializer *serializer,
    }
    luaL_buffinit(dumper.outputL, &dumper.yamlbuf);
 
+   lua_newtable(L);
+   dumper.anchortable_index = lua_gettop(L);
+   dumper.anchor_number = 0;
+   /* arg, thread, anchor tab */
+
+   luaT_reftable_new(L, dumper.cfg, -3);
+   dumper.reftable_index = lua_gettop(L);
+   /* arg, thread, anchor tab, ref tab */
+
+   /*
+    * Initialize the emitter only after the reference table is
+    * built: it may raise a Lua error, and the emitter would leak.
+    */
    if (!yaml_emitter_initialize(&dumper.emitter))
       goto error;
 
@@ -945,17 +1003,10 @@ lua_yaml_encode(lua_State *L, struct luaL_serializer *serializer,
        !yaml_emitter_emit(&dumper.emitter, &ev))
       goto error;
 
-   lua_newtable(L);
-   dumper.anchortable_index = lua_gettop(L);
-   dumper.anchor_number = 0;
-   /* arg, thread, anchor tab */
-
-   luaT_reftable_new(L, dumper.cfg, -3);
-   dumper.reftable_index = lua_gettop(L);
-   /* arg, thread, anchor tab, ref tab */
-
    lua_pushvalue(L, -4); /* push copy of arg we're processing */
    find_references(&dumper);
+   if (dumper.error)
+      goto error;
    dump_document(&dumper);
    if (dumper.error)
       goto error;
@@ -978,6 +1029,10 @@ lua_yaml_encode(lua_State *L, struct luaL_serializer *serializer,
    return 1;
 
 error:
+   if (dumper.error) {
+      yaml_emitter_delete(&dumper.emitter);
+      return luaL_error(L, "%s", dumper.errmsg);
+   }
    if (dumper.emitter.error == YAML_NO_ERROR ||
        dumper.emitter.error == YAML_MEMORY_ERROR) {
       yaml_emitter_delete(&dumper.emitter);

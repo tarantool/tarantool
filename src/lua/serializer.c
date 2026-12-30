@@ -1113,6 +1113,8 @@ struct reftable_new_ctx {
 	int reftable_index;
 	/** Index of a visited objects table on the Lua stack. */
 	int visited_index;
+	/** Nesting level of the object being analyzed. */
+	int depth;
 };
 
 /**
@@ -1137,6 +1139,15 @@ luaT_reftable_new_impl(struct lua_State *L, struct reftable_new_ctx *ctx)
 	    !luaL_iscdata(L, -1) &&
 	    !lua_isuserdata(L, -1))
 		return;
+
+	/*
+	 * Objects nested deeper than encode_max_depth are not
+	 * encoded, so stop here instead of going down into an
+	 * unbounded recursion.
+	 */
+	if (ctx->depth >= ctx->cfg->encode_max_depth)
+		return;
+	luaL_checkstack(L, LUA_MINSTACK, "too deeply nested object");
 
 	/*
 	 * Check if the object is already visited.
@@ -1190,12 +1201,14 @@ luaT_reftable_new_impl(struct lua_State *L, struct reftable_new_ctx *ctx)
 	 * serialized object is a table.
 	 */
 	if (lua_istable(L, -1)) {
+		ctx->depth++;
 		lua_pushnil(L);
 		while (lua_next(L, -2)) {
 			luaT_reftable_new_impl(L, ctx);
 			lua_pop(L, 1);
 			luaT_reftable_new_impl(L, ctx);
 		}
+		ctx->depth--;
 	}
 
 	/* Pop the serialized value, leave the original one. */
@@ -1218,6 +1231,7 @@ luaT_reftable_new(struct lua_State *L, struct luaL_serializer *cfg, int idx)
 	 */
 	struct reftable_new_ctx ctx;
 	ctx.cfg = cfg;
+	ctx.depth = 0;
 	lua_newtable(L);
 	ctx.reftable_index = lua_gettop(L);
 	lua_newtable(L);
