@@ -103,6 +103,15 @@ first_wday_of(int year)
 #define NUM2(buf) NUM_(2, buf)
 #define NUM3(buf) NUM_(3, buf)
 
+/** Set the parsed timezone. Index 0 means no name, only the offset. */
+static inline void
+tnt_strptime_set_tz(struct tnt_tm *__restrict tm,
+		    int16_t tzindex, long gmtoff)
+{
+	tm->tm_tzindex = tzindex;
+	tm->tm_gmtoff = gmtoff;
+}
+
 char *
 tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 	     struct tnt_tm *__restrict tm)
@@ -561,14 +570,31 @@ tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 				/* empty */;
 			int len = cp - buf;
 			if (0 < len && len <= TZ_NAME_MAX_LEN) {
-				strlcpy(zonestr, buf, sizeof(zonestr));
+				strlcpy(zonestr, buf, len + 1);
 
 				const struct date_time_zone *zone;
+				/*
+				 * The lookup fills the whole struct, but only
+				 * the timezone index and offset are taken.
+				 * tm_isdst is not used: the DST flag of a
+				 * datetime is recomputed from the epoch and
+				 * the timezone index.
+				 *
+				 * TODO: the lookup must be postponed until the
+				 * actual epoch is known, i.e. until the whole
+				 * input is parsed. Now the offset is resolved
+				 * using only the fields parsed before %Z.
+				 * See also [1]:
+				 * 1. https://github.com/tarantool/tarantool/issues/12412
+				 */
+				struct tnt_tm tz_tm = *tm;
 				size_t n = timezone_tm_lookup(zonestr, len,
-							      &zone, tm);
+							      &zone, &tz_tm);
 				if (n <= 0)
 					return NULL;
 
+				tnt_strptime_set_tz(tm, tz_tm.tm_tzindex,
+						    tz_tm.tm_gmtoff);
 				buf += len;
 			} else if (len > TZ_NAME_MAX_LEN) {
 				return NULL;
@@ -589,7 +615,7 @@ tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 			 */
 			if (*buf == 'Z') {
 				buf++;
-				tm->tm_gmtoff = 0;
+				tnt_strptime_set_tz(tm, 0, 0);
 				break;
 			}
 			int sign = 1;
@@ -630,7 +656,7 @@ tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 			j = sign * ((i / 100) * 3600 + i % 100 * 60);
 			if (j < TZOFFSET_SEC_MIN || j > TZOFFSET_SEC_MAX)
 				return NULL;
-			tm->tm_gmtoff = j;
+			tnt_strptime_set_tz(tm, 0, j);
 			#undef TZOFFSET_SEC_MAX
 			#undef TZOFFSET_SEC_MIN
 		} break;
