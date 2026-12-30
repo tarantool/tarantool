@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="470" viewBox="0 0 760 470" font-family="Helvetica, Arial, sans-serif" font-size="12">
+  <defs>
+    <marker id="pull" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#c2410c"/>
+    </marker>
+    <marker id="repl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7280"/>
+    </marker>
+    <style>
+      .chancellery { fill: #fff7ed; stroke: #c2410c; stroke-width: 1.5; }
+      .replicaset  { fill: #eff6ff; stroke: #2563eb; stroke-width: 1.5; }
+      .leader      { fill: #fed7aa; stroke: #c2410c; stroke-width: 1.5; }
+      .node        { fill: #ffffff; stroke: #4b5563; stroke-width: 1.5; }
+      .master      { fill: #dbeafe; stroke: #2563eb; stroke-width: 1.5; }
+      .title       { fill: #111827; font-size: 13px; font-weight: bold; }
+      .label       { fill: #111827; }
+      .note        { fill: #374151; font-size: 11px; }
+      .pull        { stroke: #c2410c; stroke-width: 2; fill: none; }
+      .sync        { stroke: #c2410c; stroke-width: 1.2; stroke-dasharray: 4 3; fill: none; }
+      .repl        { stroke: #6b7280; stroke-width: 1.2; fill: none; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="760" height="470" fill="#ffffff"/>
+
+  <!-- Chancellery -->
+  <rect class="chancellery" x="170" y="20" width="420" height="120" rx="8"/>
+  <text class="title" x="380" y="42" text-anchor="middle">chancellery (synchronous replicaset)</text>
+
+  <line class="sync" x1="300" y1="92" x2="325" y2="92"/>
+  <line class="sync" x1="435" y1="92" x2="460" y2="92"/>
+  <path class="sync" d="M 245 70 Q 380 50 515 70"/>
+
+  <g text-anchor="middle">
+    <rect class="leader" x="190" y="70" width="110" height="44" rx="4"/>
+    <text class="label" x="245" y="89">chancellor</text>
+    <text class="note"  x="245" y="104">limbo owner</text>
+
+    <rect class="node" x="325" y="70" width="110" height="44" rx="4"/>
+    <text class="label" x="380" y="96">replica</text>
+
+    <rect class="node" x="460" y="70" width="110" height="44" rx="4"/>
+    <text class="label" x="515" y="96">replica</text>
+  </g>
+
+  <!-- Replicasets -->
+  <g>
+    <rect class="replicaset" x="20" y="280" width="220" height="120" rx="8"/>
+    <text class="title" x="32" y="298">rs-2</text>
+    <rect class="replicaset" x="270" y="280" width="220" height="120" rx="8"/>
+    <text class="title" x="282" y="298">rs-3</text>
+    <rect class="replicaset" x="520" y="280" width="220" height="120" rx="8"/>
+    <text class="title" x="532" y="298">rs-4</text>
+  </g>
+
+  <!-- Masters pull the cluster journal from any chancellery instance -->
+  <line class="pull" x1="130" y1="305" x2="245" y2="117" marker-end="url(#pull)"/>
+  <line class="pull" x1="380" y1="305" x2="380" y2="117" marker-end="url(#pull)"/>
+  <line class="pull" x1="630" y1="305" x2="515" y2="117" marker-end="url(#pull)"/>
+  <text class="note" x="388" y="208">IPROTO_SUBSCRIBE,</text>
+  <text class="note" x="388" y="223">type CONFIRMED</text>
+
+  <g text-anchor="middle">
+    <rect class="master" x="75"  y="305" width="110" height="34" rx="4"/>
+    <text class="label" x="130" y="327">master</text>
+    <rect class="master" x="325" y="305" width="110" height="34" rx="4"/>
+    <text class="label" x="380" y="327">master</text>
+    <rect class="master" x="575" y="305" width="110" height="34" rx="4"/>
+    <text class="label" x="630" y="327">master</text>
+
+    <rect class="node" x="40"  y="362" width="80" height="28" rx="4"/>
+    <text class="label" x="80"  y="380">replica</text>
+    <rect class="node" x="140" y="362" width="80" height="28" rx="4"/>
+    <text class="label" x="180" y="380">replica</text>
+    <rect class="node" x="290" y="362" width="80" height="28" rx="4"/>
+    <text class="label" x="330" y="380">replica</text>
+    <rect class="node" x="390" y="362" width="80" height="28" rx="4"/>
+    <text class="label" x="430" y="380">replica</text>
+    <rect class="node" x="540" y="362" width="80" height="28" rx="4"/>
+    <text class="label" x="580" y="380">replica</text>
+    <rect class="node" x="640" y="362" width="80" height="28" rx="4"/>
+    <text class="label" x="680" y="380">replica</text>
+  </g>
+
+  <g>
+    <line class="repl" x1="110" y1="339" x2="90"  y2="361" marker-end="url(#repl)"/>
+    <line class="repl" x1="150" y1="339" x2="170" y2="361" marker-end="url(#repl)"/>
+    <line class="repl" x1="360" y1="339" x2="340" y2="361" marker-end="url(#repl)"/>
+    <line class="repl" x1="400" y1="339" x2="420" y2="361" marker-end="url(#repl)"/>
+    <line class="repl" x1="610" y1="339" x2="590" y2="361" marker-end="url(#repl)"/>
+    <line class="repl" x1="650" y1="339" x2="670" y2="361" marker-end="url(#repl)"/>
+  </g>
+
+  <!-- Legend -->
+  <line class="pull" x1="20" y1="425" x2="60" y2="425" marker-end="url(#pull)"/>
+  <text class="note" x="70" y="429">a replicaset master pulls confirmed cluster journal transactions from any chancellery instance</text>
+  <line class="sync" x1="20" y1="447" x2="60" y2="447"/>
+  <text class="note" x="70" y="451">synchronous replication inside the chancellery</text>
+  <line class="repl" x1="400" y1="447" x2="440" y2="447" marker-end="url(#repl)"/>
+  <text class="note" x="450" y="451">regular replication inside a replicaset</text>
+</svg>
