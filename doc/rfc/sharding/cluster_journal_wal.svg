@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="420" viewBox="0 0 840 420" font-family="Helvetica, Arial, sans-serif" font-size="12">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#c2410c"/>
+    </marker>
+    <style>
+      .local   { fill: #dbeafe; stroke: #2563eb; stroke-width: 1.5; }
+      .cluster { fill: #fed7aa; stroke: #c2410c; stroke-width: 1.5; }
+      .pending { fill: #fff7ed; stroke: #c2410c; stroke-width: 1.5; stroke-dasharray: 5 3; }
+      .confirm { fill: #e5e7eb; stroke: #4b5563; stroke-width: 1.5; }
+      .lsn     { fill: #374151; font-size: 11px; }
+      .kind    { fill: #111827; font-weight: bold; }
+      .note    { fill: #374151; font-size: 11px; }
+      .title   { fill: #111827; font-size: 14px; font-weight: bold; }
+      .flow    { stroke: #c2410c; stroke-width: 1.5; fill: none; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="840" height="420" fill="#ffffff"/>
+
+  <!-- Leading replicaset WAL -->
+  <text class="title" x="20" y="30">WAL rs-1 (chancellor)</text>
+  <line x1="20" y1="112" x2="800" y2="112" stroke="#9ca3af" stroke-width="1"/>
+  <text class="note" x="806" y="116"> => </text>
+
+  <g text-anchor="middle">
+    <rect class="local"   x="20"  y="45" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="65"  y="64">LSN 101</text>
+    <text class="kind" x="65"  y="86">L</text>
+
+    <rect class="cluster" x="118" y="45" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="163" y="64">LSN 102</text>
+    <text class="kind" x="163" y="86">C, CSN 41</text>
+
+    <rect class="local"   x="216" y="45" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="261" y="64">LSN 103</text>
+    <text class="kind" x="261" y="86">L</text>
+
+    <rect class="confirm" x="314" y="45" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="359" y="64">LSN 104</text>
+    <text class="kind" x="359" y="86">CONFIRM 102</text>
+
+    <rect class="cluster" x="412" y="45" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="457" y="64">LSN 105</text>
+    <text class="kind" x="457" y="86">C, CSN 42</text>
+
+    <rect class="local"   x="510" y="45" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="555" y="64">LSN 106</text>
+    <text class="kind" x="555" y="86">L</text>
+
+    <rect class="confirm" x="608" y="45" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="653" y="64">LSN 107</text>
+    <text class="kind" x="653" y="86">CONFIRM 105</text>
+
+    <rect class="pending" x="706" y="45" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="751" y="64">LSN 108</text>
+    <text class="kind" x="751" y="86">C, CSN 43</text>
+
+    <text class="note" x="751" y="132">waits for the rs-1 quorum,</text>
+    <text class="note" x="751" y="146">not delivered</text>
+  </g>
+
+  <!-- Delivery -->
+  <path class="flow" d="M 163 101 L 163 226" marker-end="url(#arrow)"/>
+  <path class="flow" d="M 457 101 L 457 226" marker-end="url(#arrow)"/>
+  <text class="note" x="175" y="160">delivered after CONFIRM in rs-1:</text>
+  <text class="note" x="175" y="175">only confirmed cluster transactions,</text>
+  <text class="note" x="175" y="190">local rs-1 rows are skipped</text>
+
+  <!-- Other replicaset WAL -->
+  <text class="title" x="20" y="222">WAL rs-2</text>
+  <line x1="20" y1="296" x2="800" y2="296" stroke="#9ca3af" stroke-width="1"/>
+  <text class="note" x="806" y="300"> => </text>
+
+  <g text-anchor="middle">
+    <rect class="local"   x="20"  y="230" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="65"  y="249">LSN 55</text>
+    <text class="kind" x="65"  y="271">L</text>
+
+    <rect class="cluster" x="118" y="230" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="163" y="249">LSN 56</text>
+    <text class="kind" x="163" y="271">C, CSN 41</text>
+
+    <rect class="local"   x="216" y="230" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="261" y="249">LSN 57</text>
+    <text class="kind" x="261" y="271">L</text>
+
+    <rect class="confirm" x="314" y="230" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="359" y="249">LSN 58</text>
+    <text class="kind" x="359" y="271">CONFIRM 56</text>
+
+    <rect class="cluster" x="412" y="230" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="457" y="249">LSN 59</text>
+    <text class="kind" x="457" y="271">C, CSN 42</text>
+
+    <rect class="confirm" x="510" y="230" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="555" y="249">LSN 60</text>
+    <text class="kind" x="555" y="271">CONFIRM 59</text>
+
+    <rect class="local"   x="608" y="230" width="90" height="56" rx="4"/>
+    <text class="lsn"  x="653" y="249">LSN 61</text>
+    <text class="kind" x="653" y="271">L</text>
+  </g>
+  <text class="note" x="20" y="318">cluster transactions are executed again: they get rs-2 LSNs and rs-2 CONFIRM (rs-2 quorum), the CSN is kept</text>
+
+  <!-- Legend -->
+  <g>
+    <rect class="local"   x="20"  y="350" width="22" height="16" rx="3"/>
+    <text class="note" x="50"  y="362">L -- local replicaset transaction</text>
+    <rect class="cluster" x="300" y="350" width="22" height="16" rx="3"/>
+    <text class="note" x="330" y="362">C -- cluster transaction</text>
+    <rect class="pending" x="520" y="350" width="22" height="16" rx="3"/>
+    <text class="note" x="550" y="362">cluster, not confirmed yet</text>
+    <rect class="confirm" x="20"  y="380" width="22" height="16" rx="3"/>
+    <text class="note" x="50"  y="392">CONFIRM -- limbo row of its own replicaset</text>
+  </g>
+</svg>
