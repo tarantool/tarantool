@@ -1508,8 +1508,8 @@ local function datetime_parse_from(str, obj)
     check_str_or_nil(fmt, 'datetime.parse()')
 
     if tzoffset ~= nil then
-        local offset = get_timezone(tzoffset, 'tzoffset')
-        check_range(offset, TZOFFSET_MIN, TZOFFSET_MAX, 'tzoffset')
+        tzoffset = get_timezone(tzoffset, 'tzoffset')
+        check_range(tzoffset, TZOFFSET_MIN, TZOFFSET_MAX, 'tzoffset')
     end
 
     if tzname ~= nil then
