@@ -560,6 +560,11 @@ create_unit_test(PREFIX say_color
                  LIBRARIES core unit ${LIB_DL}
 )
 
+create_unit_test(PREFIX escape_inplace
+                 SOURCES escape_inplace.c core_test_utils.c
+                 LIBRARIES core unit
+)
+
 set(ITERATOR_TEST_SOURCES
     vy_iterators_helper.c
     ${PROJECT_SOURCE_DIR}/src/box/vy_stmt.c

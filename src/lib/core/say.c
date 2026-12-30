@@ -1376,7 +1376,46 @@ format_syslog_header_rfc5424(char *buf, int len, int level,
  * some situations and set SAY_BUF_LEN_MAX to 16k for now.
  */
 enum { SAY_BUF_LEN_MAX = 16 * 1024 };
+
+#ifdef ENABLE_ASAN
+/**
+ * Address Sanitizer doesn't automatically insert redzones around
+ * thread-local variables, so to be able to detect buffer
+ * over/underflow heap allocation is used and thread-local
+ * variable only stores the address of the allocated buffer.
+ */
+static __thread char *say_buf_ptr = NULL;
+
+static pthread_key_t say_buf_key;
+static pthread_once_t say_buf_once = PTHREAD_ONCE_INIT;
+
+static void
+say_buf_key_init(void)
+{
+	tt_pthread_key_create(&say_buf_key, free);
+}
+
+/**
+ * Upon first access allocate buffer and setup argument of pthread
+ * destructor to free the buffer when the thread is completed.
+ */
+static inline char *
+get_say_buf(void)
+{
+	if (say_buf_ptr == NULL) {
+		tt_pthread_once(&say_buf_once, say_buf_key_init);
+		say_buf_ptr = xmalloc(SAY_BUF_LEN_MAX);
+		tt_pthread_setspecific(say_buf_key, say_buf_ptr);
+	}
+	return say_buf_ptr;
+}
+
+#define say_buf get_say_buf()
+
+#else /* ifndef ENABLE_ASAN */
 static __thread char say_buf[SAY_BUF_LEN_MAX];
+#endif /* ifndef ENABLE_ASAN */
+
 /** Whether the environment permits colors, or -1 if not checked yet. */
 static __thread int log_color_enabled = -1;
 /** Temporarily suppress colors in the current thread. */
