@@ -29,7 +29,9 @@ mp_box_ctx_move(struct mp_ctx *dst, struct mp_ctx *src)
 void
 mp_box_ctx_copy(struct mp_ctx *dst, struct mp_ctx *src)
 {
-	(void)dst;
-	(void)src;
-	unreachable();
+	/* Destination is not necessarily an mp_box_ctx instance. */
+	struct mp_box_ctx *dst_box = (struct mp_box_ctx *)dst;
+	tuple_format_map_copy(&dst_box->tuple_format_map,
+			      &mp_box_ctx_check(src)->tuple_format_map);
+	mp_ctx_copy_default(dst, src);
 }

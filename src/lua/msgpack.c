@@ -1148,6 +1148,7 @@ luamp_iterator_take(struct lua_State *L)
 	obj->data_ref = luaL_ref(L, LUA_REGISTRYINDEX);
 	/* No need to take ref to cfg, because it's pinned via data_ref. */
 	obj->cfg = it->source->cfg;
+	mp_ctx_copy(&obj->ctx, &it->source->ctx);
 	return 1;
 }
 
@@ -1194,6 +1195,7 @@ luamp_iterator_take_array(struct lua_State *L)
 	data = mp_encode_array(data, count);
 	if (size > 0)
 		memcpy(data, start, size);
+	mp_ctx_copy(&obj->ctx, &it->source->ctx);
 	it->pos = end;
 	return 1;
 }
