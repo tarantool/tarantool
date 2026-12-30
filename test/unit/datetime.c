@@ -447,7 +447,19 @@ parse_date_strptime_valid_test(void)
 		{ "%r",                      "03:00:00 AM" },
 		{ "%I:%M:%S %p",             "03:00:00 AM" },
 		{ "%S",                      "00" },
+		{ "%s",                      "0" },
 		{ "%s",                      "10800" },
+		{ "%s %3f",                  "10800 123" },
+		{ "%s %z",                   "10800 +0300" },
+		{ "%s %Z",                   "10800 MSK" },
+		{
+			"%s",
+			tt_sprintf("%ld", MIN_EPOCH_SECS_VALUE),
+		},
+		{
+			"%s",
+			tt_sprintf("%ld", MAX_EPOCH_SECS_VALUE),
+		},
 		{ "%f",                      "125" },
 		{ "%T",                      "03:00:00" },
 		{ "%H:%M:%S",                "03:00:00" },
@@ -498,45 +510,93 @@ parse_date_strptime_valid_test(void)
 static void
 parse_date_strptime_invalid_test(void)
 {
-	/* Check strptime invalid formats. */
+	/* Check tnt_strptime & datetime_strptime invalid formats. */
+	enum {
+		TNT = 1,
+		DATETIME = 2,
+		BOTH = 1 | 2,
+	};
 	const struct {
+		uint fn;
 		const char *fmt;
 		const char *text;
 		const char *fail_case;
 	} format_fail_tests[] = {
 		/* 0000-001 is 0000-01-01. */
 		{
+			BOTH,
 			"%m%g%j",
 			"07001",
 			"%j %m both are used and their months are different"
 		},
 		/* 2025-321 is 2025-11-17. */
 		{
+			BOTH,
 			"%G-%j %m",
 			"2025-321 12",
 			"%j %m both are used and their months are different"
 		},
+		{
+			BOTH,
+			"%s %g-%m-%d",
+			"123 2000-01-02",
+			"mix of timestamp with y/m/d",
+		},
+		{
+			BOTH,
+			"%s %H:%M:%S",
+			"123 12:12:12",
+			"mix of timestamp with h/m/s",
+		},
+		{
+			DATETIME,
+			"%s",
+			tt_sprintf("%ld", MIN_EPOCH_SECS_VALUE - 1),
+			"timestamp < MIN_EPOCH_SECS_VALUE",
+		},
+		{
+			DATETIME,
+			"%s",
+			tt_sprintf("%ld", MAX_EPOCH_SECS_VALUE + 1),
+			"timestamp > MAX_EPOCH_SECS_VALUE",
+		},
 	};
 
-	const unsigned tap_tests_per_iter = 2;
-	plan(tap_tests_per_iter * lengthof(format_fail_tests));
-	for (size_t index = 0; index < lengthof(format_fail_tests); index++) {
+	size_t index;
+	const uint tnt_tap_tests_per_iter = 1;
+	const uint datetime_tap_tests_per_iter = 1;
+	uint p = 0;
+	for (index = 0; index < lengthof(format_fail_tests); index++) {
+		uint fn = format_fail_tests[index].fn;
+		p += tnt_tap_tests_per_iter * ((TNT & fn) != 0) +
+		     datetime_tap_tests_per_iter * ((DATETIME & fn) != 0);
+	}
+	plan(p);
+
+	for (index = 0; index < lengthof(format_fail_tests); index++) {
 		TAP_TEST_LOCATION();
+		uint fn = format_fail_tests[index].fn;
 		const char *fmt = format_fail_tests[index].fmt;
 		const char *text = format_fail_tests[index].text;
 		const char *fail_case = format_fail_tests[index].fail_case;
 
+		if ((TNT & fn) == 0)
+			goto skip_tnt;
 		struct tnt_tm tm = { 0 };
 		char *ptr = tnt_strptime(text, fmt, &tm);
 		is(ptr, NULL, "tnt_strptime parse string '%s' "
 		   "using '%s' must fail on: %s",
 		   text, fmt, fail_case);
+skip_tnt:
 
+		if ((DATETIME & fn) == 0)
+			goto skip_datetime;
 		struct datetime date = { 0 };
 		size_t res = datetime_strptime(&date, text, fmt);
-		is(res, 0, "datetime_strptime fail to"
-		   " parse string '%s' using '%s'",
-		   text, fmt);
+		is(res, 0, "datetime_strptime parse string '%s' "
+		   "using '%s' must fail on: %s",
+		   text, fmt, fail_case);
+skip_datetime:
 	}
 
 	check_plan();
