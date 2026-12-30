@@ -231,7 +231,7 @@ space_init_constraints(struct space *space)
 /**
  * Detach constraints that are defined in @a space format.
  */
-void
+static void
 space_detach_constraints(struct space *space)
 {
 	struct tuple_format *format = space->format;
@@ -251,7 +251,7 @@ space_detach_constraints(struct space *space)
 /**
  * Reattach constraints that are defined in @a space format.
  */
-void
+static void
 space_reattach_constraints(struct space *space)
 {
 	struct tuple_format *format = space->format;
@@ -302,7 +302,11 @@ space_pin_collations_helper(struct space *space, uint32_t id,
 	coll_id_pin(coll_id, h, holder_type);
 }
 
-void
+/**
+ * Pin in cache the collation identifiers that are referenced by space format
+ * and/or indexes, so that they can't be deleted.
+ */
+static void
 space_pin_collations(struct space *space)
 {
 	for (uint32_t i = 0; i < space->def->field_count; i++) {
@@ -321,7 +325,10 @@ space_pin_collations(struct space *space)
 	}
 }
 
-void
+/**
+ * Unpin collation identifiers.
+ */
+static void
 space_unpin_collations(struct space *space)
 {
 	struct coll_id_cache_holder *h, *tmp;
@@ -349,7 +356,10 @@ space_init_defaults(struct space *space)
 	return 0;
 }
 
-void
+/**
+ * Pin functional default field values in cache, so that they can't be deleted.
+ */
+static void
 space_pin_defaults(struct space *space)
 {
 	struct tuple_format *format = space->format;
@@ -360,7 +370,10 @@ space_pin_defaults(struct space *space)
 	}
 }
 
-void
+/**
+ * Unpin functional default field values.
+ */
+static void
 space_unpin_defaults(struct space *space)
 {
 	struct tuple_format *format = space->format;
@@ -369,6 +382,24 @@ space_unpin_defaults(struct space *space)
 		if (tuple_field_has_default_func(field))
 			field_default_func_unpin(&field->default_value.func);
 	}
+}
+
+void
+space_pin_dependencies(struct space *space)
+{
+	space_reattach_constraints(space);
+	space_pin_collations(space);
+	space_pin_defaults(space);
+	space_pin_upgrade_func(space);
+}
+
+void
+space_unpin_dependencies(struct space *space)
+{
+	space_detach_constraints(space);
+	space_unpin_collations(space);
+	space_unpin_defaults(space);
+	space_unpin_upgrade_func(space);
 }
 
 /**
