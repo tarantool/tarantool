@@ -1486,6 +1486,16 @@ tuple_format_iterator_next(struct tuple_format_iterator *it,
 		return -1;
 	bit_clear(it->multikey_frame != NULL ?
 		  it->multikey_required_fields : it->required_fields, field->id);
+	/*
+	 * A multikey element that is not a container has no frame to pop, so
+	 * its required fields have to be checked here.
+	 */
+	if (field->token.type == JSON_TOKEN_ANY &&
+	    it->parent != &field->token &&
+	    tuple_format_required_fields_validate(it->format,
+						  it->multikey_required_fields,
+						  it->required_fields_sz) != 0)
+		return -1;
 	return 0;
 eof:
 	if (it->flags & TUPLE_FORMAT_ITERATOR_VALIDATE &&
