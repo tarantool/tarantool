@@ -93,7 +93,8 @@ enum popen_flag_bits {
 	POPEN_FLAG_CLOSE_FDS		= (1 << POPEN_FLAG_CLOSE_FDS_BIT),
 
 	/*
-	 * Restore signal handlers to default.
+	 * Preserve startup ignores except for SIGCHLD, reset all other
+	 * dispositions to their defaults, and unblock signals.
 	 */
 	POPEN_FLAG_RESTORE_SIGNALS_BIT	= 15,
 	POPEN_FLAG_RESTORE_SIGNALS	= (1 << POPEN_FLAG_RESTORE_SIGNALS_BIT),
