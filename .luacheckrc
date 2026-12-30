@@ -90,6 +90,42 @@ files["src/lua/pickle_stub.lua"] = {
         "212",
     },
 }
+files["src/lua/jit_stub.lua"] = {
+    ignore = {
+        -- Unused arguments in annotation-only stub functions.
+        "212",
+    },
+}
+files["src/lua/jit_bc_stub.lua"] = {
+    ignore = {
+        -- Unused arguments in annotation-only stub functions.
+        "212",
+    },
+}
+files["src/lua/jit_dump_stub.lua"] = {
+    ignore = {
+        -- Unused arguments in annotation-only stub functions.
+        "212",
+    },
+}
+files["src/lua/jit_v_stub.lua"] = {
+    ignore = {
+        -- Unused arguments in annotation-only stub functions.
+        "212",
+    },
+}
+files["src/lua/jit_dis_x86_stub.lua"] = {
+    ignore = {
+        -- Unused arguments in annotation-only stub functions.
+        "212",
+    },
+}
+files["src/lua/jit_dis_x64_stub.lua"] = {
+    ignore = {
+        -- Unused arguments in annotation-only stub functions.
+        "212",
+    },
+}
 files["test/box/box.lua"] = {
     globals = {
         "cfg_filter",
