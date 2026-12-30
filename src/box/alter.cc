@@ -340,10 +340,12 @@ index_def_new_from_tuple(struct tuple *tuple, struct space *space)
 	uint32_t index_id;
 	if (tuple_field_u32(tuple, BOX_INDEX_FIELD_ID, &index_id) != 0)
 		return NULL;
-	const char *out = tuple_field_cstr(tuple, BOX_INDEX_FIELD_TYPE);
-	if (out == NULL)
+	uint32_t type_len;
+	const char *type_str = tuple_field_str(tuple, BOX_INDEX_FIELD_TYPE,
+					       &type_len);
+	if (type_str == NULL)
 		return NULL;
-	enum index_type type = STR2ENUM(index_type, out);
+	enum index_type type = STRN2ENUM(index_type, type_str, type_len);
 	uint32_t name_len;
 	const char *name = tuple_field_str(tuple, BOX_INDEX_FIELD_NAME,
 					   &name_len);
