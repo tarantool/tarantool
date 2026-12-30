@@ -106,6 +106,7 @@ local function check_primary_index(space, level)
 end
 box.internal.check_primary_index = check_primary_index
 
+---@diagnostic disable-next-line: missing-fields
 box.index = {
     EQ = 0,
     REQ = 1,

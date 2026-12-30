@@ -170,7 +170,7 @@ end
 ---@overload fun(obj: varbinary_object): varbinary_object
 ---@overload fun(data: ffi.cdata*, size: integer): varbinary_object
 ---@param data string a string object.
----@param size integer object size in bytes, mandatory if `data` is a
+---@param size? integer object size in bytes, mandatory if `data` is a
 ---    pointer.
 ---@return varbinary_object bin a `varbinary` object containing the data.
 function varbinary.new(data, size)

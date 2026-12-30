@@ -15,6 +15,7 @@ fiber.create(function()
   end, 'c')
   -- All ok if panic doesn't occure.
   -- Yield before hook is set back.
+  ---@diagnostic disable-next-line: redundant-parameter
   debug.sethook(old_hook, mask, count)
   test:ok(true, 'no panic when yielding in a debug hook')
 end)
