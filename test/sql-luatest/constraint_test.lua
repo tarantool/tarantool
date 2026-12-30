@@ -693,3 +693,19 @@ g.test_drop_constraints_with_type = function()
         box.func.check_t_c:drop()
     end)
 end
+
+--
+-- Make sure that the foreign key does not become self-referencing.
+--
+g.test_not_self_referenced_link = function()
+    g.server:exec(function()
+        box.execute([[CREATE TABLE Ast (i INT PRIMARY KEY);]])
+        box.execute([[CREATE TABLE AST (i INT PRIMARY KEY,
+                      a INT REFERENCES Ast(i));]])
+        local foreign_key = box.space.AST:format()[2]['foreign_key']
+        t.assert_equals(foreign_key['fk_unnamed_AST_a_1']['space'],
+                        box.space.Ast.id)
+        box.execute([[DROP TABLE ASD;]])
+        box.execute([[DROP TABLE Asd;]])
+    end)
+end
