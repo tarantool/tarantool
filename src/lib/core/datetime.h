@@ -198,6 +198,9 @@ datetime_isdst(const struct datetime *date);
  * @param date output datetime value
  * @param str input text in relaxed ISO-8601 format (0-terminated)
  * @param len length of str buffer
+ * @param[out] tz_parsed set to true if the string defines a timezone
+ *        (UTC offset or timezone name), false otherwise. May be NULL
+ *        when the caller is not interested.
  * @retval Upon successful completion returns length of accepted
  *         prefix substring. It's ok if there is some unaccepted trailer.
  *         Returns 0 only if text is not recognizable as date/time string.
@@ -205,7 +208,8 @@ datetime_isdst(const struct datetime *date);
  * @sa datetime_strptime()
  */
 ssize_t
-datetime_parse_full(struct datetime *date, const char *str, size_t len);
+datetime_parse_full(struct datetime *date, const char *str, size_t len,
+		    bool *tz_parsed);
 
 /** Parse timezone suffix
  * @param str input text in relaxed ISO-8601 format (0-terminated)
@@ -226,12 +230,16 @@ datetime_parse_tz(const char *str, size_t len, time_t base, int16_t *tzoffset,
  * @param date output datetime value
  * @param buf input text buffer (0-terminated)
  * @param fmt format to use for parsing
+ * @param[out] tz_parsed set to true if the format parsed a timezone
+ *        (%z or %Z), false otherwise. May be NULL when the caller is
+ *        not interested.
  * @retval Upon successful completion returns length of accepted
  *         prefix substring, 0 otherwise.
  * @sa strptime()
  */
 size_t
-datetime_strptime(struct datetime *date, const char *buf, const char *fmt);
+datetime_strptime(struct datetime *date, const char *buf, const char *fmt,
+		  bool *tz_parsed);
 
 /**
  * Decompose datetime into components
