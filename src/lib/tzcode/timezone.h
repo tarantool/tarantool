@@ -22,6 +22,7 @@ enum {
 	TZ_OLSON = 0x20,
 	TZ_ALIAS = 0x40,
 	TZ_DST = 0x80,
+	TZ_OLD = 0x100,
 
 	TZ_ERROR_MASK = TZ_AMBIGUOUS | TZ_NYI,
 
