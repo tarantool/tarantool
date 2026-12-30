@@ -590,6 +590,7 @@ tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 			if (*buf == 'Z') {
 				buf++;
 				tm->tm_gmtoff = 0;
+				tm->tm_tzindex = 0;
 				break;
 			}
 			int sign = 1;
@@ -631,6 +632,7 @@ tnt_strptime(const char *__restrict buf, const char *__restrict fmt,
 			if (j < TZOFFSET_SEC_MIN || j > TZOFFSET_SEC_MAX)
 				return NULL;
 			tm->tm_gmtoff = j;
+			tm->tm_tzindex = 0;
 			#undef TZOFFSET_SEC_MAX
 			#undef TZOFFSET_SEC_MIN
 		} break;

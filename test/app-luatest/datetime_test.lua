@@ -3288,3 +3288,47 @@ pg_14254_1.test_parse_tz_name_with_trailing_input = function(cg)
 end
 
 -- }}} Timezone name parsing with trailing input test (gh-14254, gh-13313).
+
+-- {{{ Numeric offset overrides earlier timezone name test (gh-14254).
+
+-- %z after %Z must drop the timezone name, leaving only the offset.
+-- %Z after %z must still win.
+local pg_14254_2_cases = {
+    {
+        fmt = '%H:%M %Z %z', buf = '05:30 MSK -0600', len = 15,
+        expected = {hour = 5, min = 30, tzoffset = -360},
+    },
+    {
+        fmt = '%H:%M %Z %z', buf = '05:30 MSK +0330', len = 15,
+        expected = {hour = 5, min = 30, tzoffset = 210},
+    },
+    {
+        fmt = '%H:%M %Z %z', buf = '05:30 MSK Z', len = 11,
+        expected = {hour = 5, min = 30, tzoffset = 0},
+    },
+    -- Regression check.
+    {
+        fmt = '%H:%M %z %Z', buf = '05:30 -0600 MSK', len = 15,
+        expected = {hour = 5, min = 30, tz = 'MSK'},
+    },
+    {
+        fmt = '%H:%M %z %Z', buf = '05:30 -0600 Z', len = 13,
+        expected = {hour = 5, min = 30, tz = 'Z'},
+    },
+}
+
+local pg_14254_2 = t.group('gh_14254_2', pg_14254_2_cases)
+
+pg_14254_2.test_parse_offset_overrides_tz_name = function(cg)
+    local case = cg.params
+    local d, len = dt.parse(case.buf, {format = case.fmt})
+    t.assert_equals(len, case.len, 'expected len')
+    if case.expected.tzoffset ~= nil then
+        t.assert_equals(d.tzoffset, case.expected.tzoffset,
+            'expected tzoffset')
+    end
+    t.assert_equals(d.tz, case.expected.tz or '', 'expected tz')
+    t.assert_equals(d, dt.new(case.expected), 'expected date')
+end
+
+-- }}} Numeric offset overrides earlier timezone name test (gh-14254).
