@@ -227,6 +227,12 @@ field_mp_type_is_compatible(enum field_type type, const char *data,
 		mp_decode_extl(&data, &ext_type);
 		if (ext_type >= 0) {
 			assert(ext_type != MP_COMPRESSION);
+			/*
+			 * Extensions that don't fit into the mask are
+			 * unknown to Tarantool, so only 'any' accepts them.
+			 */
+			if (ext_type >= (int8_t)(CHAR_BIT * sizeof(mask)))
+				return type == FIELD_TYPE_ANY;
 			mask = field_ext_type[type];
 			return (mask & (1U << ext_type)) != 0;
 		} else {
