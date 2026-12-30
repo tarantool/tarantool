@@ -221,6 +221,7 @@ function replicaset_methods:info()
             uri = instance.uri,
             status = instance.status,
             uuid = conn.peer_uuid,
+            version_id = conn.peer_version_id,
             state = conn.state,
             error = conn.error,
         }

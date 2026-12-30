@@ -1,4 +1,5 @@
 local t = require('luatest')
+local net_box = require('net.box')
 local cbuilder = require('luatest.cbuilder')
 local cluster = require('luatest.cluster')
 
@@ -538,7 +539,8 @@ g.test_net_replicaset_info = function()
     local cluster = cluster:new(config)
     cluster:start()
     local net_replicaset = require('internal.net.replicaset')
-    local rs = net_replicaset.connect(get_connect_cfg(cluster))
+    local connect_cfg = get_connect_cfg(cluster)
+    local rs = net_replicaset.connect(connect_cfg)
 
     -- Wait until the replicaset is healthy: a leader is seen and there are no
     -- alerts (every instance is reachable).
@@ -550,10 +552,22 @@ g.test_net_replicaset_info = function()
     t.assert_equals(info.replicaset, 'storage')
     t.assert_not_equals(info.leader, nil)
     t.assert_equals(info.alerts, {})
-    -- Every instance is reported, and the leader is rw.
+    -- Every instance is reported, and the leader is rw. The version is the
+    -- same as on a direct net.box connection and matches box.info.version.
     local count = 0
-    for _ in pairs(info.instances) do
+    for instance_name, instance in pairs(info.instances) do
         count = count + 1
+        local endpoint = connect_cfg.instances[instance_name].endpoint
+        local conn = net_box.connect(endpoint)
+        t.assert_equals(instance.version_id, conn.peer_version_id)
+        conn:close()
+        local version_id = cluster[instance_name]:exec(function()
+            local major, minor, patch =
+                box.info.version:match('^(%d+)%.(%d+)%.(%d+)')
+            return tonumber(major) * 65536 + tonumber(minor) * 256 +
+                   tonumber(patch)
+        end)
+        t.assert_equals(instance.version_id, version_id)
     end
     t.assert_equals(count, REDUNDANCY_FACTOR)
     -- The leader is a healthy, connected instance with full per-instance info.
@@ -631,6 +645,7 @@ g.test_net_replicaset_alerts = function()
     -- it is both missing and leaderless.
     local rs = connect({bogus = unreachable})
     wait_alerts(rs, '1 instance(s) unreachable', 'has no writable leader')
+    t.assert_equals(rs:info().instances.bogus.version_id, nil)
     rs:close()
 
     -- No writable leader: only the read-only followers are reachable.
