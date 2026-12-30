@@ -55,7 +55,8 @@ jobs:
             --force                            \
             --retries 3                        \
             --exclude http_client_test         \
-            app-luatest/ unit/
+            app-luatest/ unit/                 \
+            box-luatest/gh_13808_wal_fsync_test.lua
 
       - name: Upload failed test artifacts
         if: failure()

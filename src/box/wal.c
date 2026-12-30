@@ -476,6 +476,7 @@ wal_writer_create(struct wal_writer *writer, enum wal_mode wal_mode,
 
 	struct xlog_opts opts = xlog_opts_default;
 	opts.sync_is_async = true;
+	opts.sync_on_batch = wal_mode == WAL_FSYNC;
 	xdir_create(&writer->wal_dir, wal_dirname, "XLOG", instance_uuid,
 		    &opts);
 	writer->wal_dir.force_recovery = true;
@@ -1377,7 +1378,7 @@ wal_write_to_disk(struct cmsg *msg)
 		rc = xlog_write_entry(l, entry);
 		if (rc < 0) {
 			err_code = JOURNAL_ENTRY_ERR_IO;
-			goto done;
+			break;
 		}
 		if (rc > 0) {
 			writer->checkpoint_wal_size += rc;
@@ -1386,11 +1387,15 @@ wal_write_to_disk(struct cmsg *msg)
 		}
 		/* rc == 0: the write is buffered in xlog_tx */
 	}
+	/*
+	 * On error xlog_write_entry() discards buffered rows, but
+	 * earlier writes still need to be flushed before we acknowledge them.
+	 */
 	rc = xlog_flush(l);
-	if (rc < 0) {
+	if (rc < 0)
 		err_code = JOURNAL_ENTRY_ERR_IO;
+	if (err_code != JOURNAL_ENTRY_ERR_UNKNOWN)
 		goto done;
-	}
 	writer->checkpoint_wal_size += rc;
 	last_committed = stailq_last(&wal_msg->commit);
 	vclock_merge(&writer->vclock, &vclock_diff);

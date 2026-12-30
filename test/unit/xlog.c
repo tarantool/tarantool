@@ -9,10 +9,13 @@
 #include "xlog.h"
 #include "xrow.h"
 #include "crc32.h"
+#include "box/error.h"
+#include "errinj.h"
 #include "random.h"
 #include "memory.h"
 #include "say.h"
 #include "iproto_constants.h"
+#include "trivia/config.h"
 
 /**
  * Keep in sync with src/box/xlog.c!
@@ -26,7 +29,7 @@ enum {
  * Create a temporary directory, initialize it as xdir, and create a new xlog.
  */
 static void
-create_xlog(struct xlog *xlog, char *dirname)
+create_xlog(struct xlog *xlog, char *dirname, const struct xlog_opts *opts)
 {
 	fail_if(mkdtemp(dirname) == NULL);
 
@@ -36,7 +39,7 @@ create_xlog(struct xlog *xlog, char *dirname)
 	memset(&tt_uuid, 1, sizeof(tt_uuid));
 	memset(&vclock, 0, sizeof(vclock));
 
-	xdir_create(&xdir, dirname, "XLOG", &tt_uuid, &xlog_opts_default);
+	xdir_create(&xdir, dirname, "XLOG", &tt_uuid, opts);
 
 	fail_if(xdir_create_materialized_xlog(&xdir, xlog, &vclock) < 0);
 }
@@ -89,7 +92,7 @@ test_dynamic_sized_ibuf(void)
 	struct xlog xlog;
 	char dirname[] = "./xlog.XXXXXX";
 	char filename[PATH_MAX];
-	create_xlog(&xlog, dirname);
+	create_xlog(&xlog, dirname, &xlog_opts_default);
 	strlcpy(filename, xlog.filename, sizeof(filename));
 
 	/* Write about 20 MB of data to the xlog. */
@@ -145,6 +148,52 @@ test_dynamic_sized_ibuf(void)
 	check_plan();
 	footer();
 }
+
+#if TARGET_OS_DARWIN && !defined(NDEBUG)
+static void
+test_failed_flush(bool with_prefix)
+{
+	header();
+	plan(7);
+	struct xlog xlog;
+	struct xlog_opts opts = xlog_opts_default;
+	opts.sync_on_batch = true;
+	char dirname[] = "./xlog.XXXXXX";
+	create_xlog(&xlog, dirname, &opts);
+	struct errinj *sync = errinj(ERRINJ_WAL_FSYNC_COUNTDOWN, ERRINJ_INT);
+	sync->iparam = 1;
+	if (with_prefix) {
+		/* Force an early write before buffering the last row. */
+		xlog_tx_begin(&xlog);
+		for (int i = 0; i < 128; i++)
+			write_1k(&xlog);
+		fail_if(xlog_tx_commit(&xlog) <= 0);
+	}
+	off_t offset = xlog.offset;
+	write_1k(&xlog);
+	is(sync->iparam, 1, "no sync before flush");
+	struct errinj *write_err = errinj(ERRINJ_WAL_WRITE, ERRINJ_BOOL);
+	write_err->bparam = true;
+	is(xlog_flush(&xlog), -1, "final write failed");
+	write_err->bparam = false;
+	box_error_t *err = box_error_last();
+	ok(err != NULL && box_error_code(err) == ER_INJECTION,
+	   "preserve the write error");
+	box_error_clear();
+	struct stat st;
+	fail_if(fstat(xlog.fd, &st) != 0);
+	is(st.st_size, offset, "truncate only the failed write");
+	is(sync->iparam, with_prefix ? 0 : 1, "sync only a written prefix");
+	is(xlog_flush(&xlog), 0, "nothing left to flush");
+	is(sync->iparam, with_prefix ? 0 : 1, "no repeated sync");
+	sync->iparam = -1;
+	fail_if(xlog_close(&xlog) != 0);
+	unlink(xlog.filename);
+	rmdir(dirname);
+	check_plan();
+	footer();
+}
+#endif
 
 /** Last message emitted while parsing a test header. */
 static char log_message[256];
@@ -208,12 +257,20 @@ test_ignored_meta_keys(void)
 int
 main(void)
 {
+#if TARGET_OS_DARWIN && !defined(NDEBUG)
+	plan(4);
+#else
 	plan(2);
+#endif
 	crc32_init();
 	memory_init();
 	random_init();
 
 	test_dynamic_sized_ibuf();
+#if TARGET_OS_DARWIN && !defined(NDEBUG)
+	test_failed_flush(false);
+	test_failed_flush(true);
+#endif
 	test_ignored_meta_keys();
 
 	random_free();
