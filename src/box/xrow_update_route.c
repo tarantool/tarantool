@@ -286,7 +286,8 @@ xrow_update_route_branch(struct xrow_update_field *field,
 		xrow_update_route_branch_array(next_hop, parent, &child,
 					       old_token.num);
 	} else if (type == MP_MAP) {
-		if (new_token.type != JSON_TOKEN_STR) {
+		if (new_token.type != JSON_TOKEN_STR ||
+		    old_token.type != JSON_TOKEN_STR) {
 			xrow_update_err(new_op, "can not update map by "\
 					"non-string key");
 			return NULL;
