@@ -1008,6 +1008,12 @@ trim_operands(A) ::= expr(Y). {
   A = ast_expr_list_append(ctx->region, NULL, Y);
 }
 
+expr(A) ::= id(X) LP distinct expr(S) FROM expr(F) RP. {
+  A = ast_expr_new_substring(ctx, &X, S, F, NULL);
+}
+expr(A) ::= id(X) LP distinct expr(S) FROM expr(F) FOR expr(L) RP. {
+  A = ast_expr_new_substring(ctx, &X, S, F, L);
+}
 expr(A) ::= id(X) LP distinct(D) exprlist(Y) RP. {
   A = ast_expr_new_function(ctx->region, &X, D == SF_Distinct, Y);
 }
