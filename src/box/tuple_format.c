@@ -456,7 +456,7 @@ tuple_format_use_key_part(struct tuple_format *format, uint32_t field_count,
 	 */
 	if (field->nullable_action == ON_CONFLICT_ACTION_DEFAULT) {
 		if (part->nullable_action != ON_CONFLICT_ACTION_NONE ||
-		    part->path != NULL)
+		    (part->path != NULL && !field->is_key_part))
 			field->nullable_action = part->nullable_action;
 	} else if (part->nullable_action == ON_CONFLICT_ACTION_DEFAULT) {
 		if (field->nullable_action == ON_CONFLICT_ACTION_NONE)
