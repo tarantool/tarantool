@@ -15,6 +15,9 @@ local char_ptr_t = ffi.typeof('char *')
 local cord_ibuf_take = buffer.internal.cord_ibuf_take
 local cord_ibuf_drop = buffer.internal.cord_ibuf_drop
 
+-- Must be in sync with LUAL_SERIALIZE_CHAIN_MAX.
+local SERIALIZE_CHAIN_MAX = 128
+
 ffi.cdef([[
 char *
 tnt_mp_encode_float(char *data, float num);
@@ -288,6 +291,7 @@ local function encode_error(buf, err)
 end
 
 local function encode_r(buf, obj, level, trace_level)
+    local serialize_count = 0
 ::restart::
     if type(obj) == "number" then
         -- Lua-way to check that number is an integer
@@ -340,6 +344,13 @@ local function encode_r(buf, obj, level, trace_level)
                 encode_r(buf, val, level + 1, trace_level and trace_level + 1)
             end
         elseif type(serialize) == 'function' then
+            if serialize_count == SERIALIZE_CHAIN_MAX then
+                box.error(box.error.PROC_LUA,
+                          string.format('Too long __serialize chain - %d',
+                                        SERIALIZE_CHAIN_MAX + 1),
+                          trace_level and trace_level + 1)
+            end
+            serialize_count = serialize_count + 1
             obj = serialize(obj)
             goto restart
         else

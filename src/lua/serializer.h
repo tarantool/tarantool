@@ -64,6 +64,14 @@ struct interval;
 #define LUAL_SERIALIZER "serializer"
 #define LUAL_SERIALIZE "__serialize"
 
+enum {
+	/**
+	 * Maximal number of __serialize functions called one after another to
+	 * convert a single value.
+	 */
+	LUAL_SERIALIZE_CHAIN_MAX = 128,
+};
+
 extern __thread int luaL_map_metatable_ref;
 extern __thread int luaL_array_metatable_ref;
 
