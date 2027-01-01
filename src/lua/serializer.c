@@ -491,7 +491,10 @@ lua_field_inspect_ucdata(struct lua_State *L, struct luaL_serializer *cfg,
  *
  * If __serialize exists, is a function (which doesn't
  * raise any error) then a result of serialization
- * replaces old value by the index and the function returns 0;
+ * replaces old value by the index. If the result is a table, it is
+ * processed in the same way. The number of such calls is limited,
+ * because a function may return the object itself or start an
+ * endless chain of objects;
  *
  * If the serialization is a hint string (like 'array' or 'map'),
  * then field->type, field->size and field->compact
@@ -512,19 +515,26 @@ static int
 lua_field_try_serialize(struct lua_State *L, struct luaL_serializer *cfg,
 			int idx, struct luaL_field *field)
 {
-	if (luaL_getmetafield(L, idx, LUAL_SERIALIZE) == 0)
-		return 1;
-	if (lua_isfunction(L, -1)) {
+	for (int count = 0; ; count++) {
+		if (luaL_getmetafield(L, idx, LUAL_SERIALIZE) == 0)
+			return 1;
+		if (!lua_isfunction(L, -1))
+			break;
+		if (count == LUAL_SERIALIZE_CHAIN_MAX) {
+			diag_set(LuajitError,
+				 tt_sprintf("Too long " LUAL_SERIALIZE
+					    " chain - %d", count + 1));
+			return -1;
+		}
 		/* copy object itself */
 		lua_pushvalue(L, idx);
 		if (lua_pcall(L, 1, 1, 0) != 0) {
 			diag_set(LuajitError, lua_tostring(L, -1));
 			return -1;
 		}
-		if (luaL_tofield(L, cfg, -1, field) != 0)
-			return -1;
 		lua_replace(L, idx);
-		return 0;
+		if (!lua_istable(L, idx))
+			return luaL_tofield(L, cfg, idx, field);
 	}
 	if (!lua_isstring(L, -1)) {
 		diag_set(LuajitError, "invalid " LUAL_SERIALIZE " value");
