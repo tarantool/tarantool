@@ -100,6 +100,12 @@ struct memtx_index_vtab {
 	int (*delete_entry)(struct index *index, struct memtx_index_entry entry,
 			    struct memtx_index_entry *result);
 	/**
+	 * Find a tuple as stored in the index, without MVCC clarification
+	 * or read tracking.
+	 */
+	int (*get_raw)(struct index *index, const char *key,
+		       uint32_t count, struct tuple **result);
+	/**
 	 * Two-phase index creation: begin building, add tuples, finish.
 	 */
 	void (*begin_build)(struct index *index);

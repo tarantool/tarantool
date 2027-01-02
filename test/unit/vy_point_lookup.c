@@ -26,6 +26,8 @@ void
 space_def_delete(struct space_def *space_def) {}
 struct txn;
 RLIST_HEAD(txns);
+bool
+txn_read_view_is_valid(int64_t psn) { return true; }
 void
 txn_send_to_read_view(struct txn *txn, int64_t psn) {}
 void
@@ -289,7 +291,8 @@ test_basic()
 								 &tmpl_key);
 			struct vy_entry res;
 			rc = vy_point_lookup(pk, /*tx=*/NULL, &prv, key,
-					     /*keep_delete=*/false, &res);
+					     /*keep_delete=*/false,
+					     /*is_prepared_ok=*/false, &res);
 			tuple_unref(key.stmt);
 			if (rc != 0) {
 				has_errors = true;

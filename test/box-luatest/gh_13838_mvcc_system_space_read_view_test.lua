@@ -19,16 +19,19 @@ local function drop_server(cg)
     cg.server:drop()
 end
 
--- With WAL delayed, prepare an update in a user space, then DDL on another
--- space. A read-confirmed transaction reads the old user tuple and enters a
+-- With WAL delayed, update a user space and change another space's schema.
+-- A read-confirmed transaction reads the old user tuple and enters a
 -- read view preceding both changes. The schema cache already reflects the DDL,
 -- so _space and _vspace must match it despite the read view, while the user
 -- tuple must remain unchanged for the reader.
 --
 -- operation selects the DDL: create, drop, or rename the target space.
--- committed selects the state of the writer and DDL transactions when checking
--- system spaces: false keeps both prepared with WAL delayed, true releases WAL
--- and waits for both to commit after establishing the reader's read view.
+-- committed selects the state of these changes when checking system spaces:
+-- false keeps them prepared with WAL delayed, true releases WAL and waits
+-- for them to commit after establishing the reader's read view.
+-- Rename publishes a schema barrier, so its user update must share the DDL
+-- transaction. Their common PSN permits a read view excluding both changes
+-- without predating that barrier.
 local g = t.group('system_space_read_view', t.helpers.matrix{
     operation = {'create', 'drop', 'rename'},
     committed = {false, true},
@@ -57,10 +60,13 @@ g.test_cache_consistency = function(cg)
         end
 
         box.error.injection.set('ERRINJ_WAL_DELAY', true)
-        local writer = fiber.create(function()
-            fiber.self():set_joinable(true)
-            s:replace{1, 1}
-        end)
+        local writer
+        if operation ~= 'rename' then
+            writer = fiber.create(function()
+                fiber.self():set_joinable(true)
+                s:replace{1, 1}
+            end)
+        end
         local ddl = fiber.create(function()
             fiber.self():set_joinable(true)
             if operation == 'create' then
@@ -68,7 +74,10 @@ g.test_cache_consistency = function(cg)
             elseif operation == 'drop' then
                 box.space.target:drop()
             else
+                box.begin()
+                s:replace{1, 1}
                 box.space.target:rename('renamed')
+                box.commit()
             end
         end)
 
@@ -77,7 +86,9 @@ g.test_cache_consistency = function(cg)
         t.assert_equals(s:get{1}, {1, 0})
         if committed then
             box.error.injection.set('ERRINJ_WAL_DELAY', false)
-            t.assert(writer:join())
+            if writer ~= nil then
+                t.assert(writer:join())
+            end
             t.assert(ddl:join())
         end
         local cached = box.space[id]
@@ -105,7 +116,9 @@ g.test_cache_consistency = function(cg)
 
         if not committed then
             box.error.injection.set('ERRINJ_WAL_DELAY', false)
-            t.assert(writer:join())
+            if writer ~= nil then
+                t.assert(writer:join())
+            end
             t.assert(ddl:join())
         end
     end, {cg.params.operation, cg.params.committed})
@@ -122,19 +135,23 @@ g_sql.test_constraint_on_prepared_space = function(cg)
         local s = box.space.test
         t.assert(box.execute('CREATE TABLE parent(id INTEGER PRIMARY KEY)'))
         box.error.injection.set('ERRINJ_WAL_DELAY', true)
-        local writer = fiber.create(function()
-            fiber.self():set_joinable(true)
-            s:replace{1, 1}
-        end)
         local ddl = fiber.create(function()
             fiber.self():set_joinable(true)
+            -- The user update and schema publication share a PSN, allowing
+            -- the reader to enter a valid read view excluding both changes.
+            box.begin()
+            s:replace{1, 1}
             t.assert(box.execute([[
                 CREATE TABLE child(id INTEGER PRIMARY KEY, parent_id INTEGER)
             ]]))
+            box.commit()
         end)
         box.begin{txn_isolation = 'read-confirmed'}
         t.assert_not_equals(box.space.child, nil)
         t.assert_equals(s:get{1}, {1, 0})
+        -- This read must succeed in the read view. Otherwise an already
+        -- aborted transaction could mask the SQL lookup regression below.
+        t.assert_not_equals(box.space._space:get{box.space.child.id}, nil)
         -- A read view cannot write, but SQL must find the cached space first.
         local result, err = box.execute([[
             ALTER TABLE child ADD CONSTRAINT fk
@@ -145,7 +162,6 @@ g_sql.test_constraint_on_prepared_space = function(cg)
         t.assert_equals(err.code, box.error.TRANSACTION_CONFLICT)
         box.rollback()
         box.error.injection.set('ERRINJ_WAL_DELAY', false)
-        t.assert(writer:join())
         t.assert(ddl:join())
     end)
 end
@@ -227,13 +243,9 @@ g_rollback.test_committed_reader_keeps_rolled_back_view = function(cg)
     end)
 end
 
--- System-space reads already relax isolation, as the rollback cases show.
--- Ignoring read views also allows a reader to observe a newer version on a
--- repeated read and still commit. This is accepted to keep system-space reads
--- consistent with the unversioned schema cache, rather than a fixed snapshot.
--- https://github.com/tarantool/tarantool/pull/13855#issuecomment-7528591539
--- Without the read-view exception, both reads below return the old name.
-g_rollback.test_non_repeatable_read = function(cg)
+-- Rename publishes a schema barrier and aborts active MVCC readers, even if
+-- they only read a system space. A fresh reader must see the renamed space.
+g_rollback.test_reader_aborted_on_rename = function(cg)
     cg.server:exec(function()
         local fiber = require('fiber')
         local target = box.schema.space.create('target', {id = 1000})
@@ -244,8 +256,12 @@ g_rollback.test_non_repeatable_read = function(cg)
             target:rename('renamed')
         end)
         t.assert(ddl:join())
-        -- The conflicting rename sends the reader to a read view, but system
-        -- space reads still observe the new name, matching the schema cache.
+        t.assert_error_covers({code = box.error.TRANSACTION_CONFLICT},
+                              box.space._space.get, box.space._space,
+                              {target.id})
+        t.assert_error_covers({code = box.error.TRANSACTION_CONFLICT},
+                              box.commit)
+        box.begin{txn_isolation = 'read-confirmed'}
         t.assert_equals(box.space._space:get{target.id}[3], 'renamed')
         t.assert_equals(box.space[target.id].name, 'renamed')
         box.commit()

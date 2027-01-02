@@ -42,48 +42,62 @@ t = box.schema.space.create("space", {engine = engine})
 _ = t:create_index("pk")
 for i = 1,1000 do t:insert{i, i} end
 
--- check that index build is aborted in case conflicting tuple is inserted
--- error injection makes index build yield after 1 tuple is inserted into
--- new index, check that index build is aborted if unique constraint is
--- violated, as well as if tuple format doesn't match the new indexes one.
-
+-- Check concurrent changes against the new index after its first batch.
+-- Both copied rows and rows ahead of the cursor must obey its constraints.
 test_run:cmd("setopt delimiter ';'")
 
-errinj.set('ERRINJ_BUILD_INDEX_DELAY', true);
-fiber.new(function() t:replace{1, 2} errinj.set('ERRINJ_BUILD_INDEX_DELAY',false) end)
-t:create_index('sk', {parts = {2, 'unsigned'}, unique=true});
+function start_build(space)
+    errinj.set('ERRINJ_BUILD_INDEX_DELAY', true)
+    local builder = fiber.new(function()
+        space:create_index('sk', {parts = {2, 'unsigned'}})
+    end)
+    builder:set_joinable(true)
+    assert(test_run:wait_cond(function()
+        return box.space._index_local:get{space.id, 1} ~= nil
+    end))
+    box.ctl.wal_sync()
+    return builder
+end;
 
+function finish_build(builder)
+    errinj.set('ERRINJ_BUILD_INDEX_DELAY', false)
+    local ok, err = builder:join()
+    assert(ok, err)
+end;
+
+build = start_build(t);
+ok, err = pcall(t.replace, t, {1, 2});
+assert(not ok and err.code == box.error.TUPLE_FOUND);
+finish_build(build);
 t:get{1};
-t.index.sk;
+t.index.sk:get{1};
+t.index.sk:drop();
 
-t:replace{1, 1};
+build = start_build(t);
+-- Key 999 is ahead of the cursor in both engines, key 1 is already copied.
+assert(box.space._index_local:get{t.id, 1}[3][1] < 999);
+ok, err = pcall(t.replace, t, {999, 1});
+assert(not ok and err.code == box.error.TUPLE_FOUND);
+finish_build(build);
+t:get{999};
+t.index.sk:get{999};
+t.index.sk:drop();
 
-errinj.set('ERRINJ_BUILD_INDEX_DELAY', true);
-fiber.new(function() t:replace{2, 3} errinj.set('ERRINJ_BUILD_INDEX_DELAY', false) end)
-t:create_index('sk', {parts = {2, 'unsigned'}, unique=true});
-
-t:get{2};
-t.index.sk == nil;
-
-t:replace{2, 2};
-
-errinj.set('ERRINJ_BUILD_INDEX_DELAY', true);
-fiber.new(function() t:replace{1, 'asdf'} errinj.set('ERRINJ_BUILD_INDEX_DELAY', false) end)
-t:create_index('sk', {parts = {2, 'unsigned'}});
-
+build = start_build(t);
+ok, err = pcall(t.replace, t, {1, 'asdf'});
+assert(not ok and err.code == box.error.FIELD_TYPE);
+finish_build(build);
 t:get{1};
-t.index.sk == nil;
+t.index.sk:get{1};
+t.index.sk:drop();
 
-t:replace{1, 1};
-
-errinj.set('ERRINJ_BUILD_INDEX_DELAY', true);
-fiber.new(function() t:replace{2, 'asdf'} errinj.set('ERRINJ_BUILD_INDEX_DELAY', false) end)
-t:create_index('sk', {parts = {2, 'unsigned'}});
-
-t:get{2};
-t.index.sk == nil;
-
-t:replace{2, 2};
+build = start_build(t);
+ok, err = pcall(t.replace, t, {999, 'asdf'});
+assert(not ok and err.code == box.error.FIELD_TYPE);
+finish_build(build);
+t:get{999};
+t.index.sk:get{999};
+t.index.sk:drop();
 
 test_run:cmd("setopt delimiter ''");
 
@@ -108,8 +122,8 @@ s.index.secondary:select(10)
 s:drop()
 
 --
--- Check that ALTER is aborted if a tuple inserted during index build
--- doesn't conform to the new format.
+-- Concurrent inserts missing a newly indexed field must fail without
+-- aborting the build, whether their keys are before or after its cursor.
 --
 s = box.schema.space.create('test', {engine = engine})
 _ = s:create_index('pk')
@@ -117,31 +131,21 @@ _ = s:create_index('pk')
 pad = string.rep('x', 16)
 for i = 101, 200 do s:replace{i, i, pad} end
 
-ch = fiber.channel(1)
-ch1 = fiber.channel(1)
-test_run:cmd("setopt delimiter ';'")
-_ = fiber.create(function()
-    ch1:get()
-    for i = 1, 100 do
-        s:replace{i}
-    end
-    errinj.set("ERRINJ_BUILD_INDEX_DELAY", false)
-    ch:put(true)
-end);
-test_run:cmd("setopt delimiter ''");
-
-errinj.set("ERRINJ_BUILD_INDEX_DELAY", true)
-ch1:put(true)
-s:create_index('sk', {parts = {2, 'unsigned'}}) -- must fail
-
-ch:get()
-
-s:count() -- 200
+build = start_build(s)
+ok, err = pcall(s.replace, s, {1})
+assert(not ok and err.code == box.error.FIELD_MISSING)
+ok, err = pcall(s.replace, s, {201})
+assert(not ok and err.code == box.error.FIELD_MISSING)
+finish_build(build)
+s:get{1}
+s:get{201}
+s:count() -- 100
+s.index.sk:count() -- 100
 s:drop()
 
 --
--- Check that ALTER is aborted if a tuple inserted during index build
--- violates unique constraint.
+-- A duplicate of a key not yet copied can still be inserted. The scan must
+-- detect it later and abort the build while preserving the committed insert.
 --
 s = box.schema.space.create('test', {engine = engine})
 _ = s:create_index('pk')
@@ -149,28 +153,16 @@ _ = s:create_index('pk')
 pad = string.rep('x', 16)
 for i = 101, 200 do s:replace{i, i, pad} end
 
-ch = fiber.channel(1)
-ch1 = fiber.channel(1)
-test_run:cmd("setopt delimiter ';'")
-_ = fiber.create(function()
-    ch1:get()
-    for i = 1, 100 do
-        s:replace{i, i + 1}
-    end
-    errinj.set("ERRINJ_BUILD_INDEX_DELAY", false)
-    ch:put(true)
-end);
-test_run:cmd("setopt delimiter ''");
-
-errinj.set("ERRINJ_BUILD_INDEX_DELAY", true)
-ch1:put(true)
-ok, err = pcall(s.create_index, s, 'sk', {parts = {2, 'unsigned'}})
-assert(not ok)
-assert(tostring(err):find('Duplicate key') ~= nil)
-
-ch:get()
-
-s:count() -- 200
+build = start_build(s)
+assert(box.space._index_local:get{s.id, 1}[3][1] < 200)
+s:replace{1, 200}
+errinj.set('ERRINJ_BUILD_INDEX_DELAY', false)
+ok, err = build:join()
+assert(not ok and err.code == box.error.TUPLE_FOUND)
+s:get{1}
+s.index.sk == nil
+box.space._index_local:get{s.id, 1} == nil
+s:count() -- 101
 s:drop()
 
 --
